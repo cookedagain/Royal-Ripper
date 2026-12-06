@@ -303,7 +303,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.1.3")
+        self.assertEqual(rr.VERSION, "1.1.4")
 
 
 class ShowListingTests(unittest.TestCase):
@@ -543,6 +543,57 @@ class OpenUrlTests(unittest.TestCase):
         ok, calls = self.run_open(winreg=None, firefox=None, is_win=False)
         self.assertTrue(ok)
         self.assertEqual(calls, [("webbrowser", "https://example.com/bug")])
+
+
+class ScaleMathTests(unittest.TestCase):
+    """The display-scaling maths (no window needed): design pixels x Windows' DPI scale
+    x the display's resolution, clamped to [0.75, 2.0] for the UI and 94%/90% for windows."""
+
+    def test_reference_points(self):
+        # 1080p at 100%: design pixels are already right
+        self.assertEqual(rr._scale_for(1.0, 1080), 1.0)
+        # a 3200x2000 laptop panel at 200%: capped at 2x
+        self.assertEqual(rr._scale_for(2.0, 2000), 2.0)
+        # a 1440p desktop at 125%: both factors apply
+        self.assertAlmostEqual(rr._scale_for(1.25, 1440), 1.25 * 1440 / 1080)
+        # a 4K panel at 100%: the resolution factor alone, capped at 1.5
+        self.assertEqual(rr._scale_for(1.0, 2160), 1.5)
+
+    def test_clamped_both_ends(self):
+        self.assertEqual(rr._scale_for(0.25, 720), 0.75)   # tiny screen, tiny scale
+        self.assertEqual(rr._scale_for(4.0, 4320), 2.0)    # never insane
+        self.assertEqual(rr._scale_for(1.0, None), 1.0)    # unknown height: DPI only
+
+    def test_window_size_reference_points(self):
+        # design size on a 1080p screen at 100%
+        self.assertEqual(rr._window_size(1.0, 1920, 1080), (1100, 820))
+        # the 3200x2000 @ 200% laptop: 2x, still inside the screen
+        self.assertEqual(rr._window_size(2.0, 3200, 2000), (2200, 1640))
+
+    def test_window_size_never_oversizes_or_inverts(self):
+        for sw, sh in ((1280, 720), (1920, 1080), (2560, 1440), (3440, 1440),
+                       (3200, 2000), (3840, 2160), (1024, 600)):
+            for scale in (0.75, 1.0, 1.25, 1.5, 2.0):
+                w, h = rr._window_size(scale, sw, sh)
+                self.assertLessEqual(w, int(sw * 0.94), (sw, sh, scale))
+                self.assertLessEqual(h, int(sh * 0.90), (sw, sh, scale))
+                self.assertGreater(w, 0)
+                self.assertGreater(h, 0)
+
+    def test_ui_scale_without_a_display(self):
+        # dpi passed in, no root: pure maths, no Tk needed
+        self.assertEqual(rr.ui_scale(None, 1080, dpi=1.0), 1.0)
+        self.assertEqual(rr.ui_scale(None, 2000, dpi=2.0), 2.0)
+
+    @unittest.skipUnless(rr.IS_WIN, "Windows registry")
+    def test_registry_dpi_scale_reads_applied_dpi(self):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
+                applied, _ = winreg.QueryValueEx(k, "AppliedDPI")
+        except OSError:
+            self.skipTest("no AppliedDPI value in the registry")
+        self.assertAlmostEqual(rr._registry_dpi_scale(), applied / 96.0)
 
 
 if __name__ == "__main__":

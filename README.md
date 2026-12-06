@@ -2,8 +2,8 @@
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
-streams on 7plus, 9Now and 10 download too, and from 1.1.3 every tool the app downloads is
-checksum-verified - see [New in 1.1.3](#new-in-113).
+streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
+and from 1.1.4 the window fits any screen and Windows scaling - see [New in 1.1.4](#new-in-114).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -15,6 +15,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.1.4](#new-in-114) ·
 [New in 1.1.3](#new-in-113) ·
 [New in 1.1.2](#new-in-112) ·
 [New in 1.1.0](#new-in-110) ·
@@ -36,6 +37,24 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.4
+
+- **The window now fits every screen.** Royal Ripper opened at a fixed pixel size, so on
+  screens with Windows scaling above 100% (125/150/200%) or on high-resolution panels it
+  came up too small, with cramped text and clipped rows. It now reads the scaling of the
+  monitor the window is actually on - not just the primary - and sizes the window, every
+  dialog and all fonts to match, so the interface is the same physical size on anything
+  from a small 1080p laptop to a 4K panel. Moving the window between monitors with
+  different scaling (a 200% laptop panel next to a 100% desktop) re-fits it live.
+- Queue rows no longer get cut in half on scaled displays - and stay right after
+  switching between light and dark mode, which resets them.
+- On older Windows without the modern DPI APIs, the app now still opts in to DPI
+  awareness instead of rendering blurry.
+- A one-line `scaling_debug.txt` is written next to the app on each start, recording what
+  it detected - include it when reporting "it looks wrong on my screen".
+- Housekeeping: a stray duplicated docstring in the Widevine licence helper is gone, and
+  the scaling maths has its own unit tests.
 
 ## New in 1.1.3
 

@@ -44,7 +44,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -1130,7 +1130,6 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None):
     """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
     origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
     referer = origin + "/"
-    """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
     devices = widevine_devices()
     if not devices:
         log("No Widevine device in bin\\widevine - a protected stream needs one to decrypt.")
@@ -4552,6 +4551,168 @@ def load_settings():
     return s
 
 
+# ---- display scaling --------------------------------------------------------
+# The interface is designed at 1100x820 "design pixels". These helpers work out how large
+# those should be on the screen the window is really on: Windows' own scaling (100-200%)
+# times the display's resolution, clamped to fit. So the app looks right on anything from
+# a small 1080p laptop at 100% to a 4K panel at 200%, including mixed multi-monitor setups.
+
+def _registry_dpi_scale():
+    """Scaling factor from the registry - AppliedDPI is what Windows writes when the user
+    picks 125/150/200% in Settings. Fallback for when the DPI APIs can't be reached."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
+            dpi, _ = winreg.QueryValueEx(k, "AppliedDPI")
+            return int(dpi) / 96.0
+    except Exception:
+        return 1.0
+
+
+def _system_dpi_scale():
+    """Windows' scaling factor for the system (1.0 = 100%, 1.25 = 125%, 1.5 = 150%):
+    the DPI APIs in order, then the registry. (GetDeviceCaps lives in gdi32, not user32 -
+    an earlier version called the wrong DLL, so the probe always threw and silently fell
+    through to the registry.)"""
+    if not IS_WIN:
+        return 1.0
+    try:
+        import ctypes
+        try:
+            return ctypes.windll.shcore.GetDpiForSystem() / 96.0
+        except Exception:
+            pass
+        try:
+            dc = ctypes.windll.user32.GetDC(None)
+            try:
+                return ctypes.windll.gdi32.GetDeviceCaps(dc, 88) / 96.0  # 88 = LOGPIXELSX
+            finally:
+                if dc:
+                    ctypes.windll.user32.ReleaseDC(None, dc)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return _registry_dpi_scale()
+
+
+def _monitor_of_window(root):
+    """Handle of the monitor the window is on (MONITOR_DEFAULTTONEAREST), or None."""
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+        return ctypes.windll.user32.MonitorFromWindow(root.winfo_id(), 2)
+    except Exception:
+        return None
+
+
+def _monitor_dpi_scale(mon):
+    """Windows' scaling factor for one particular monitor (1.0 = 100%) - the right answer
+    when monitors disagree, e.g. a 200% laptop panel next to a 100% desktop. None when it
+    can't be asked, so callers fall back to _system_dpi_scale()."""
+    if not IS_WIN or not mon:
+        return None
+    try:
+        import ctypes
+        dx, dy = ctypes.c_uint(), ctypes.c_uint()
+        # 0 = MDT_EFFECTIVE_DPI: the scale Windows actually applies to apps on that monitor
+        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0 and dx.value:
+            return dx.value / 96.0
+    except Exception:
+        pass
+    return None
+
+
+def _screen_for_window(root):
+    """(width, height) in physical pixels of the monitor the window is actually on, so a
+    second (non-primary) display is sized correctly too. Falls back to the primary
+    screen's dimensions when the Windows API can't be reached."""
+    if IS_WIN:
+        try:
+            import ctypes
+
+            class _MONINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint),
+                            ("rcMonitor", ctypes.c_int * 4),
+                            ("rcWork", ctypes.c_int * 4),
+                            ("dwFlags", ctypes.c_uint)]
+            mi = _MONINFO()
+            mi.cbSize = ctypes.sizeof(_MONINFO)
+            mon = _monitor_of_window(root)
+            if mon and ctypes.windll.user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                w = abs(mi.rcMonitor[2] - mi.rcMonitor[0])
+                h = abs(mi.rcMonitor[3] - mi.rcMonitor[1])
+                if w > 0 and h > 0:
+                    return w, h
+        except Exception:
+            pass
+    try:
+        return root.winfo_screenwidth(), root.winfo_screenheight()
+    except Exception:
+        return 1920, 1080
+
+
+def _scale_for(dpi, screen_h=None):
+    """The maths behind ui_scale, on its own so the clamps can be tested without a
+    display: the product of Windows' DPI scale and the display's resolution (1080 -> 1.0,
+    1440 -> 1.33, higher capped at 1.5), clamped to [0.75, 2.0]."""
+    res = 1.0
+    if screen_h:
+        res = min(1.5, screen_h / 1080.0)
+    return min(2.0, max(0.75, dpi * res))
+
+
+def _window_size(scale, sw, sh):
+    """(width, height) for the main window on a sw x sh screen at the given UI scale:
+    design pixels x scale, never bigger than 94% / 90% of the screen, and never squeezed
+    below the design minimum while the screen has room."""
+    w = max(min(int(1100 * scale), int(sw * 0.94)), min(860, int(sw * 0.94)))
+    h = max(min(int(820 * scale), int(sh * 0.90)), min(540, int(sh * 0.90)))
+    return w, h
+
+
+def _pin_treeview_rowheight(root):
+    """ttk::treeview rows keep the system-DPI height and ignore tk's scaling, so on a big
+    display the queue's lines get cut in half. Pin the row height to the scaled font
+    (+4 is the theme's usual padding). Re-run after a ttk theme switch too: dark mode
+    swaps themes, and style settings don't follow it."""
+    try:
+        import tkinter.font as tkfont
+        linespace = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        ttk.Style(root).configure("Treeview", rowheight=linespace + 4)
+    except Exception:
+        pass
+
+
+def _apply_tk_scaling(root, scale):
+    """Make every font follow the UI scale: Tk's point-to-pixel ratio (so named fonts and
+    explicit point sizes all scale together, without double-counting the DPI a
+    high-DPI-aware process already applies to text - the old per-font scaling did exactly
+    that, blowing fonts up on 125/150%), plus the Treeview row height, which ignores it."""
+    try:
+        # pixels per point: 96/72 is the 100% reference, multiplied by our factor
+        root.tk.call("tk", "scaling", (96.0 / 72.0) * scale)
+    except Exception:
+        pass
+    _pin_treeview_rowheight(root)
+
+
+def ui_scale(root=None, screen_h=None, dpi=None):
+    """The factor to multiply design pixels by so the interface is the same physical size
+    on any screen and respects the user's Windows scaling - the maths is _scale_for. When
+    dpi is given it is used directly (the window's own monitor, from _monitor_dpi_scale);
+    otherwise the system DPI chain is asked. When a window is passed, Tk's scaling and
+    the Treeview row height are set to match. Window sizes multiply their design pixels
+    by the returned factor and clamp to the screen (_window_size)."""
+    if dpi is None:
+        dpi = _system_dpi_scale()
+    scale = _scale_for(dpi, screen_h)
+    if root is not None:
+        _apply_tk_scaling(root, scale)
+    return scale
+
+
 # ------------------------------------------------------------------------ GUI
 
 class App:
@@ -4561,8 +4722,34 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("%s v%s" % (APP_NAME, VERSION))
-        root.geometry("1100x820")
-        root.minsize(820, 600)
+        # Size for the monitor the window is actually on (not just the primary), scaled by
+        # that monitor's own Windows scaling and resolution, clamped to fit (see ui_scale).
+        self._display_after = None
+        sw, sh = _screen_for_window(root)
+        mon = _monitor_of_window(root)
+        dpi = _monitor_dpi_scale(mon)
+        if dpi is None:
+            dpi = _system_dpi_scale()
+        self._display_state = (mon, round(dpi, 3))
+        self.ui_scale = ui_scale(root, sh, dpi=dpi)
+        w, h = _window_size(self.ui_scale, sw, sh)
+        root.geometry("%dx%d" % (w, h))
+        root.minsize(min(int(820 * self.ui_scale), w), min(int(600 * self.ui_scale), h))
+        # one-line scaling diagnostic (overwritten each start) so display sizing can be checked
+        try:
+            with open(os.path.join(BASE_DIR, "scaling_debug.txt"), "w", encoding="utf-8") as _d:
+                _d.write("Royal Ripper scaling diagnostic\n")
+                _d.write("  python: %s\n" % sys.version.split()[0])
+                _d.write("  primary screen (winfo): %dx%d\n" % (root.winfo_screenwidth(), root.winfo_screenheight()))
+                _d.write("  window's monitor: %dx%d\n" % (sw, sh))
+                _d.write("  window's monitor dpi scale: %.3f\n" % dpi)
+                _d.write("  ui scale: %.3f\n" % self.ui_scale)
+                _d.write("  window: %dx%d\n" % (w, h))
+        except Exception:
+            pass
+        # follow the window to another monitor with different scaling (laptop <-> desktop),
+        # and Windows scaling changes made while running
+        root.bind("<Configure>", self._on_root_configure, add="+")
         self.q = queue.Queue()
         self.items = {}          # iid -> {"url", "opts", "status"}
         self.proc = None
@@ -4610,6 +4797,47 @@ class App:
             self._restore_queue()
         except Exception as e:
             self.log("Couldn't restore last time's queue: %s" % e)
+
+    # ---- display scaling (the window follows the screen it is on)
+    def _on_root_configure(self, event):
+        # <Configure> also fires for every child widget, and continuously while dragging:
+        # debounce, and only look at the window itself
+        if event.widget is not self.root:
+            return
+        if self._display_after is not None:
+            self.root.after_cancel(self._display_after)
+        self._display_after = self.root.after(350, self._recheck_display)
+
+    def _recheck_display(self):
+        """The window settled after a move/resize: if it is on a different monitor now, or
+        that monitor's Windows scaling changed, re-fit the fonts and the window to it."""
+        self._display_after = None
+        root = self.root
+        try:
+            mon = _monitor_of_window(root)
+            dpi = _monitor_dpi_scale(mon) if mon else None
+            if dpi is None:
+                dpi = _system_dpi_scale()
+            sw, sh = _screen_for_window(root)
+        except Exception:
+            return
+        state = (mon, round(dpi, 3))
+        if state == self._display_state:
+            return
+        self._display_state = state
+        self.ui_scale = ui_scale(root, sh, dpi=dpi)
+        if root.state() == "zoomed":  # maximised: the fonts follow, the window stays put
+            return
+        w, h = _window_size(self.ui_scale, sw, sh)
+        root.geometry("%dx%d" % (w, h))
+        root.minsize(min(int(820 * self.ui_scale), w), min(int(600 * self.ui_scale), h))
+
+    def _fit_geometry(self, win, w, h):
+        """Size a dialog for this display: design pixels x UI scale, clamped to the screen."""
+        s = self.ui_scale
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        win.geometry("%dx%d" % (max(min(int(w * s), int(sw * 0.94)), 420),
+                                max(min(int(h * s), int(sh * 0.90)), 260)))
 
     # ---- layout
     def _build(self):
@@ -5018,6 +5246,7 @@ class App:
                 except tk.TclError:
                     pass
             set_titlebar_dark(w, dark)
+        _pin_treeview_rowheight(self.root)  # a theme switch drops the row height - re-pin it
 
     def _on_toplevel_map(self, event):
         w = event.widget
@@ -5059,7 +5288,7 @@ class App:
         chans = SEARCH_CHANNELS if self.v["search_in"].get() not in SEARCH_CHANNELS else [self.v["search_in"].get()]
         win = tk.Toplevel(self.root)
         win.title("Search: %s" % q)
-        win.geometry("820x480")
+        self._fit_geometry(win, 820, 480)
         status = tk.StringVar(value="Searching %s ..." % ", ".join(chans))
         ttk.Label(win, textvariable=status).pack(anchor="w", padx=10, pady=(10, 4))
         f = ttk.Frame(win)
@@ -5291,7 +5520,7 @@ class App:
     def selftest_dialog(self):
         win = tk.Toplevel(self.root)
         win.title("Test all channels")
-        win.geometry("980x300")
+        self._fit_geometry(win, 980, 300)
         ttk.Label(win, text="Signs in, finds a current episode on each channel and checks what quality it would "
                             "download at (nothing is downloaded).").pack(anchor="w", padx=10, pady=(10, 4))
         tv = ttk.Treeview(win, columns=("chan", "signin", "episode", "quality", "result"), show="headings", height=6)
@@ -5640,7 +5869,7 @@ class App:
                                                  "press Add to queue to download it normally.")
         win = tk.Toplevel(self.root)
         win.title("Pick episodes - %d found" % len(entries))
-        win.geometry("760x520")
+        self._fit_geometry(win, 760, 520)
         r = ttk.Frame(win)
         r.pack(fill="x", padx=10, pady=(10, 4))
         ttk.Label(r, text="Show only titles containing").pack(side="left")
@@ -8045,7 +8274,10 @@ def main():
             try:
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
             except Exception:
-                pass
+                try:  # last resort (Vista/7): at least system-DPI aware, so text isn't stretched
+                    ctypes.windll.user32.SetProcessDPIAware()
+                except Exception:
+                    pass
     root = tk.Tk()
     App(root)
     root.mainloop()
