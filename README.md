@@ -2,7 +2,8 @@
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
-streams on 7plus, 9Now and 10 download too - see [New in 1.1.2](#new-in-112).
+streams on 7plus, 9Now and 10 download too, and from 1.1.3 every tool the app downloads is
+checksum-verified - see [New in 1.1.3](#new-in-113).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -14,6 +15,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.1.3](#new-in-113) ·
 [New in 1.1.2](#new-in-112) ·
 [New in 1.1.0](#new-in-110) ·
 [New in 1.0.8](#new-in-108) ·
@@ -34,6 +36,35 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.3
+
+- **Every tool it downloads is checksum-verified.** yt-dlp, ffmpeg, MKVToolNix and 7zr are checked
+  against their publisher's own checksum lists before use (yt-dlp's SHA2-256SUMS, ffmpeg's
+  checksums.sha256, MKVToolNix's sha256sums.txt, 7zr against a pinned hash). Tools with no published
+  checksum log their resolved SHA-256, so anything swapped on the way is visible. See
+  [SECURITY.md](SECURITY.md) for the full picture: sources, verification, what the app stores and sends.
+- **Safer updates and builds.** The build helpers (PyInstaller, pywidevine) install from pinned,
+  hash-verified packages (`pip --require-hashes`); zips are unpacked defended against path traversal
+  and zip bombs; the app's own update zip is verified against the release's SHA256SUMS.txt when present.
+- **Credentials cleaned up.** Sign-in details reach the download engine through a temporary file that
+  is deleted straight after use (with a sweeper for leftovers), and the old automatic Defender
+  exclusion is gone - Royal Ripper no longer touches your antivirus settings at all.
+- **"Report a problem" opens your real browser.** The link buttons read the Windows default-browser
+  registration and start that browser directly (a broken "open with" association only flashed a
+  chooser), falling back to Firefox, then the shell.
+- **9Now sign-in check tells the truth.** 9Now keeps its sign-in inside the browser session, so the
+  check now says so instead of claiming you are signed out.
+- **Show pages that wouldn't list now do.** 7plus (site CDN), 9Now (tv-series API), SBS (catalogue
+  API) and ABC iView (page scrape) expand to episode lists the download engine reads directly. SBS
+  playback is broken upstream - SBS retired their player API (yt-dlp issue #16529): listing works,
+  downloads wait on yt-dlp.
+- **Antivirus flagged RoyalRipper.exe?** Freshly built, unsigned exes are sometimes flagged by
+  antivirus heuristics as a false positive. The zip now includes `RoyalRipper-AV-fix.bat`: double-click
+  it in the app folder to check the file's SHA-256 fingerprint and add one narrow Windows Defender
+  exception for that folder. It never turns your antivirus off.
+- Housekeeping: 51 automated tests (was 34), covering pins, credential scrubbing, zip safety and
+  checksums.
 
 ## New in 1.1.2
 
