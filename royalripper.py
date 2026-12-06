@@ -4552,43 +4552,69 @@ def load_settings():
 
 
 # ---- display scaling --------------------------------------------------------
-# The interface is designed at 1100x820 "design pixels". These helpers work out how large
-# those should be on the screen the window is really on: Windows' own scaling (100-200%)
-# times the display's resolution, clamped to fit. So the app looks right on anything from
-# a small 1080p laptop at 100% to a 4K panel at 200%, including mixed multi-monitor setups.
+# The interface is designed at 1100x820 "design pixels" for a 1080-line screen. These
+# helpers work out how large those should be on the screen the window is really on:
+# Windows' own scaling (100-200%) times the display's resolution, clamped to fit. The
+# mapping is a smooth ratio, not a table of known screens, so any resolution works - a
+# 480p window and an 8K panel alike - and when Windows' scaling can't be read at all
+# (or a driver reports nonsense) the display's own resolution drives the size alone.
+
+# The knobs of the mapping, named so they read as policy:
+_SCALE_MIN, _SCALE_MAX = 0.75, 2.0  # never smaller/larger than this, whatever the screen
+_RES_REFERENCE = 1080.0             # the design screen: 1080 lines -> resolution factor 1.0
+_RES_FACTOR_MAX = 1.5               # 4K, 5K, 8K ... all share this ceiling
+
+
+def _sane_dpi(scale):
+    """True for a believable Windows scale factor (50%-400%). Remote-desktop and virtual
+    display drivers sometimes return 0 or nonsense; such an answer must fall through to
+    the next detection source instead of shrinking or blowing up the interface."""
+    return bool(scale) and 0.5 <= scale <= 4.0
+
 
 def _registry_dpi_scale():
     """Scaling factor from the registry - AppliedDPI is what Windows writes when the user
-    picks 125/150/200% in Settings. Fallback for when the DPI APIs can't be reached."""
+    picks 125/150/200% in Settings. Fallback for when the DPI APIs can't be reached.
+    Returns 1.0 (the screen resolution then takes over, see _scale_for) if it can't be
+    read or the value is nonsense."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
             dpi, _ = winreg.QueryValueEx(k, "AppliedDPI")
-            return int(dpi) / 96.0
+            scale = int(dpi) / 96.0
+            if _sane_dpi(scale):
+                return scale
     except Exception:
-        return 1.0
+        pass
+    return 1.0
 
 
 def _system_dpi_scale():
     """Windows' scaling factor for the system (1.0 = 100%, 1.25 = 125%, 1.5 = 150%):
-    the DPI APIs in order, then the registry. (GetDeviceCaps lives in gdi32, not user32 -
-    an earlier version called the wrong DLL, so the probe always threw and silently fell
-    through to the registry.)"""
+    the DPI APIs in order, then the registry, else 1.0 - the screen resolution takes
+    over as the generic fallback (see _scale_for). Every answer is sanity-checked, so
+    a virtual display driver returning 0 or nonsense falls through to the next source.
+    (GetDeviceCaps lives in gdi32, not user32 - an earlier version called the wrong
+    DLL, so the probe always threw and silently fell through to the registry.)"""
     if not IS_WIN:
         return 1.0
     try:
         import ctypes
         try:
-            return ctypes.windll.shcore.GetDpiForSystem() / 96.0
+            scale = ctypes.windll.shcore.GetDpiForSystem() / 96.0
+            if _sane_dpi(scale):
+                return scale
         except Exception:
             pass
         try:
             dc = ctypes.windll.user32.GetDC(None)
             try:
-                return ctypes.windll.gdi32.GetDeviceCaps(dc, 88) / 96.0  # 88 = LOGPIXELSX
+                scale = ctypes.windll.gdi32.GetDeviceCaps(dc, 88) / 96.0  # 88 = LOGPIXELSX
             finally:
                 if dc:
                     ctypes.windll.user32.ReleaseDC(None, dc)
+            if _sane_dpi(scale):
+                return scale
         except Exception:
             pass
     except Exception:
@@ -4610,15 +4636,17 @@ def _monitor_of_window(root):
 def _monitor_dpi_scale(mon):
     """Windows' scaling factor for one particular monitor (1.0 = 100%) - the right answer
     when monitors disagree, e.g. a 200% laptop panel next to a 100% desktop. None when it
-    can't be asked, so callers fall back to _system_dpi_scale()."""
+    can't be asked or the answer is nonsense, so callers fall back to the system scale."""
     if not IS_WIN or not mon:
         return None
     try:
         import ctypes
         dx, dy = ctypes.c_uint(), ctypes.c_uint()
         # 0 = MDT_EFFECTIVE_DPI: the scale Windows actually applies to apps on that monitor
-        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0 and dx.value:
-            return dx.value / 96.0
+        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+            scale = dx.value / 96.0
+            if _sane_dpi(scale):
+                return scale
     except Exception:
         pass
     return None
@@ -4654,13 +4682,16 @@ def _screen_for_window(root):
 
 
 def _scale_for(dpi, screen_h=None):
-    """The maths behind ui_scale, on its own so the clamps can be tested without a
-    display: the product of Windows' DPI scale and the display's resolution (1080 -> 1.0,
-    1440 -> 1.33, higher capped at 1.5), clamped to [0.75, 2.0]."""
+    """The maths behind ui_scale, on its own so it can be tested without a display.
+    Works for any resolution - there is no table of known screens, just a smooth ratio:
+    the resolution factor is screen_h / 1080 (720p -> 0.67, 1080p -> 1.0, 1440p -> 1.33,
+    4K and everything above capped at 1.5), multiplied by Windows' DPI scale, clamped to
+    [_SCALE_MIN, _SCALE_MAX]. When screen_h is unknown the resolution is ignored; when
+    the DPI can't be detected, callers pass 1.0 and the resolution does the adapting."""
     res = 1.0
     if screen_h:
-        res = min(1.5, screen_h / 1080.0)
-    return min(2.0, max(0.75, dpi * res))
+        res = min(_RES_FACTOR_MAX, screen_h / _RES_REFERENCE)
+    return min(_SCALE_MAX, max(_SCALE_MIN, dpi * res))
 
 
 def _window_size(scale, sw, sh):
@@ -4700,11 +4731,13 @@ def _apply_tk_scaling(root, scale):
 
 def ui_scale(root=None, screen_h=None, dpi=None):
     """The factor to multiply design pixels by so the interface is the same physical size
-    on any screen and respects the user's Windows scaling - the maths is _scale_for. When
-    dpi is given it is used directly (the window's own monitor, from _monitor_dpi_scale);
-    otherwise the system DPI chain is asked. When a window is passed, Tk's scaling and
-    the Treeview row height are set to match. Window sizes multiply their design pixels
-    by the returned factor and clamp to the screen (_window_size)."""
+    on any screen and respects the user's Windows scaling - the maths is _scale_for,
+    which handles any resolution. When dpi is given it is used directly (the window's own
+    monitor, from _monitor_dpi_scale); otherwise the system DPI chain is asked, with every
+    answer sanity-checked and the screen resolution as the final generic fallback. When a
+    window is passed, Tk's scaling and the Treeview row height are set to match. Window
+    sizes multiply their design pixels by the returned factor and clamp to the screen
+    (_window_size)."""
     if dpi is None:
         dpi = _system_dpi_scale()
     scale = _scale_for(dpi, screen_h)

@@ -564,6 +564,45 @@ class ScaleMathTests(unittest.TestCase):
         self.assertEqual(rr._scale_for(4.0, 4320), 2.0)    # never insane
         self.assertEqual(rr._scale_for(1.0, None), 1.0)    # unknown height: DPI only
 
+    def test_any_resolution_lands_sensibly(self):
+        # there is no table of known screens - the mapping is a smooth ratio, so odd
+        # and extreme resolutions all land where the maths puts them
+        for h, expect in ((480, 0.75), (576, 0.75), (600, 0.75), (720, 0.75), (768, 0.75),
+                          (800, 0.75), (900, 0.83), (1024, 0.95), (1050, 0.97),
+                          (1080, 1.0), (1200, 1.11), (1366, 1.26), (1440, 1.33),
+                          (1600, 1.48), (2160, 1.5), (2880, 1.5), (4320, 1.5)):
+            self.assertAlmostEqual(rr._scale_for(1.0, h), expect, places=2, msg=h)
+
+    def test_monotonic_and_bounded_everywhere(self):
+        # every DPI x every height: inside the clamps, and never shrinking as the
+        # screen grows - the property any real resolution has to satisfy
+        heights = sorted(set(range(240, 5001, 37))
+                         | {480, 576, 600, 720, 768, 800, 900, 1024, 1050, 1080, 1200,
+                            1366, 1440, 1600, 2160, 2880, 4320})
+        for dpi in (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0):
+            prev = None
+            for h in heights:
+                s = rr._scale_for(dpi, h)
+                self.assertGreaterEqual(s, rr._SCALE_MIN, (dpi, h))
+                self.assertLessEqual(s, rr._SCALE_MAX, (dpi, h))
+                if prev is not None:
+                    self.assertGreaterEqual(s, prev, (dpi, h))
+                prev = s
+
+    def test_nonsense_dpi_is_rejected(self):
+        # remote-desktop / virtual display drivers can return 0 or garbage
+        for bad in (0, 0.0, 0.3, 0.49, 4.01, 9.0, -1.5):
+            self.assertFalse(rr._sane_dpi(bad), bad)
+        for good in (1.0, 1.25, 1.5, 2.0, 2.5, 4.0):
+            self.assertTrue(rr._sane_dpi(good), good)
+
+    def test_total_detection_failure_still_scales_by_resolution(self):
+        # every DPI source failed: dpi 1.0, and the screen's own resolution
+        # still sizes the interface - the generic fallback
+        self.assertEqual(rr.ui_scale(None, 2160, dpi=1.0), 1.5)   # 4K: readable
+        self.assertEqual(rr.ui_scale(None, 720, dpi=1.0), 0.75)   # 720p: compact
+        self.assertEqual(rr.ui_scale(None, 1080, dpi=1.0), 1.0)   # design screen
+
     def test_window_size_reference_points(self):
         # design size on a 1080p screen at 100%
         self.assertEqual(rr._window_size(1.0, 1920, 1080), (1100, 820))
@@ -571,8 +610,9 @@ class ScaleMathTests(unittest.TestCase):
         self.assertEqual(rr._window_size(2.0, 3200, 2000), (2200, 1640))
 
     def test_window_size_never_oversizes_or_inverts(self):
-        for sw, sh in ((1280, 720), (1920, 1080), (2560, 1440), (3440, 1440),
-                       (3200, 2000), (3840, 2160), (1024, 600)):
+        for sw, sh in ((640, 480), (800, 600), (1280, 720), (1366, 768), (1920, 1080),
+                       (2560, 1080), (2560, 1440), (3440, 1440), (3200, 2000),
+                       (3840, 2160), (5120, 2880), (7680, 4320)):
             for scale in (0.75, 1.0, 1.25, 1.5, 2.0):
                 w, h = rr._window_size(scale, sw, sh)
                 self.assertLessEqual(w, int(sw * 0.94), (sw, sh, scale))

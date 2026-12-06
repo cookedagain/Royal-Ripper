@@ -47,6 +47,10 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   dialog and all fonts to match, so the interface is the same physical size on anything
   from a small 1080p laptop to a 4K panel. Moving the window between monitors with
   different scaling (a 200% laptop panel next to a 100% desktop) re-fits it live.
+  There's no table of known screens: any resolution works - the size follows the
+  display's own lines as a smooth ratio, from a 480p window up to an 8K panel - and
+  if Windows' scaling can't be read (or a driver reports nonsense) the resolution
+  alone drives the size.
 - Queue rows no longer get cut in half on scaled displays - and stay right after
   switching between light and dark mode, which resets them.
 - On older Windows without the modern DPI APIs, the app now still opts in to DPI
