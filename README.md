@@ -105,8 +105,8 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   new version is tested before it replaces the old one; if it doesn't run, the old one is
   put back. Settings > Tools to turn it off; Tools > Update all the other tools now.
 - **Antivirus helper** (Tools menu, and pops up by itself when a tool vanishes or Windows says
-  a file "contains a virus"): one button asks Windows Defender to trust the Royal Ripper folder,
-  another re-downloads what was removed. Notes for Avast/Norton/etc. too.
+  a file "contains a virus"): one button re-downloads what was removed, and points you to your
+  antivirus's own exceptions page (Royal Ripper never changes antivirus settings by itself).
 - **Mac leftovers** (`._` files, `.DS_Store`, `__MACOSX`) are cleaned out on every start, so a zip
   passed through a Mac can't break the engines again.
 - **Tools > Sign-in status:** one line per channel showing whether Royal Ripper can see your sign-in

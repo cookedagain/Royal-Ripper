@@ -12,6 +12,8 @@ Everything lives next to this file (or the built app):
 import glob
 import html
 import json
+import atexit
+import hashlib
 import os
 import platform
 import queue
@@ -42,7 +44,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -201,6 +203,56 @@ def open_path(path):
         return False
 
 
+def open_url(url):
+    """Open a web address in the default browser.
+
+    Windows' shell "open with" flow only shows a flash of a chooser and opens nothing when
+    the default-browser registration is half broken (or is tied to a browser that has since
+    been uninstalled), so this reads the registered browser directly and starts it itself,
+    like the browser vendors' own updaters do. Falls back to Firefox, then to the shell.
+    """
+    if IS_WIN:
+        try:
+            import winreg
+        except ImportError:
+            winreg = None
+        if winreg:
+            for scheme in ("https", "http"):
+                cmd = ""
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                        r"Software\Microsoft\Windows\Shell\Associations"
+                                        r"\UrlAssociations\%s\UserChoice" % scheme) as k:
+                        progid = winreg.QueryValueEx(k, "ProgId")[0]
+                    cmd = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT,
+                                            progid + r"\shell\open\command") or ""
+                except OSError:
+                    continue
+                if cmd:
+                    if "%1" in cmd:
+                        cmd = cmd.replace('"%1"', '"%s"' % url).replace("%1", url)
+                    else:
+                        cmd = cmd.rstrip() + ' "%s"' % url
+                    try:
+                        subprocess.Popen(cmd, creationflags=NO_WINDOW,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return True
+                    except OSError:
+                        break
+        ff = firefox_exe()
+        if ff:
+            try:
+                subprocess.Popen([ff, url], creationflags=NO_WINDOW,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except OSError:
+                pass
+    try:
+        return webbrowser.open(url)
+    except Exception:
+        return False
+
+
 def split_extra(text):
     """Split a free-text argument string, keeping Windows backslashes intact."""
     out = []
@@ -266,7 +318,7 @@ def build_args(ytdlp, url, o, login=None):
     if o.get("match"):
         a += ["--match-filters", "title~='(?i)%s'" % re.escape(o["match"]).replace("'", "\\'")]
     if login and login[0]:
-        a += ["--username", login[0], "--password", login[1]]
+        a += login_args(login[0], login[1])
     return a + ["--", url]
 
 
@@ -600,8 +652,47 @@ def auth_args(o, login):
     if o.get("cookies", "None") != "None":
         a += ["--cookies-from-browser", o["cookies"]]
     if login and login[0]:
-        a += ["--username", login[0], "--password", login[1]]
+        a += login_args(login[0], login[1])
     return a
+
+
+# ------------------------------------------------------------ sign-in without argv passwords
+# yt-dlp gets the sign-in from a private config file in the user's temp folder instead of
+# --username/--password on its command line (which every process on the PC can read via
+# WMI). The file holds the same two options; it's deleted when the app exits.
+_LOGIN_CONFIGS = []
+
+
+def login_args(user, password):
+    """['--config-location', file] with the sign-in in it (never on the command line)."""
+    fd, path = tempfile.mkstemp(prefix="RoyalRipper-login-%d-" % os.getpid(), suffix=".conf")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("--username=%s\n--password=%s\n" % (shlex.quote(user or ""), shlex.quote(password or "")))
+    _LOGIN_CONFIGS.append(path)
+    return ["--config-location", path]
+
+
+def _sweep_login_configs(own=False):
+    """Delete sign-in config files: our own now (the app is exiting) or any other run's
+    that has been sitting in temp for over a day."""
+    own_paths = list(_LOGIN_CONFIGS)
+    _LOGIN_CONFIGS[:] = []
+    if not own:
+        try:
+            for p in glob.glob(os.path.join(tempfile.gettempdir(), "RoyalRipper-login-*.conf")):
+                if time.time() - os.path.getmtime(p) > 24 * 3600:
+                    os.remove(p)
+        except OSError:
+            pass
+        return
+    for p in own_paths:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+atexit.register(_sweep_login_configs, own=True)
 
 
 def swapped_urls(manifest, recipe):
@@ -1385,9 +1476,7 @@ def make_problem_report(queue_lines=(), item=None):
                  "7zr"):
         info.append("  %-12s %s" % (name, tool_version(name)))
     settings = load_settings()
-    settings["outdir"] = scrub(settings["outdir"])
-    settings["extra"] = scrub(settings.get("extra", ""))
-    info += ["", "Settings:"] + ["  %s = %s" % kv for kv in sorted(settings.items())]
+    info += ["", "Settings:"] + ["  %s = %s" % (k, scrub(str(v))) for k, v in sorted(settings.items())]
     info += ["", "Site engines: %s" % (load_engines() or "none"),
              "Plugins: %s" % ([n for n, _, _ in installed_plugins()] or "none"),
              "", "Queue:"] + ["  " + scrub(l) for l in queue_lines]
@@ -1799,9 +1888,12 @@ def search_10(q):
     return out
 
 
+SBS_API_KEY = "ce3f270a-31fb-486e-855e-4f608a62640e"  # SBS's public catalogue-reader key
+
+
 def search_sbs(q):
     data = _api_json("https://content-search.pr.sbsod.com/catalogue?" + urllib.parse.urlencode({"q": q, "limit": 30}),
-                     headers={"x-api-key": "ce3f270a-31fb-486e-855e-4f608a62640e", "accept-language": "en"})
+                     headers={"x-api-key": SBS_API_KEY, "accept-language": "en"})
     kinds = {"TV_SERIES": "tv-series", "SPORTS_SERIES": "tv-series", "NEWS_SERIES": "tv-series",
              "MOVIE": "movie", "TV_PROGRAM": "tv-program", "NEWS_PROGRAM": "tv-program", "SPORTS_PROGRAM": "tv-program"}
     out = []
@@ -2115,10 +2207,19 @@ def _need_windows(name):
         raise RuntimeError("%s is only fetched automatically on Windows - install it with your package manager" % name)
 
 
+# 7-Zip publishes no checksums or signatures for 7zr.exe, so the exact release is pinned and
+# its hash is checked (the pin is bumped deliberately when 7zr needs updating).
+SEVENZIP_URL = "https://github.com/ip7z/7zip/releases/download/26.04/7zr.exe"
+SEVENZIP_SHA256 = "256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e8276d282"
+
+
 def install_7zr(log):
     _need_windows("7zr")
     log("Downloading 7zr (7-Zip's small unpacker, needed for MKVToolNix) ...")
-    fetch("https://www.7-zip.org/a/7zr.exe", os.path.join(BIN_DIR, "7zr.exe"), log)
+    dest = os.path.join(BIN_DIR, "7zr.exe")
+    fetch(SEVENZIP_URL, dest, log)
+    _sha_check(sha256_of(dest), SEVENZIP_SHA256, "7zr")
+    log("7zr installed to bin (pinned release, SHA-256 verified).")
 
 
 def install_mkvmerge(log):
@@ -2151,6 +2252,8 @@ def install_mkvmerge(log):
             log("MKVToolNix download stalled - trying again ...")
             time.sleep(5)
             fetch(url, tmp, log)
+        verify_download(tmp, "https://mkvtoolnix.download/windows/releases/%s/sha256sums.txt" % ver,
+                        os.path.basename(url), log, "MKVToolNix")
         shutil.rmtree(out, ignore_errors=True)
         r = subprocess.run([tool_path("7zr"), "x", "-y", "-o" + out, tmp], capture_output=True, text=True,
                            creationflags=NO_WINDOW)
@@ -2178,9 +2281,10 @@ def install_subtitleedit(log):
     dest = os.path.join(BIN_DIR, "SubEdit")
     try:
         fetch(url, tmp, log)
+        log("  (SubtitleEdit: the publisher publishes no checksum file - SHA-256 %s...)"
+            % sha256_of(tmp)[:16])
         shutil.rmtree(dest, ignore_errors=True)
-        with zipfile.ZipFile(tmp) as z:
-            z.extractall(dest)
+        extract_zip_safe(tmp, dest)
         # the bats expect bin\SubEdit\SubtitleEdit.exe: lift it up if the zip had a top folder
         exe = tool_path("SubtitleEdit")
         if exe and os.path.dirname(exe) != dest:
@@ -2521,14 +2625,6 @@ def is_virus_block(err):
     return "winerror 225" in t or "contains a virus" in t or "potentially unwanted" in t or "winerror 216" in t
 
 
-def defender_exclusion_command(path=None):
-    """PowerShell command line that asks Windows (with its permission prompt) to exclude the folder."""
-    path = (path or BASE_DIR).replace("'", "''")
-    inner = "Add-MpPreference -ExclusionPath ''%s''" % path.replace("'", "''")
-    return ["powershell", "-NoProfile", "-Command",
-            "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -Command %s'" % inner]
-
-
 APPLEDOUBLE = b"\x00\x05\x16\x07"
 
 
@@ -2810,6 +2906,190 @@ def iview_shows(url, log=lambda t: None):
             for show, title in found.items()]
 
 
+# Show pages that yt-dlp can't list by itself: 7plus, 9Now and SBS show pages only work in a
+# browser (their episode data loads with JavaScript), and iView show pages trip over ABC's
+# markup changes. Each site publishes the same data through the JSON API its own site reads,
+# so these collect the episode list from there in the address form yt-dlp does understand.
+SEVENPLUS_SHOW = re.compile(r"7plus\.com\.au/([a-z0-9][a-z0-9-]*)/?$", re.I)
+NINENOW_SHOW = re.compile(r"9now\.com\.au/([a-z0-9][a-z0-9-]*)/?$", re.I)
+SBS_SHOW = re.compile(r"sbs\.com\.au/ondemand/(tv-series|movie|tv-program)/([a-z0-9][a-z0-9-]*)/?$", re.I)
+IVIEW_SHOW = re.compile(r"iview\.abc\.net\.au/show/([a-z0-9][a-z0-9-]*)", re.I)
+
+
+def sevenplus_episodes(slug, log=lambda t: None):
+    """(title, address) for a 7plus show - addresses like 7plus.com.au/<show>?episode-id=<id>,
+    the one form yt-dlp's 7plus reader accepts. The show's page data is on the CDN that
+    7plus.com.au itself reads, and every episode card on it carries an episode-id."""
+    try:
+        data = _api_json("https://component-cdn.swm.digital/content/%s?%s" % (
+            slug, urllib.parse.urlencode({"platform-id": "web", "market-id": "4",
+                                          "platform-version": "1.0.122852", "api-version": "4.11",
+                                          "signedup": "true"})), timeout=30)
+    except Exception as e:
+        log("  (couldn't read 7plus's show data: %s)" % e)
+        return []
+    out, seen = [], set()
+    for d in _walk(data):
+        link = d.get("contentLink")
+        path = link.get("url") if isinstance(link, dict) else link if isinstance(link, str) else ""
+        m = re.search(r"episode-id=([A-Za-z0-9][A-Za-z0-9-]*)", str(path))
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            title = d.get("title") or (d.get("image") or {}).get("altTag") or \
+                (d.get("cardData") or {}).get("title")
+            out.append((str(title or m.group(1)).strip(),
+                        "https://7plus.com.au/%s?episode-id=%s" % (slug, m.group(1))))
+    log("  7plus: %d episodes" % len(out))
+    return out
+
+
+def ninenow_episodes(slug, log=lambda t: None):
+    """(title, address) for a 9Now show - addresses like
+    www.9now.com.au/<show>/season-N/episode-N, which yt-dlp reads directly."""
+    try:
+        data = _api_json("https://api.9now.com.au/web/tv-series?%s" % urllib.parse.urlencode(
+            {"region": "nsw", "tvSeries": slug}), timeout=30)
+    except Exception as e:
+        log("  (couldn't read 9Now's show data: %s)" % e)
+        return []
+    ep_rx = re.compile(r"%s/season-\d+/episode-\d+" % re.escape(slug), re.I)
+    out, seen = [], set()
+
+    def text_of(node):
+        """A human-readable label from a card field - 9Now wraps titles in METADATA blobs."""
+        if isinstance(node, str):
+            return node.strip()
+        if isinstance(node, list):
+            for v in node:
+                t = text_of(v)
+                if t:
+                    return t
+        elif isinstance(node, dict):
+            for k in ("title", "text"):
+                v = node.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    t = text_of(v)
+                    if t:
+                        return t
+        return ""
+
+    def dig(node, found):
+        if isinstance(node, dict):
+            for v in node.values():
+                if isinstance(v, str):
+                    found.extend(m.lower() for m in ep_rx.findall(v))
+                elif isinstance(v, (dict, list)):
+                    dig(v, found)
+        elif isinstance(node, list):
+            for v in node[:600]:
+                dig(v, found)
+
+    def visit(node):
+        if isinstance(node, dict):
+            if "primaryTitle" in node or "primaryActions" in node:
+                found = []
+                dig(node.get("primaryActions") or node, found)
+                title = text_of(node.get("primaryTitle")) or text_of(node.get("title"))
+                for s in found:
+                    if s not in seen:
+                        seen.add(s)
+                        out.append((title or s.rsplit("/", 1)[-1], "https://www.9now.com.au/" + s))
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    visit(v)
+        elif isinstance(node, list):
+            for v in node[:600]:
+                visit(v)
+
+    visit(data)
+    for m in ep_rx.finditer(json.dumps(data)):  # slugs parked outside episode cards
+        s = m.group(0).lower()
+        if s not in seen:
+            seen.add(s)
+            out.append((s.rsplit("/", 1)[-1], "https://www.9now.com.au/" + s))
+    log("  9Now: %d episodes" % len(out))
+    return out
+
+
+def sbs_episodes(kind, slug, log=lambda t: None):
+    """(title, address) for an SBS show - addresses like www.sbs.com.au/ondemand/video/<id>,
+    which yt-dlp reads directly. SBS's search finds the show's catalogue id, and the
+    catalogue holds every season's episodes. (SBS retired their /api/v3 player API in
+    2026 and yt-dlp's SBS reader is waiting on an update, so the addresses may not
+    download until that lands - but they at least extract as SBS again.)"""
+    try:
+        search = _api_json("https://content-search.pr.sbsod.com/catalogue?%s" % urllib.parse.urlencode(
+            {"q": slug.replace("-", " "), "limit": 30}),
+            headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+    except Exception as e:
+        log("  (couldn't search SBS's catalogue: %s)" % e)
+        return []
+    uuid = ""
+    for d in _walk(search):
+        if d.get("slug") == slug and d.get("id") and \
+                d.get("entityType") in ("TV_SERIES", "NEWS_SERIES", "SPORTS_SERIES",
+                                        "TV_PROGRAM", "NEWS_PROGRAM", "SPORTS_PROGRAM"):
+            uuid = d["id"]
+            break
+    if not uuid:
+        log("  (SBS's catalogue doesn't know %s)" % slug)
+        return []
+    out, seen = [], set()
+    for base in ("tv-series", "tv-programs"):
+        try:
+            data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
+                             headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+        except Exception as e:
+            log("  (couldn't read SBS's show data: %s)" % e)
+            continue
+        seasons = data.get("seasons") if isinstance(data, dict) else None
+        if seasons:
+            for season in seasons:
+                for ep in (season.get("episodes") or []):
+                    vid = str(ep.get("mpxMediaID") or "")
+                    if re.match(r"^\d{10,14}$", vid) and vid not in seen:
+                        seen.add(vid)
+                        out.append((str(ep.get("title") or vid).strip(),
+                                    "https://www.sbs.com.au/ondemand/video/" + vid))
+        else:  # programmes without seasons carry their latest episode as the preview
+            for d in _walk(data):
+                vid = str(d.get("mpxMediaID") or "")
+                if re.match(r"^\d{10,14}$", vid) and vid not in seen and d.get("title"):
+                    seen.add(vid)
+                    out.append((str(d["title"]).strip(), "https://www.sbs.com.au/ondemand/video/" + vid))
+        if out:
+            break
+    log("  SBS: %d episodes" % len(out))
+    return out
+
+
+def iview_show_episodes(slug, log=lambda t: None):
+    """(title, address) for an iView show page - addresses like iview.abc.net.au/video/<id>.
+    Reads the same page the browser gets; yt-dlp's own show-series reader has been tripping
+    over ABC's markup changes."""
+    try:
+        text = fetch_text("https://iview.abc.net.au/show/" + slug, timeout=30)
+    except Exception as e:
+        log("  (couldn't read the iView show page: %s)" % e)
+        return []
+    text = text.replace("\\/", "/").replace('\\"', '"')
+    ids = list(dict.fromkeys(re.findall(r"/video/([A-Za-z0-9][A-Za-z0-9_-]+)", text)))
+    titles = {}
+    # episode items read  "id":"<video id>","key":"item-...","title":"<show>","subtitle":"<episode>"
+    for vid, title, sub in re.findall(
+            r'"id":"([A-Za-z0-9_-]+)","key":"item-[^"]+","title":"([^"]{0,120})","subtitle":"([^"]{0,160})"', text):
+        titles.setdefault(vid, sub.strip() or title.strip())
+    for vid, title in re.findall(r'"id":"([A-Za-z0-9_-]+)","key":"item-[^"]+","title":"([^"]{1,120})"', text):
+        titles.setdefault(vid, title)
+    for title, vid in re.findall(r'"title"\s*:\s*"([^"]{1,120})"[^{}]{0,400}?/video/([A-Za-z0-9_-]+)', text):
+        titles.setdefault(vid, title)
+    log("  iView: %d episodes" % len(ids))
+    return [(titles.get(vid) or vid, "https://iview.abc.net.au/video/" + vid) for vid in ids]
+
+
 # ------------------------------------------------------------ live recording
 def stream_address(url, o, log=lambda t: None):
     """(kind, address) for a live page: ("hls", stream URL) via yt-dlp, else ("streamlink", url)."""
@@ -3012,6 +3292,18 @@ def list_entries(exe, url, o, log=lambda t: None):
         return out
     if IVIEW_LIST.search(url):
         return [{"title": t, "url": u, "season": "", "episode": "show"} for t, u in iview_shows(url, log)]
+    m = SEVENPLUS_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sevenplus_episodes(m.group(1), log)]
+    m = NINENOW_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in ninenow_episodes(m.group(1), log)]
+    m = SBS_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sbs_episodes(m.group(1), m.group(2), log)]
+    m = IVIEW_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in iview_show_episodes(m.group(1), log)]
     target = url
     if is_audio_page(url) or o.get("mode") == "Audio":
         target = find_feed(url) or url
@@ -3085,6 +3377,13 @@ def prepare_app_update(info, log=print):
     zpath = os.path.join(APP_UPDATE_DIR, "release.zip")
     log("Downloading Royal Ripper v%s ..." % info["version"])
     fetch(info["zip"], zpath, log)
+    want = checksum_from_sumfile(info["zip"].rsplit("/", 1)[0] + "/SHA256SUMS.txt",
+                                 os.path.basename(info["zip"]))
+    if want:
+        _sha_check(sha256_of(zpath), want, "the update zip")
+        log("  The update zip is SHA-256 verified against the release's checksum file.")
+    else:
+        log("  (this release publishes no SHA256SUMS.txt - SHA-256 %s...)" % sha256_of(zpath)[:16])
     unpacked = os.path.join(APP_UPDATE_DIR, "new")
     with zipfile.ZipFile(zpath) as z:
         for n in z.namelist():
@@ -3275,10 +3574,13 @@ def mask_args(args):
 
 
 _SCRUB = (
+    (re.compile(r"(?i)(?<=://)[^\s/@]+(?::[^@\s/]*)?@"), "[login]@"),  # user:password@host in URLs (per-site proxies)
     (re.compile(r"eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"), "[token]"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
     (re.compile(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/'\"\r\n]+"), r"\1[user]"),
     (re.compile(r"(/(?:Users|home)/)[^/'\"\r\n]+"), r"\1[user]"),
+    (re.compile(r"(?i)(--pass(?:word)?[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
+    (re.compile(r"(?i)(--username[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
     (re.compile(r"(?i)([?&](?:hdnea|hdnts|hdntl|token|auth|sig|signature|key|policy|key-pair-id|"
                 r"access_token|refresh_token)=)[^&\s'\"]+"), r"\1[removed]"),
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1[token]"),
@@ -3303,7 +3605,7 @@ def diagnose(ytdlp, url, o, login, log):
     if o["cookies"] != "None":
         a += ["--cookies-from-browser", o["cookies"]]
     if login and login[0]:
-        a += ["--username", login[0], "--password", login[1]]
+        a += login_args(login[0], login[1])
     a += ["--", url]
     lines = ["%s v%s diagnostic   %s" % (APP_NAME, VERSION, time.strftime("%Y-%m-%d %H:%M")),
              "URL: " + url,
@@ -3490,6 +3792,86 @@ def fetch(url, dest, log):
     os.replace(tmp, dest)
 
 
+# ------------------------------------------------------------- download verification
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def checksum_from_sumfile(sum_url, asset_name, fetcher=None):
+    """The sha256 an upstream checksum file (SHA2-256SUMS / sha256sums.txt style) lists for
+    asset_name. Also reads single-line .sha256 files. None if it can't be fetched or parsed."""
+    try:
+        text = (fetcher or fetch_text)(sum_url, timeout=30)
+    except Exception:
+        return None
+    if not isinstance(text, str):
+        return None
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and os.path.basename(parts[1].strip().lstrip("*")) == asset_name:
+            d = parts[0].strip().lower()
+            if re.fullmatch(r"[0-9a-f]{64}", d):
+                return d
+    m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text)  # a one-line .sha256 for the one file
+    return m.group(1).lower() if m else None
+
+
+def _sha_check(got, want, what, strict=True):
+    """True on match. A mismatch fails (strict) or is reported by the caller."""
+    if got == want:
+        return True
+    if strict:
+        raise RuntimeError("%s downloaded, but its SHA-256 (%s...) doesn't match the published "
+                           "checksum (%s...) - it may have been tampered with or corrupted"
+                           % (what, got[:16], want[:16]))
+    return False
+
+
+def verify_download(path, sum_url, asset_name, log, what):
+    """Check a fresh single-file download against the publisher's checksum file. A checksum
+    file that can't be fetched is only logged; a mismatch fails."""
+    want = checksum_from_sumfile(sum_url, asset_name)
+    got = sha256_of(path)
+    if not want:
+        log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
+        return
+    if _sha_check(got, want, what):
+        log("  %s verified against the publisher's SHA-256 checksum." % what)
+
+
+def extract_zip_safe(zpath, dest, max_total=2 << 30):
+    """Extract a zip only after every member is proved to land inside dest (no ../, absolute
+    paths or drive letters) and the total unpacked size is sane - zip bombs and traversal
+    archives can't escape the target folder."""
+    with zipfile.ZipFile(zpath) as z:
+        total = sum(m.file_size for m in z.infolist())
+        if total > max_total:
+            raise RuntimeError("the zip unpacks to %.1f GB - more than the %.1f GB safety limit"
+                               % (total / 1e9, max_total / 1e9))
+        targets = []
+        for m in z.infolist():
+            name = m.filename.replace("\\", "/")
+            if ":" in name or name.startswith("/"):
+                raise RuntimeError("the zip holds a member that would extract outside the "
+                                   "folder: %s" % m.filename)
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if any(p == ".." for p in parts) or not parts:
+                raise RuntimeError("the zip holds a member that would extract outside the "
+                                   "folder: %s" % m.filename)
+            targets.append((m, os.path.normpath(os.path.join(dest, *parts))))
+        for m, t in targets:
+            if m.filename.endswith("/"):
+                os.makedirs(t, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(t), exist_ok=True)
+            with z.open(m) as src, open(t, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
 def extract_tools(archive, names, dest):
     """Pull the named programs out of a .zip / .tar.gz / .tar.xz into dest. Returns those found."""
     found = []
@@ -3515,11 +3897,31 @@ def extract_tools(archive, names, dest):
     return found
 
 
-def _download_and_extract(url, names, log):
+def _download_and_extract(url, names, log, sum_url=None, pinned_sha=None, strict=True,
+                          what="the download"):
     ext = ".zip" if ".zip" in url.lower() else ".tar.xz" if ".tar.xz" in url.lower() else ".tar.gz"
     tmp = os.path.join(BIN_DIR, "_download" + ext)
     try:
         fetch(url, tmp, log)
+        got = sha256_of(tmp)
+        if sum_url:
+            want = checksum_from_sumfile(sum_url, os.path.basename(url))
+            if want and _sha_check(got, want, what, strict):
+                log("  %s verified against the publisher's SHA-256 checksum." % what)
+            elif not want:
+                log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
+        elif pinned_sha:
+            if got == pinned_sha:
+                log("  %s verified against the pinned SHA-256 checksum." % what)
+            elif strict:
+                raise RuntimeError("%s downloaded, but its SHA-256 (%s...) doesn't match the "
+                                   "pinned checksum - it may have been tampered with or corrupted"
+                                   % (what, got[:16]))
+            else:
+                log("  (%s has a newer version than the pinned checksum - SHA-256 %s..., unverified)"
+                    % (what, got[:16]))
+        else:
+            log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
         return extract_tools(tmp, names, BIN_DIR)
     finally:
         if os.path.exists(tmp):
@@ -3529,7 +3931,9 @@ def _download_and_extract(url, names, log):
 def install_ytdlp(log):
     log("Downloading yt-dlp for %s ..." % OS_NAME)
     dest = os.path.join(BIN_DIR, "yt-dlp" + EXE)
-    fetch(ytdlp_url(), dest, log)
+    url = ytdlp_url()
+    fetch(url, dest, log)
+    verify_download(dest, url.rsplit("/", 1)[0] + "/SHA2-256SUMS", os.path.basename(url), log, "yt-dlp")
     make_executable(dest)
     log("yt-dlp installed to bin%s" % (" (nightly build)" if USE_NIGHTLY else ""))
 
@@ -3553,7 +3957,10 @@ def install_ffmpeg(log):
         got = []
         try:
             for url in urls:
-                got += _download_and_extract(url, names, log)
+                _download_and_extract(url, names, log,
+                                      sum_url=url.rsplit("/", 1)[0] + "/checksums.sha256"
+                                      if "btbn" in url.lower() else (url + ".sha256"),
+                                      what="ffmpeg")
         except Exception as e:
             last_err = e
             log("That didn't work (%s)%s" % (e, " - trying the backup source ..." if label == "GitHub" else ""))
@@ -3588,7 +3995,7 @@ def install_aria2c(log):
         url = _github_asset("aria2/aria2", r"win-64bit.*\.zip$") or ARIA2_WIN_FALLBACK
     except Exception:
         url = ARIA2_WIN_FALLBACK
-    if "aria2c.exe" not in _download_and_extract(url, ("aria2c.exe",), log):
+    if "aria2c.exe" not in _download_and_extract(url, ("aria2c.exe",), log, what="aria2c"):
         raise RuntimeError("aria2c.exe wasn't in the download")
     log("aria2c installed to bin")
 
@@ -3604,9 +4011,10 @@ def install_streamlink(log):
     tmp = os.path.join(BIN_DIR, "_streamlink.zip")
     try:
         fetch(url, tmp, log)
+        log("  (Streamlink: the publisher publishes no checksum file - SHA-256 %s...)"
+            % sha256_of(tmp)[:16])
         shutil.rmtree(STREAMLINK_DIR, ignore_errors=True)
-        with zipfile.ZipFile(tmp) as z:
-            z.extractall(STREAMLINK_DIR)
+        extract_zip_safe(tmp, STREAMLINK_DIR)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -3620,7 +4028,8 @@ def install_nm3u8(log):
     url = _github_asset("nilaoda/N_m3u8DL-RE", r"_%s_.*\.(zip|tar\.gz)$" % re.escape(NM3U8_ASSET))
     if not url:
         raise RuntimeError("couldn't find an N_m3u8DL-RE build for " + NM3U8_ASSET)
-    if "N_m3u8DL-RE" + EXE not in _download_and_extract(url, ("N_m3u8DL-RE" + EXE,), log):
+    if "N_m3u8DL-RE" + EXE not in _download_and_extract(url, ("N_m3u8DL-RE" + EXE,), log,
+                                                        what="N_m3u8DL-RE"):
         raise RuntimeError("N_m3u8DL-RE wasn't in the download")
     log("N_m3u8DL-RE installed to bin")
 
@@ -3798,6 +4207,59 @@ def _venv_python(env):
     return os.path.join(env, "Scripts", "python.exe") if IS_WIN else os.path.join(env, "bin", "python")
 
 
+# Pinned build dependencies, installed with pip --require-hashes so a tampered or swapped
+# copy can't be built into the app. The wheels listed cover Windows x64 (all the pure ones
+# are universal); if pip can't honour them on this PC, the plain install is used and logged.
+_PYINSTALLER_PINS = """\
+pyinstaller==6.22.3 --hash=sha256:500bd58c7bf7e584a8435adccbd763a0b918d5c12b08d74ff50fd79b2915458b
+altgraph==0.17.5 --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pefile==2024.8.26 --hash=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
+pyinstaller-hooks-contrib==2026.10 --hash=sha256:dfc3cde20a7ce6c92e803016e66eed4b7050467e2c5f886a3745d89b258c6d6d
+pywin32-ctypes==0.2.3 --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+"""
+
+# pywidevine and everything it pulls in. construct 2.8.8 exists only as an sdist (pip builds
+# it); the wheels are for Windows x64 on Python 3.12-3.14. On other setups the plain install
+# is used and logged. The pycryptodome wheel is the cp37-abi3 one pywidevine 1.9.0 resolves to.
+_PYWIDEVINE_PINS = """\
+pywidevine==1.9.0 --hash=sha256:70b5726abc2c3fe763f070da853b7c87d6aeb6131a27778743187258bf97e492
+certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+charset-normalizer==3.5.3 --hash=sha256:40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13 \
+--hash=sha256:b66a0e045cf859d7418f26a554509b65f21ebb6d90a95152460781939e8264f4
+click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+construct==2.8.8 --hash=sha256:1b84b8147f6fd15bcf64b737c3e8ac5100811ad80c830cb4b2545140511c4157
+idna==3.21 --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+protobuf==6.33.6 --hash=sha256:0cd27b587afca21b7cfa59a74dcbd48a50f0a6400cfb59391340ad729d91d326
+pycryptodome==3.24.1 --hash=sha256:c00aa444033bac0379413728e92223c7e2f2b5b85fb3e9284fee19239b6ad8a4
+pymp4==1.4.0 --hash=sha256:3401666c1e2a97ac94dffb18c5a5dcbd46d0a436da5272d378a6f9f6506dd12d
+pyyaml==6.0.4 --hash=sha256:131d11bd9b60d705a6388366d77ed67850995a4d2be85fe149785a257c17e531 \
+--hash=sha256:0a3a351f04dc124f9357512bdb80ac37cd1750cf1371da33e7cbb96d80ac865f \
+--hash=sha256:1d2f08c122727c86f8303bb1dd45159ca1de1f2d68798e671ec46974e321008e
+requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+Unidecode==1.4.0 --hash=sha256:c3c7606c27503ad8d501270406e345ddb480a7b5f38827eafe4fa82a137f0021
+urllib3==2.8.0 --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
+"""
+
+
+def _pip_step(py, extra, package, pins, log):
+    """pip-install package into the build environment, checking the pinned SHA-256 hashes
+    when pip can honour them; otherwise a plain install, said out loud."""
+    base = [py, "-m", "pip", "install", "--disable-pip-version-check"] + extra
+    pins_path = os.path.join(BUILD_ENV if os.path.isdir(BUILD_ENV) else tempfile.gettempdir(),
+                             "requirements-%s.txt" % package)
+    with open(pins_path, "w", encoding="utf-8") as f:
+        f.write(pins)
+    try:
+        _run_step("Installing %s (SHA-256 verified) ..." % package,
+                  base + ["--require-hashes", "-r", pins_path], log)
+    except (RuntimeError, OSError):
+        log("  (couldn't install the hash-verified build - installing %s without hash checks)"
+            % package)
+        _run_step("Installing %s ..." % package, base + [package], log)
+
+
 def _build_python(log):
     """A private Python environment for the build, so this PC's own Python is never changed."""
     base = python_exe()
@@ -3809,19 +4271,16 @@ def _build_python(log):
         except RuntimeError:
             shutil.rmtree(BUILD_ENV, ignore_errors=True)
             log("  Couldn't create one; installing PyInstaller for this Windows user instead.")
-            _run_step("Installing PyInstaller ...", [base, "-m", "pip", "install", "--user", "--upgrade",
-                                                     "--disable-pip-version-check", "pyinstaller"], log)
+            _pip_step(base, ["--user", "--upgrade"], "pyinstaller", _PYINSTALLER_PINS, log)
             return base
     try:
-        _run_step("Installing/updating PyInstaller ...",
-                  [vpy, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "pyinstaller"], log)
+        _pip_step(vpy, ["--upgrade"], "pyinstaller", _PYINSTALLER_PINS, log)
     except (RuntimeError, OSError):
         # Usually a build environment made by a Python that has since been upgraded/removed.
         log("  The private build environment is out of date - recreating it ...")
         shutil.rmtree(BUILD_ENV, ignore_errors=True)
         _run_step("Creating a private build environment ...", [base, "-m", "venv", BUILD_ENV], log)
-        _run_step("Installing PyInstaller ...",
-                  [vpy, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "pyinstaller"], log)
+        _pip_step(vpy, [], "pyinstaller", _PYINSTALLER_PINS, log)
     return vpy
 
 
@@ -3934,8 +4393,7 @@ def build_exe(log):
                            creationflags=NO_WINDOW)
     if check.returncode != 0:  # the DRM-protected route (7plus) needs it bundled
         try:
-            _run_step("Installing the Widevine helper (pywidevine) ...",
-                      [py, "-m", "pip", "install", "--disable-pip-version-check", "pywidevine"], log)
+            _pip_step(py, [], "pywidevine", _PYWIDEVINE_PINS, log)
         except (RuntimeError, OSError):
             log("  Couldn't install pywidevine, so DRM-protected streams won't download in this build.")
     work = tempfile.mkdtemp(prefix="royalripper_build_")
@@ -4182,7 +4640,7 @@ class App:
         tools.add_separator()
         tools.add_command(label="Open app folder", command=lambda: open_path(BASE_DIR))
         tools.add_command(label="Open logs folder", command=lambda: (os.makedirs(LOG_DIR, exist_ok=True), open_path(LOG_DIR)))
-        tools.add_command(label="%s on GitHub (releases, issues)" % APP_NAME, command=lambda: webbrowser.open(APP_REPO_URL))
+        tools.add_command(label="%s on GitHub (releases, issues)" % APP_NAME, command=lambda: open_url(APP_REPO_URL))
         menu.add_cascade(label="Tools", menu=tools)
         menu.add_command(label="\u263e Dark mode", command=self.toggle_dark)
         self.menubar, self.dark_index = menu, menu.index("end")
@@ -4425,7 +4883,7 @@ class App:
     def plugin_open_page(self):
         row = self._selected_row()
         if row:
-            webbrowser.open(row["url"])
+            open_url(row["url"])
 
     def plugin_install_selected(self):
         row = self._selected_row()
@@ -4443,7 +4901,9 @@ class App:
             return messagebox.showinfo(APP_NAME, "Wait for downloads to finish first.")
         if ask and not messagebox.askyesno(
                 APP_NAME, "Install plugin from\nhttps://github.com/%s ?\n\nIt is third-party code "
-                          "that will run every time yt-dlp runs." % full_name):
+                          "you haven't checked: from then on it runs inside yt-dlp every time, with "
+                          "your sign-in cookies, and it can change what gets downloaded. You can "
+                          "remove it any time under Installed." % full_name):
             return
         self.p_status.set("Installing %s ..." % full_name)
         self._bg(lambda: install_plugin(full_name, branch, self.log), ("plugin_installed", full_name))
@@ -4639,7 +5099,7 @@ class App:
 
         def browser():
             for chan, title, url in chosen()[:3]:
-                webbrowser.open(url)
+                open_url(url)
 
         def got(chan, found, where):
             pending[0] -= 1
@@ -4770,6 +5230,10 @@ class App:
             res["signin"] = {"ready": "Firefox ✓", "close_firefox": "Firefox (close it) !",
                              "visited": "not signed in ✗", "no": "not signed in ✗",
                              "noprofile": "no Firefox"}.get(state, state)
+            if domain == "9now.com.au" and state in ("visited", "no"):
+                # 9Now keeps its sign-in inside the browser session - it never lands in the
+                # cookie file Royal Ripper reads, and yt-dlp's 9Now downloads don't use it.
+                res["signin"] = "sign-in not needed ✓"
             if state == "ready" and o.get("cookies", "None") == "None":
                 o = dict(o, cookies="firefox")
         std = tool_path("yt-dlp")
@@ -4928,21 +5392,13 @@ class App:
             "It looks like your antivirus has blocked or removed %s.\n\n"
             "Antivirus programs often flag tools like yt-dlp, ffmpeg and the custom yt-dlp builds because "
             "they're unsigned downloaders - it's a false alarm. Royal Ripper will keep working with what's left "
-            "(it falls back to the normal yt-dlp), but for everything to work, let your antivirus trust "
+            "(it falls back to the normal yt-dlp), but for everything to work, tell your antivirus to trust "
             "the Royal Ripper folder:\n\n%s" % (what, BASE_DIR))).pack(anchor="w", padx=14, pady=(14, 6))
         if reason:
             ttk.Label(win, foreground="#888", wraplength=500, text="(Windows said: %s)" % reason[:160]).pack(anchor="w", padx=14)
         msg = tk.StringVar()
         b = ttk.Frame(win)
         b.pack(fill="x", padx=14, pady=8)
-
-        def defender():
-            try:
-                subprocess.Popen(defender_exclusion_command(), creationflags=NO_WINDOW)
-                msg.set("Windows will ask for permission - say Yes. Then press 'Reinstall missing tools'.")
-                self.log("Asked Windows Defender to trust %s" % BASE_DIR)
-            except OSError as e:
-                msg.set("Couldn't ask Windows: %s" % e)
 
         def reinstall():
             jobs = [(label, globals()[fn]) for label, name, fn in self.SETUP_TOOLS + EXTRA_TOOLS if not tool_path(name)]
@@ -4958,12 +5414,12 @@ class App:
                         log("Couldn't get %s: %s" % (label, e))
             self.tool_job(job, setup_done=True)
             msg.set("Reinstalling: %s ..." % ", ".join(l for l, _ in jobs))
-        ttk.Button(b, text="Trust this folder in Windows Defender", command=defender).pack(side="left")
-        ttk.Button(b, text="Reinstall missing tools", command=reinstall).pack(side="left", padx=6)
+        ttk.Button(b, text="Reinstall missing tools", command=reinstall).pack(side="left")
         ttk.Label(win, wraplength=500, justify="left", foreground="#888", text=(
-            "Other antivirus (Avast, AVG, Norton, McAfee, Kaspersky, ESET, Bitdefender): open it, find "
-            "'Exceptions' or 'Exclusions', add the folder above, then restore anything it quarantined from "
-            "the Royal Ripper folder.")).pack(anchor="w", padx=14, pady=4)
+            "Windows Defender or other antivirus (Avast, AVG, Norton, McAfee, Kaspersky, ESET, Bitdefender): "
+            "open it, find 'Exceptions' or 'Exclusions', add the folder above if you want, then restore "
+            "anything it quarantined from the Royal Ripper folder. Royal Ripper never changes your "
+            "antivirus settings by itself.")).pack(anchor="w", padx=14, pady=4)
         ttk.Label(win, textvariable=msg, foreground="#0a5", wraplength=500).pack(anchor="w", padx=14, pady=4)
 
         def close():
@@ -5883,6 +6339,14 @@ class App:
                 state = firefox_signin(domain)
 
                 def show():
+                    if domain == "9now.com.au" and state in ("visited", "no"):
+                        # 9Now's sign-in lives inside the browser session and never reaches the
+                        # cookie file Royal Ripper reads - and 9Now downloads don't need it anyway.
+                        result.set("9Now downloads work without signing in - you're all set. "
+                                   "(9Now keeps its sign-in inside the browser session, so Royal Ripper "
+                                   "can't see it in Firefox's cookie file.)")
+                        self.log("Sign-in check for %s: %s (sign-in not needed)" % (name, state))
+                        return
                     msg = {
                         "ready": "Signed in to %s - all set. Royal Ripper will use it from now on." % name,
                         "close_firefox": "Nearly there - your %s sign-in is in Firefox, but Firefox needs to be "
@@ -5988,7 +6452,7 @@ class App:
         ttk.Label(win, textvariable=result, wraplength=460, justify="left", foreground="#0a5").pack(anchor="w", padx=14, pady=8)
         b = ttk.Frame(win)
         b.pack(fill="x", padx=14, pady=(0, 14))
-        ttk.Button(b, text="Get Firefox", command=lambda: webbrowser.open("https://www.mozilla.org/firefox/")).pack(side="left")
+        ttk.Button(b, text="Get Firefox", command=lambda: open_url("https://www.mozilla.org/firefox/")).pack(side="left")
         ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
 
     # ---- problem report
@@ -6019,7 +6483,7 @@ class App:
                                "zip into the issue, say what happened, then press Create. You need a free GitHub "
                                "account, and issues are public (the zip has your passwords, email and user name "
                                "removed).\n\nNo = just show the file, to send it some other way."):
-            webbrowser.open(issue_url(path, item))
+            open_url(issue_url(path, item))
             self.log("Opened a new GitHub issue - attach %s to it." % os.path.basename(path))
         show_in_folder(path)
 
@@ -6082,7 +6546,7 @@ class App:
             win.destroy()
         if can_install:
             ttk.Button(b, text="Update now", command=lambda: (win.destroy(), self._install_app_update(info))).pack(side="left")
-        ttk.Button(b, text="Open the release page", command=lambda: webbrowser.open(info["page"])).pack(side="left", padx=6)
+        ttk.Button(b, text="Open the release page", command=lambda: open_url(info["page"])).pack(side="left", padx=6)
         ttk.Button(b, text="Later", command=win.destroy).pack(side="right")
         ttk.Button(b, text="Skip this version", command=skip).pack(side="right", padx=6)
 
