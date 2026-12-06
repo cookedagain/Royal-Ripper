@@ -20,6 +20,7 @@ import shlex
 import shutil
 import signal
 import ssl
+import struct
 import subprocess
 import stat
 import sys
@@ -154,6 +155,7 @@ DEFAULTS = {
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
     "app_updates": True, "skip_version": "",
+    "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
 }
 HISTORY_FILE = os.path.join(BASE_DIR, "history.jsonl")
 WATCH_FILE = os.path.join(BASE_DIR, "watchlist.json")
@@ -222,6 +224,9 @@ def build_args(ytdlp, url, o, login=None):
     if os.path.isfile(os.path.join(BIN_DIR, "ffmpeg" + EXE)):
         a += ["--ffmpeg-location", BIN_DIR]
     a += aria2_args(o) + tls_args() + plugin_args(ytdlp)
+    p = proxy_for(url)
+    if p:
+        a += ["--proxy", p]
 
     if o["mode"] == "Audio":
         a += ["-f", "ba/b", "-x", "--audio-format", o["audio_fmt"], "--audio-quality", "0"]
@@ -336,6 +341,64 @@ def url_host(url):
         return (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
     except ValueError:
         return ""
+
+
+# -------------------------------------------------------------- per-site proxies
+# Settings > 'Per-site proxies ...' holds lines like:
+#     tvnz.co.nz socks5://127.0.0.1:1080
+#     threenow.co.nz = http://192.168.1.20:8080
+# Every request to a matching site - yt-dlp, N_m3u8DL-RE and the app's own HTTP -
+# goes through that proxy. Longest host suffix wins. Built for geo-locked sites
+# (NZ TVNZ+/ThreeNow from an Australian connection).
+PROXY_SCHEMES = ("http://", "https://", "socks4://", "socks5://", "socks5h://")
+
+_PROXY_MAP = {}
+
+
+def set_proxies(text):
+    """Replace the proxy table from Settings text. -> (entries kept, problem lines)."""
+    m, problems = {}, []
+    for n, line in enumerate((text or "").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        hit = re.match(r"^(\S+?)(?:\s*=\s*|\s+)(\S+)$", line)
+        if not hit:
+            problems.append("line %d: use 'host proxy-url', e.g. tvnz.co.nz http://127.0.0.1:8080" % n)
+            continue
+        host, proxy = hit.group(1).lower(), hit.group(2)
+        if "://" in host or "." not in host or "@" in host:
+            problems.append("line %d: '%s' isn't a site host" % (n, host))
+            continue
+        if not proxy.lower().startswith(PROXY_SCHEMES):
+            problems.append("line %d: the proxy needs a scheme (http:// or socks5://)" % n)
+            continue
+        m[host] = proxy
+    _PROXY_MAP.clear()
+    _PROXY_MAP.update(m)
+    return len(m), problems
+
+
+def proxy_for(url):
+    """The proxy to use for this URL's site, or None. Longest host suffix wins."""
+    host = url_host(url)
+    if not host or not _PROXY_MAP:
+        return None
+    best = None
+    for site in _PROXY_MAP:
+        if host_matches(host, site) and (best is None or len(site) > len(best)):
+            best = site
+    return _PROXY_MAP.get(best)
+
+
+def open_site(req, timeout, *a, **kw):
+    """urlopen that honours the per-site proxy table; no entry means urlopen as before."""
+    url = req.full_url if isinstance(req, urllib.request.Request) else req
+    p = proxy_for(url)
+    if not p:
+        return urllib.request.urlopen(req, timeout=timeout, *a, **kw)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": p, "https": p}))
+    return opener.open(req, timeout=timeout, *a, **kw)
 
 
 def engine_file_ok(path):
@@ -844,6 +907,17 @@ def bolt_url(value, path_part):
             and path_part in parts.path)
 
 
+def origin_of(url):
+    """scheme://host/ of a page URL - the Origin/Referer the site's own player would send."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return ""
+    if parts.scheme and parts.hostname:
+        return "%s://%s/" % (parts.scheme, parts.netloc)
+    return ""
+
+
 def _find_protected_source(element):
     """The playback-API object: {src, key_systems.com.widevine.alpha.license_url, text_tracks}."""
     if isinstance(element, dict):
@@ -937,12 +1011,13 @@ def seven_renditions(manifest, page_url):
     return manifest.replace("behavior_id=", "behavior_id=" + SEVEN_BROWSER_BEHAVIOUR, 1)
 
 
-def mpd_pssh_and_heights(manifest_url):
+def mpd_pssh_and_heights(manifest_url, page_url=None):
     """A DASH manifest's DRM init data (PSSH) and the picture sizes it really offers."""
+    referer = origin_of(page_url) or "https://7plus.com.au/"
     try:
         req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
-                                                            "Referer": "https://7plus.com.au/"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+                                                            "Referer": referer})
+        with open_site(req, timeout=30) as r:
             text = r.read().decode("utf-8", "replace")
     except Exception:
         return None, []
@@ -960,7 +1035,10 @@ def _hex_or_b64(value):
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).hex()
 
 
-def widevine_keys(pssh_b64, licence_url, log):
+def widevine_keys(pssh_b64, licence_url, log, page_url=None):
+    """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
+    origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
+    referer = origin + "/"
     """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
     devices = widevine_devices()
     if not devices:
@@ -988,8 +1066,8 @@ def widevine_keys(pssh_b64, licence_url, log):
             challenge = cdm.get_license_challenge(session, pssh)
             req = urllib.request.Request(licence_url, data=challenge, method="POST", headers={
                 "Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
-                "Origin": "https://7plus.com.au", "Referer": "https://7plus.com.au/"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+                "Origin": origin, "Referer": referer})
+            with open_site(req, timeout=30) as r:
                 reply, ctype = r.read(), (r.headers.get("Content-Type") or "").lower()
             keys = {}
             if "json" in ctype or reply[:1] in (b"{", b"["):
@@ -1017,7 +1095,7 @@ def widevine_keys(pssh_b64, licence_url, log):
     return None
 
 
-def fetch_text_tracks(tracks, work, ffmpeg, log):
+def fetch_text_tracks(tracks, work, ffmpeg, log, page_url=None):
     """Save a playback response's captions as subs.<lang>.srt files the mux can embed."""
     saved = []
     for t in tracks or []:
@@ -1037,8 +1115,9 @@ def fetch_text_tracks(tracks, work, ffmpeg, log):
         vtt = os.path.join(work, "subs.%s%s.vtt" % (lang, ".forced" if forced else ""))
         try:
             req = urllib.request.Request(u, headers={"User-Agent": BROWSER_UA,
-                                                     "Referer": "https://7plus.com.au/"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+                                                     "Referer": origin_of(page_url)
+                                                     or "https://7plus.com.au/"})
+            with open_site(req, timeout=30) as r:
                 content = r.read()
         except Exception as e:
             log("The %s caption couldn't be fetched: %s" % (lang, e))
@@ -1108,7 +1187,9 @@ FRIENDLY_ERRORS = (
      r"you need to log in|please log in|sign in to",
      "Needs you to be signed in - use 'Sign in to a site', then Retry"),
     (r"\bdrm\b|widevine|playready", "This one is DRM-protected, so it can't be downloaded"),
-    (r"tvnz\.co\.nz|threenow|nz connection", "NZ services only work from an NZ connection (and TVNZ+ uses DRM)"),
+    (r"tvnz\.co\.nz|threenow|nz connection",
+     "NZ services need an NZ connection - set one up in Tools > 'Per-site proxies ...' "
+     "(TVNZ+ also uses DRM)"),
     (r"not available from your location|geo.?restrict", "The site thinks you're overseas - see the log"),
     (r"http error 410", "The site has switched that address off (SBS: the SBS fix isn't loaded)"),
     (r"plutotv", "Pluto TV support in yt-dlp is broken right now - check the Plugins tab for a Pluto plugin"),
@@ -1611,7 +1692,7 @@ def check_ten_login(user, password):
                                           "X-Network-Ten-Auth": base64.b64encode(stamp.encode()).decode(),
                                           "User-Agent": BROWSER_UA})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with open_site(req, timeout=20) as r:
             d = json.loads(r.read().decode("utf-8", "replace"))
         return "ok" if (d.get("jwt") or {}).get("accessToken") else "unexpected reply from 10"
     except urllib.error.HTTPError as e:
@@ -2003,7 +2084,7 @@ def save_thumbnail(url, dest, log=lambda t: None):
     tmp = dest + ".download"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
-        with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+        with open_site(req, timeout=30) as r, open(tmp, "wb") as f:
             shutil.copyfileobj(r, f)
         with open(tmp, "rb") as f:
             is_jpeg = f.read(3) == b"\xff\xd8\xff"
@@ -2740,6 +2821,9 @@ def stream_address(url, o, log=lambda t: None):
             tls_args() + plugin_args(exe)
         if o.get("cookies", "None") != "None":
             args += ["--cookies-from-browser", o["cookies"]]
+        p = proxy_for(url)
+        if p:
+            args += ["--proxy", p]
         try:
             r = subprocess.run(args + ["--", url], capture_output=True, text=True, timeout=90,
                                encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
@@ -3349,7 +3433,7 @@ def fetch_text(url, headers=None, timeout=30):
     headers = dict(headers or {})
     headers.setdefault("User-Agent", "%s/%s" % (APP_ID, VERSION))
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+        with open_site(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
             return r.read(16 * 1024 * 1024).decode("utf-8", "replace")
     except Exception as e:
         if not is_cert_error(e):
@@ -3381,7 +3465,7 @@ def fetch(url, dest, log):
 
     req = urllib.request.Request(url, headers={"User-Agent": "%s/%s" % (APP_ID, VERSION)})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        with open_site(req, timeout=60) as r, open(tmp, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             got = 0
             while True:
@@ -3741,6 +3825,98 @@ def _build_python(log):
     return vpy
 
 
+def _version_resource():
+    """PyInstaller version-resource text for Windows builds, generated from VERSION."""
+    parts = [int(x) for x in VERSION.split(".") if x.isdigit()] or [0]
+    while len(parts) < 4:
+        parts.append(0)
+    ver = ", ".join(str(x) for x in parts[:4])
+    return """VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(%(v)s), prodvers=(%(v)s), mask=0x3f, flags=0x0,
+                    OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('040904b0', [
+    StringStruct('CompanyName', 'Royal Ripper'),
+    StringStruct('FileDescription', 'Royal Ripper - Australian TV stream downloader'),
+    StringStruct('FileVersion', '%(ver)s'),
+    StringStruct('InternalName', '%(app)s'),
+    StringStruct('OriginalFilename', '%(app)s%(exe)s'),
+    StringStruct('ProductName', 'Royal Ripper'),
+    StringStruct('ProductVersion', '%(ver)s')])]),
+         VarFileInfo([VarStruct('Translation', [1033, 1200])])])
+""" % {"v": ver, "ver": VERSION, "app": APP_ID, "exe": EXE}
+
+
+def _icon_ico(sizes=(16, 24, 32, 48)):
+    """Draw the crown icon and pack it as a Windows .ico - pure Python, no assets shipped."""
+    import struct
+    BG, GOLD = (27, 42, 74, 255), (245, 197, 66, 255)
+
+    def draw(s):
+        px = bytearray(s * s * 4)
+        u = float(s)
+        r = u / 6.0
+
+        def put(x, y, c):
+            i = (y * s + x) * 4
+            px[i:i + 4] = bytes(c)
+
+        def tri(a, b, c, x, y):
+            def sign(p1, p2, p3):
+                return (p3[0] - p2[0]) * (p1[1] - p2[1]) - (p3[1] - p2[1]) * (p1[0] - p2[0])
+            d1, d2, d3 = sign((x, y), a, b), sign((x, y), b, c), sign((x, y), c, a)
+            return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
+
+        band_y0, band_y1 = 0.68 * u, 0.80 * u
+        band_x0, band_x1 = 0.24 * u, 0.76 * u
+        spikes = [((0.22 * u, band_y0), (0.44 * u, band_y0), (0.30 * u, 0.40 * u)),
+                  ((0.38 * u, band_y0), (0.62 * u, band_y0), (0.50 * u, 0.30 * u)),
+                  ((0.56 * u, band_y0), (0.78 * u, band_y0), (0.70 * u, 0.40 * u))]
+        dots = [(0.30 * u, 0.40 * u), (0.50 * u, 0.30 * u), (0.70 * u, 0.40 * u)]
+        rad = 0.045 * u
+        for y in range(s):
+            for x in range(s):
+                fx, fy = x + 0.5, y + 0.5
+                cx, cy = min(max(fx, r), u - r), min(max(fy, r), u - r)
+                if (fx - cx) ** 2 + (fy - cy) ** 2 > r * r:
+                    continue   # outside the rounded square - transparent
+                put(x, y, BG)
+                hit = (band_x0 <= fx <= band_x1 and band_y0 <= fy <= band_y1
+                       or any(tri(*t, fx, fy) for t in spikes)
+                       or any((fx - dx) ** 2 + (fy - dy) ** 2 <= rad * rad for dx, dy in dots))
+                if hit:
+                    put(x, y, GOLD)
+        return px
+
+    def bmp(s, px):
+        xor = []
+        for y in range(s - 1, -1, -1):
+            xor.append(b"".join(bytes((px[(y * s + x) * 4 + 2], px[(y * s + x) * 4 + 1],
+                                       px[(y * s + x) * 4], px[(y * s + x) * 4 + 3]))
+                                for x in range(s)))
+        stride = ((s + 31) // 32) * 4
+        mask = []
+        for y in range(s - 1, -1, -1):
+            row = bytearray(stride)
+            for x in range(s):
+                if px[(y * s + x) * 4 + 3] < 128:
+                    row[x // 8] |= 0x80 >> (x % 8)
+            mask.append(bytes(row))
+        header = struct.pack("<IiiHHIIiiII", 40, s, s * 2, 1, 32, 0,
+                             sum(len(r) for r in xor) + sum(len(r) for r in mask), 0, 0, 0, 0)
+        return header + b"".join(xor) + b"".join(mask)
+
+    images = [(s, bmp(s, draw(s))) for s in sizes]
+    out = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    entries = b""
+    body = b""
+    for s, data in images:
+        entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset)
+        body += data
+        offset += len(data)
+    return out + entries + body
+
+
 def build_exe(log):
     """Build the standalone Royal Ripper app (.exe / .app / binary) into the app folder, on this PC.
 
@@ -3764,11 +3940,23 @@ def build_exe(log):
             log("  Couldn't install pywidevine, so DRM-protected streams won't download in this build.")
     work = tempfile.mkdtemp(prefix="royalripper_build_")
     try:
+        extras = []
+        if IS_WIN:
+            try:  # version resource + icon, generated on the spot (nothing ships in the repo)
+                vf = os.path.join(work, "version_info.txt")
+                with open(vf, "w", encoding="utf-8") as f:
+                    f.write(_version_resource())
+                icon = os.path.join(work, "app.ico")
+                with open(icon, "wb") as f:
+                    f.write(_icon_ico())
+                extras = ["--version-file", vf, "--icon", icon]
+            except (OSError, ValueError, struct.error) as e:
+                log("  Couldn't generate the version resource/icon (%s) - continuing without." % e)
         _run_step("Building the exe (a minute or two) ...",
                   [py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
                    "--log-level", "WARN", "--name", APP_ID, "--distpath", os.path.join(work, "dist"),
-                   "--workpath", os.path.join(work, "build"), "--specpath", work,
-                   os.path.abspath(__file__)], log)
+                   "--workpath", os.path.join(work, "build"), "--specpath", work] + extras +
+                  [os.path.abspath(__file__)], log)
         dist = os.path.join(work, "dist")
         app = os.path.join(dist, APP_ID + ".app")
         exe = app if IS_MAC and os.path.isdir(app) else os.path.join(dist, APP_ID + EXE)
@@ -3786,6 +3974,23 @@ def build_exe(log):
         except OSError as e:
             raise RuntimeError("couldn't write %s - close it if it's running, then build again (%s)"
                                % (os.path.basename(out), e))
+        if not os.path.isdir(out):  # self-check: the fresh exe must report its own version
+            check_file = os.path.join(work, "selfcheck.txt")
+            try:
+                subprocess.run([out, "--version", check_file], capture_output=True,
+                               creationflags=NO_WINDOW, timeout=120)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("the freshly built exe didn't answer the version self-check")
+            ok = False
+            try:
+                with open(check_file, encoding="utf-8") as f:
+                    ok = f.read().strip() == VERSION
+            except OSError:
+                pass
+            if not ok:
+                raise RuntimeError("the freshly built exe didn't report version %s - it may be broken"
+                                   % VERSION)
+            log("Self-check passed: %s reports v%s." % (os.path.basename(out), VERSION))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     try:
@@ -3923,6 +4128,7 @@ class App:
         s = load_settings()
         self.v = {k: (tk.BooleanVar(value=val) if isinstance(val, bool) else tk.StringVar(value=val))
                   for k, val in s.items()}
+        set_proxies(s.get("proxies", ""))
         global USE_SYSTEM_CERTS, USE_NIGHTLY
         USE_SYSTEM_CERTS = bool(s.get("syscerts"))
         USE_NIGHTLY = bool(s.get("nightly"))
@@ -3954,6 +4160,7 @@ class App:
         tools = tk.Menu(menu, tearoff=0)
         tools.add_command(label="Settings ...", command=self.settings_dialog)
         tools.add_command(label="Sign in to a site ...", command=self.signin_dialog)
+        tools.add_command(label="Per-site proxies ...", command=self.proxies_dialog)
         tools.add_command(label="Make a problem report", command=self.report_problem)
         tools.add_command(label="Test all channels ...", command=self.selftest_dialog)
         tools.add_command(label="Sign-in status ...", command=self.signin_status_dialog)
@@ -4601,7 +4808,7 @@ class App:
         for u in swap_candidates(info, rec[1]) if rec else []:
             try:
                 req = urllib.request.Request(u, headers={"User-Agent": BROWSER_UA, "Range": "bytes=0-1023"})
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                with open_site(req, timeout=20) as resp:
                     hd = resp.status < 400
             except Exception:
                 hd = False
@@ -5595,6 +5802,44 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     # ---- sign-in helper
+    def proxies_dialog(self):
+        """Edit the per-site proxy table used for geo-locked sites (NZ services and friends)."""
+        win = tk.Toplevel(self.root)
+        win.title("Per-site proxies")
+        win.transient(self.root)
+        ttk.Label(win, wraplength=470, justify="left", text=(
+            "One site per line: the site's host, a space, then the proxy for it. Downloads, sign-in "
+            "checks, page reads and DRM licence requests for that site all go through the proxy - "
+            "that's how geo-locked services work from another country (TVNZ+ and ThreeNow want an "
+            "NZ connection). Longest host match wins; '#' starts a comment line.\n\n"
+            "tvnz.co.nz socks5://127.0.0.1:1080\n"
+            "threenow.co.nz = http://192.168.1.20:8080")).pack(anchor="w", padx=14, pady=(14, 8))
+        box = tk.Text(win, width=66, height=10)
+        box.pack(fill="both", expand=True, padx=14, pady=4)
+        box.insert("1.0", self.v["proxies"].get())
+        result = tk.StringVar(value="")
+        ttk.Label(win, wraplength=470, justify="left", textvariable=result,
+                  foreground="#a33").pack(anchor="w", padx=14, pady=2)
+
+        def save():
+            text = box.get("1.0", "end").strip()
+            kept, problems = set_proxies(text)
+            if problems:
+                result.set("Not saved: " + problems[0] +
+                           (" (+%d more)" % (len(problems) - 1) if len(problems) > 1 else ""))
+                return
+            self.v["proxies"].set(text)
+            self.save_settings()
+            result.set("Saved - %s." % (
+                "%d site%s will use its proxy from the next download" % (kept, "" if kept == 1 else "s")
+                if kept else "every site uses a direct connection"))
+            self.log("Per-site proxies updated (%d entr%s)." % (kept, "y" if kept == 1 else "ies"))
+
+        r = ttk.Frame(win)
+        r.pack(fill="x", padx=14, pady=(2, 12))
+        ttk.Button(r, text="Save", command=save).pack(side="left")
+        ttk.Button(r, text="Close", command=win.destroy).pack(side="left", padx=6)
+
     def signin_dialog(self, preset=None):
         """Walk through signing in to a site in Firefox, then check it worked and switch to it."""
         win = tk.Toplevel(self.root)
@@ -6929,14 +7174,15 @@ class App:
         if prot:
             status("Reading protected stream", pct="")
             protected_src = seven_renditions(prot["source"].get("src"), url)
-            pssh, pheights = mpd_pssh_and_heights(protected_src)
+            pssh, pheights = mpd_pssh_and_heights(protected_src, url)
             if pheights:
                 heights = pheights
             if not pssh:
                 self.log("The protected stream carries no DRM init data (PSSH) - can't ask for a licence.")
                 return "Failed", 0, "DRM-protected, no PSSH"
             status("Getting keys", pct="")
-            keys = widevine_keys(pssh, prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"], self.log)
+            keys = widevine_keys(pssh, prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"],
+                                 self.log, url)
             if not keys:
                 return "Failed", 0, "DRM-protected and no Widevine key"
             keys_file = os.path.join(work, "widevine-keys.txt")
@@ -6975,7 +7221,7 @@ class App:
             tries.insert(0, ("N_m3u8DL-RE", manifest))
         media = []
         fallback_small = None
-        retried = set()
+        retried = {}
         n = 0
         while n < len(tries):
             label, src = tries[n]
@@ -6995,6 +7241,9 @@ class App:
                     args += ["--ffmpeg-binary-path", ff]
                 if keys_file:
                     args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
+                p = proxy_for(src)
+                if p:
+                    args += ["--use-system-proxy", "false", "--custom-proxy", p]
                 last = [0.0]
 
                 def on_pct(v):
@@ -7021,6 +7270,9 @@ class App:
                 if o.get("rate", "").strip():
                     args += ["-r", o["rate"].strip()]
                 args += aria2_args(o) + tls_args() + plugin_args(exe) + extra + (auth if label == "page" else [])
+                p = proxy_for(src)
+                if p:
+                    args += ["--proxy", p]
                 args += ["--", src]
                 code, _ = self._run_ytdlp(args, iid, o, title)
             if self.stop_flag:
@@ -7042,16 +7294,19 @@ class App:
                     fallback_small = keep
                     continue
                 break
-            if code != 0 and src not in retried and any(
-                    "WinError 32" in l or "Errno 13" in l or "Permission denied" in l
-                    for l in (self.item_lines or [])):
-                retried.add(src)
-                tries.insert(n, (label, src))
-                self.log("The file was briefly locked while it was being written (often the antivirus "
-                         "checking a big file) - trying %s once more in a moment." % label)
-                time.sleep(8)
-                media = []
-                continue
+            if code != 0 and any("WinError 32" in l or "Errno 13" in l or "Permission denied" in l
+                                 for l in (self.item_lines or [])):
+                waits = (10, 25, 50)   # escalating backoff - the lock is usually the antivirus
+                done = retried.get((label, src), 0)
+                if done < len(waits):
+                    retried[(label, src)] = done + 1
+                    tries.insert(n, (label, src))
+                    self.log("The file was briefly locked while it was being written (often the "
+                             "antivirus checking a big file) - trying %s again in %d seconds "
+                             "(attempt %d of %d)." % (label, waits[done], done + 1, len(waits)))
+                    time.sleep(waits[done])
+                    media = []
+                    continue
             self.log("%s didn't work%s" % ("N_m3u8DL-RE" if label == "N_m3u8DL-RE" else "The " + label,
                                             " - trying the next option." if src != url else "."))
             media = []
@@ -7069,7 +7324,8 @@ class App:
             # stream instead, which is where the Tas Rip Pack fetched them from.
             fetched = None
             if prot and prot.get("text_tracks") and tool_path("ffmpeg"):
-                fetched = fetch_text_tracks(prot["text_tracks"], work, tool_path("ffmpeg"), self.log)
+                fetched = fetch_text_tracks(prot["text_tracks"], work, tool_path("ffmpeg"),
+                                            self.log, url)
                 if fetched:
                     self.log("Fetched %d caption track(s) from the playback data." % len(fetched))
             if not fetched:
@@ -7288,6 +7544,19 @@ def main():
     if "--update" in sys.argv:  # used by the Update bat
         clean_mac_junk(BASE_DIR, print)
         headless_update(full="--full" in sys.argv)
+        return
+    if "--version" in sys.argv:  # build self-check; windowed exes have no stdout
+        i = sys.argv.index("--version")
+        target = (sys.argv[i + 1] if len(sys.argv) > i + 1
+                  and not sys.argv[i + 1].startswith("-") else None)
+        if target:
+            try:
+                with open(target, "w") as f:
+                    f.write(VERSION)
+            except OSError:
+                pass
+            return
+        print(VERSION)
         return
     if tk is None:
         sys.exit("Tkinter is missing, so the window can't open. " + TK_HINT)
