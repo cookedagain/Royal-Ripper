@@ -396,13 +396,15 @@ class _SBSPatchedIE(_BuiltInSBSIE, plugin_name='sbsfix2026'):
         for fmt_url in traverse_obj(media, ('streamProviders', ..., 'url')):
             ext = determine_ext(fmt_url)
             if ext == 'm3u8':
-                fmts, subs = self._extract_m3u8_formats_and_subtitles(fmt_url, video_id)
+                # Royal Ripper: direct catalog textTracks are used below; DAI HLS
+                # subtitle renditions can be empty and would win format selection.
+                fmts = self._extract_m3u8_formats(fmt_url, video_id)
             elif ext == 'mpd':
-                fmts, subs = self._extract_mpd_formats_and_subtitles(fmt_url, video_id)
+                fmts = self._extract_mpd_formats(fmt_url, video_id)
             else:
                 continue
             formats.extend(fmts)
-            self._merge_subtitles(subs, target=subtitles)
+
 
         for sub in traverse_obj(media, ('streamProviders', ..., 'textTracks', lambda _, y: y.get('url'))):
             lang = sub.get('lang', 'en')

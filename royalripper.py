@@ -41,7 +41,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.1.0"
+VERSION = "1.1.2"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -479,6 +479,59 @@ def ten_show_seasons(show, log=lambda t: None, base="https://10.com.au"):
     return seasons or episodes
 
 
+def ten_repair_episode(url, log=lambda t: None):
+    """The live episode URL when a 10 episode link 404s. 10 retired old episode IDs when it
+    moved from 10play.com.au to 10.com.au, but a show's season page always lists the current
+    one - so the old show/season/episode-number path is re-matched against that page."""
+    host = url_host(url)
+    if not (host_matches(host, "10.com.au") or host_matches(host, "10play.com.au")):
+        return None
+    parts = [p for p in urllib.parse.urlsplit(url).path.split("/") if p]
+    if len(parts) != 5 or parts[1].lower() != "episodes" \
+            or not parts[2].lower().startswith("season-") or not parts[3].lower().startswith("episode-"):
+        return None
+    show, season, episode = parts[0].lower(), parts[2].lower(), parts[3].lower()
+
+    def season_text():
+        """The season data as text. 10's CDN occasionally answers plain readers with a 404-OK
+        bot page, so this alternates the show-API JSON and the season page with pauses, then
+        falls back to requests if it's there. One repair costs a handful of reads, once."""
+        pages = ("https://10.com.au/api/shows/%s" % show,
+                 "https://10.com.au/%s/episodes/%s" % (show, season))
+        for wait in (0, 3, 0, 3):
+            if wait:
+                time.sleep(wait)
+            for page in pages:
+                try:
+                    return _http_text(page)
+                except Exception:
+                    pass
+        try:
+            import requests
+            for page in pages:
+                r = requests.get(page, timeout=30, headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+                    "Accept": "application/json, text/html;q=0.9, */*;q=0.8"})
+                if r.status_code == 200:
+                    return r.text
+        except Exception:
+            pass
+        return None
+
+    raw = season_text()
+    if raw is None:
+        log("Couldn't read the season page to find this episode's new address (10's server kept refusing)")
+        return None
+    text = raw.replace("\\/", "/").replace("%2F", "/").replace("%2f", "/")
+    host_rx = r"(?:https?:)?(?://(?:www\.)?10(?:play)?\.com\.au)?"
+    m = re.search(host_rx + "/" + re.escape(show) + r"/episodes/" + re.escape(season) + "/" + re.escape(episode)
+                  + r"/(tpv\d{6}[a-z]{5})(?=[\"'?#/\\\s<]|$)", text, re.I)
+    if not m:
+        return None
+    return "https://10.com.au/%s/episodes/%s/%s/%s" % (show, season, episode, m.group(1).lower())
+
+
 def auth_args(o, login):
     a = []
     if o.get("cookies", "None") != "None":
@@ -576,7 +629,7 @@ def nice_name(text, limit=120):
     """A readable file name: keeps spaces and punctuation, drops only what Windows refuses."""
     t = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(text)).replace("\u2019", "'")
     t = re.sub(r"\s+", " ", t).strip().rstrip(". ")[:limit].rstrip(". ")
-    return "_" + t if t.upper().split(".")[0] in ("CON", "PRN", "AUX", "NUL", "COM1", "LPT1") else t
+    return "_" + t if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", t) else t
 
 
 def sub_info(path):
@@ -596,11 +649,25 @@ def pick_subs(files):
         srts = preferred
     seen, out = set(), []
     for f in sorted(srts, key=lambda f: (not sub_info(f)[1], sub_info(f)[0] != "en", f)):
+        if not srt_cues(f):  # a blank track would mux as an empty subtitle stream
+            continue
         key = sub_info(f)
         if key not in seen:
             seen.add(key)
             out.append(f)
     return out
+
+
+def _replace_when_free(src, dest, tries=8, wait=1):
+    """os.replace that waits out the antivirus briefly holding a just-written file open."""
+    for n in range(tries):
+        try:
+            os.replace(src, dest)
+            return
+        except OSError:
+            if n == tries - 1:
+                raise
+            time.sleep(wait)
 
 
 def mux_pack(ffmpeg, media, subs, out, meta):
@@ -636,7 +703,7 @@ def mux_pack(ffmpeg, media, subs, out, meta):
         if os.path.exists(tmp):
             os.remove(tmp)
         raise RuntimeError("ffmpeg couldn't mux the file: " + (p.stderr.strip().splitlines() or ["?"])[-1])
-    os.replace(tmp, out)
+    _replace_when_free(tmp, out)
 
 
 def run_capture(args, log, set_proc):
@@ -713,6 +780,280 @@ def run_nm3u8(args, on_text, on_pct, set_proc):
     finally:
         os.close(master)
     return p.wait()
+
+
+def run_nm3u8_captured(args, on_text, on_pct, set_proc):
+    """Run N_m3u8DL-RE with its output captured instead of in its own console window.
+    The window hides progress and errors (a protected-stream run died mid-download with
+    no trace), and a pipe is safe here because the args carry --no-ansi-color."""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                         start_new_session=not IS_WIN)
+    set_proc(p)
+    pending, last = "", None
+    try:
+        while True:
+            try:
+                chunk = p.stdout.read1(65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            text = _ANSI.sub("", chunk.decode("utf-8", "replace"))
+            for m in re.findall(r"(\d{1,3}\.\d+)%", text):
+                on_pct(float(m))
+            pending += text
+            *lines, pending = re.split(r"[\r\n]+", pending)
+            for line in lines:
+                line = line.strip()
+                if line and re.search(r"\b(INFO|WARN|ERROR)\s*:", line) and line != last:
+                    last = line
+                    on_text(line)
+    finally:
+        if p.stdout:
+            p.stdout.close()
+    return p.wait()
+
+
+# ---- Protected (Widevine) streams -------------------------------------------------
+# The route the parked C# build proved: Brightcove's playback response carries the DASH
+# manifest (src), the Widevine licence URL (key_systems) and the captions (text_tracks).
+# A local CDM asks the licence server for content keys; N_m3u8DL-RE decrypts as it downloads.
+
+SEVEN_BROWSER_BEHAVIOUR = "acde4ed6-11dd-456b-9696-d788e9d12b93%2c"
+DRM_TEXT = re.compile(r"drm protected|\bwidevine\b|\bplayready\b|\bdrm\b", re.I)
+
+
+def widevine_devices():
+    """The .wvd device files the app may use: bin\\widevine\\*.wvd."""
+    folder = os.path.join(BIN_DIR, "widevine")
+    try:
+        return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(".wvd"))
+    except OSError:
+        return []
+
+
+def bolt_url(value, path_part):
+    """The protected route's guard: https, no userinfo, Brightcove's manifest host."""
+    try:
+        parts = urllib.parse.urlsplit(value or "")
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and not parts.username and not parts.password
+            and (parts.hostname or "").lower() == "manifest.prod.boltdns.net"
+            and path_part in parts.path)
+
+
+def _find_protected_source(element):
+    """The playback-API object: {src, key_systems.com.widevine.alpha.license_url, text_tracks}."""
+    if isinstance(element, dict):
+        src, systems = element.get("src"), element.get("key_systems")
+        if isinstance(src, str) and isinstance(systems, dict):
+            wv = systems.get("com.widevine.alpha")
+            if isinstance(wv, dict) and isinstance(wv.get("license_url"), str) \
+                    and bolt_url(src, "/manifest/") and bolt_url(wv["license_url"], "/license/v1/cenc/widevine/"):
+                return element
+        for v in element.values():
+            if isinstance(v, (dict, list)):
+                found = _find_protected_source(v)
+                if found:
+                    return found
+    elif isinstance(element, list):
+        for v in element:
+            if isinstance(v, (dict, list)):
+                found = _find_protected_source(v)
+                if found:
+                    return found
+    return None
+
+
+def _find_text_tracks(element):
+    """The captions list - media.text_tracks, a sibling of sources, not inside them."""
+    if isinstance(element, dict):
+        tt = element.get("text_tracks")
+        if isinstance(tt, list) and tt and all(isinstance(t, dict) for t in tt):
+            return tt
+        for v in element.values():
+            if isinstance(v, (dict, list)):
+                found = _find_text_tracks(v)
+                if found:
+                    return found
+    elif isinstance(element, list):
+        for v in element:
+            if isinstance(v, (dict, list)):
+                found = _find_text_tracks(v)
+                if found:
+                    return found
+    return None
+
+
+def protected_source_from_pages(folder):
+    """Scan yt-dlp --write-pages dumps for the playback response's stream, licence and captions."""
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path) or not name.lower().endswith((".dump", ".json", ".html", ".xml")):
+            continue
+        try:
+            if os.path.getsize(path) > 16 * 1024 * 1024:
+                continue
+            with open(path, "rb") as fh:
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        try:  # whole-file JSON first (playback-API dumps are often pretty-printed)
+            data = json.loads(text)
+            found = _find_protected_source(data)
+            if found:
+                return found, _find_text_tracks(data) or []
+        except ValueError:
+            pass
+        for m in re.finditer(r'\{"src":', text):  # or the object embedded in an HTML dump
+            depth, end = 0, m.start()
+            for i in range(m.start(), len(text)):
+                if text[i] == "{":
+                    depth += 1
+                elif text[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            try:
+                obj = json.loads(text[m.start():end + 1])
+            except ValueError:
+                continue
+            found = _find_protected_source(obj)
+            if found:
+                return found, _find_text_tracks(obj) or []
+    return None, []
+
+
+def seven_renditions(manifest, page_url):
+    """7plus serves the app's ladder unless the browser's behaviour id sits in the address."""
+    if not (page_url or "").lower().startswith("https://7plus.com.au"):
+        return manifest
+    if "/dash/live-baseurl/bccenc/" not in manifest or "behavior_id=" not in manifest \
+            or "behavior_id=" + SEVEN_BROWSER_BEHAVIOUR in manifest:
+        return manifest
+    return manifest.replace("behavior_id=", "behavior_id=" + SEVEN_BROWSER_BEHAVIOUR, 1)
+
+
+def mpd_pssh_and_heights(manifest_url):
+    """A DASH manifest's DRM init data (PSSH) and the picture sizes it really offers."""
+    try:
+        req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
+                                                            "Referer": "https://7plus.com.au/"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+    except Exception:
+        return None, []
+    m = re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
+        or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
+    heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
+    return (m.group(1).strip() if m else None), heights
+
+
+def _hex_or_b64(value):
+    import base64
+    value = value.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{32,64}", value):
+        return value.lower()
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).hex()
+
+
+def widevine_keys(pssh_b64, licence_url, log):
+    """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
+    devices = widevine_devices()
+    if not devices:
+        log("No Widevine device in bin\\widevine - a protected stream needs one to decrypt.")
+        return None
+    try:
+        import base64 as _b64
+        from pywidevine.cdm import Cdm
+        from pywidevine.device import Device
+        from pywidevine.pssh import PSSH
+    except ImportError as e:
+        log("The Widevine helper (pywidevine) isn't installed, so a licence can't be fetched: %s" % e)
+        return None
+    try:
+        pssh = PSSH(_b64.b64decode(pssh_b64))
+    except Exception as e:
+        log("Couldn't read the stream's DRM init data: %s" % e)
+        return None
+    for dev_path in devices:
+        name = os.path.basename(dev_path)
+        cdm = session = None
+        try:
+            cdm = Cdm.from_device(Device.load(dev_path))
+            session = cdm.open()
+            challenge = cdm.get_license_challenge(session, pssh)
+            req = urllib.request.Request(licence_url, data=challenge, method="POST", headers={
+                "Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
+                "Origin": "https://7plus.com.au", "Referer": "https://7plus.com.au/"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                reply, ctype = r.read(), (r.headers.get("Content-Type") or "").lower()
+            keys = {}
+            if "json" in ctype or reply[:1] in (b"{", b"["):
+                for k in json.loads(reply.decode("utf-8", "replace")).get("keys", []):
+                    kid, key = k.get("kid") or k.get("kID"), k.get("k") or k.get("key")
+                    if kid and key:
+                        keys[_hex_or_b64(str(kid))] = _hex_or_b64(str(key))
+            else:
+                cdm.parse_license(session, reply)
+                for k in cdm.get_keys(session):
+                    if k.type == "CONTENT":
+                        keys[k.kid.hex] = k.key.hex()
+            if keys:
+                log("Widevine licence OK via %s (%d key(s))." % (name, len(keys)))
+                return "\n".join("%s:%s" % kv for kv in keys.items())
+            log("%s returned no content keys." % name)
+        except Exception as e:
+            log("%s didn't work: %s" % (name, e))
+        finally:
+            try:
+                if session:
+                    cdm.close(session)
+            except Exception:
+                pass
+    return None
+
+
+def fetch_text_tracks(tracks, work, ffmpeg, log):
+    """Save a playback response's captions as subs.<lang>.srt files the mux can embed."""
+    saved = []
+    for t in tracks or []:
+        if not isinstance(t, dict):
+            continue
+        kind = str(t.get("kind") or "").lower()
+        label = str(t.get("label") or "")
+        if kind in ("metadata", "chapters") or "thumbnail" in label.lower():
+            continue  # sprite/marker tracks, not captions
+        u = t.get("src") or t.get("url")
+        if not u:
+            continue
+        lang = str(t.get("srclang") or "").split("-")[0].lower()
+        if not re.fullmatch(r"[a-z]{2,3}", lang or ""):
+            lang = label.lower() if re.fullmatch(r"[a-z]{2,3}", label.lower()) else "en"
+        forced = "forced" in (label + " " + kind).lower()
+        vtt = os.path.join(work, "subs.%s%s.vtt" % (lang, ".forced" if forced else ""))
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": BROWSER_UA,
+                                                     "Referer": "https://7plus.com.au/"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                content = r.read()
+        except Exception as e:
+            log("The %s caption couldn't be fetched: %s" % (lang, e))
+            continue
+        with open(vtt, "wb") as fh:
+            fh.write(content)
+        srt = vtt[:-4] + ".srt"
+        p = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", vtt, srt],
+                           capture_output=True, text=True, creationflags=NO_WINDOW)
+        os.remove(vtt)
+        if p.returncode == 0 and os.path.isfile(srt) and srt_cues(srt):
+            saved.append(srt)
+        elif os.path.isfile(srt):
+            os.remove(srt)
+    return saved
 
 
 def archive_id(info):
@@ -1866,7 +2207,7 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta):
             os.remove(tmp)
         err = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("Error")] or ["exit %d" % r.returncode]
         raise RuntimeError("mkvmerge couldn't mux the file: " + err[-1])
-    os.replace(tmp, out)
+    _replace_when_free(tmp, out)
 
 
 def convert_subs_subtitleedit(folder, log=lambda t: None):
@@ -3413,6 +3754,14 @@ def build_exe(log):
     if check.returncode != 0:  # PyInstaller would quietly produce an exe that can't open a window
         raise RuntimeError("the build Python has no working Tkinter, so the app couldn't show its "
                            "window. " + TK_HINT)
+    check = subprocess.run([py, "-c", "import pywidevine"], capture_output=True,
+                           creationflags=NO_WINDOW)
+    if check.returncode != 0:  # the DRM-protected route (7plus) needs it bundled
+        try:
+            _run_step("Installing the Widevine helper (pywidevine) ...",
+                      [py, "-m", "pip", "install", "--disable-pip-version-check", "pywidevine"], log)
+        except (RuntimeError, OSError):
+            log("  Couldn't install pywidevine, so DRM-protected streams won't download in this build.")
     work = tempfile.mkdtemp(prefix="royalripper_build_")
     try:
         _run_step("Building the exe (a minute or two) ...",
@@ -6270,6 +6619,9 @@ class App:
             try:
                 return self._run_item_with(exe, iid, item, o, login)
             except OSError as e:  # e.g. WinError 216/193: antivirus-damaged or wrong file
+                spot = getattr(e, "filename", "") or ""
+                if getattr(e, "winerror", None) not in (193, 216) and exe not in (spot, str(e)):
+                    raise  # a download/mux hiccup, not an engine problem - report it honestly
                 BAD_ENGINES.add(exe)
                 if is_virus_block(e):
                     self.q.put(("call", lambda n=os.path.basename(exe), e=e: self.antivirus_dialog(
@@ -6405,6 +6757,63 @@ class App:
                 else:
                     os.remove(path)
 
+    def _capture(self, args, cwd=None):
+        """Like run_capture, but also returns the stderr text so failure reasons can be read."""
+        p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", bufsize=1,
+                             creationflags=NO_WINDOW, start_new_session=not IS_WIN)
+        self._set_proc(p)
+        err_lines = []
+
+        def pump():
+            for line in p.stderr:
+                line = line.rstrip()
+                if line and not line.startswith("[debug]"):
+                    err_lines.append(line)
+                    self.log(line)
+        t = threading.Thread(target=pump, daemon=True)
+        t.start()
+        out = p.stdout.read()
+        code = p.wait()
+        t.join(5)
+        return code, out, "\n".join(err_lines)
+
+    def _protected_resolve(self, exe, o, url, auth, extra):
+        """The recipe's own read, with unplayable formats allowed and pages written, so a
+        DRM-protected episode still yields its details plus stream, licence and captions."""
+        tmp = os.path.join(o["outdir"], WORK_DIR, "protected-pages")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, exist_ok=True)
+        args = [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] \
+            + tls_args() + plugin_args(exe) + [
+             "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
+             "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
+             "--print", "filename", "--print", "%()j",
+             "--allow-unplayable-formats", "--ignore-no-formats-error", "--write-pages"] \
+            + auth + extra + ["--", url]
+        code, out, err = self._capture(args, cwd=tmp)
+        found, fname = [], None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    found.append((fname, json.loads(line)))
+                except ValueError:
+                    pass
+                fname = None
+            elif line:
+                fname = line
+        if code != 0 or not found:
+            self.log("The protected read couldn't read the page either.")
+            return None
+        source, text_tracks = protected_source_from_pages(tmp)
+        if not source:
+            self.log("The playback data didn't hold a Widevine DASH source.")
+            return None
+        shutil.rmtree(tmp, ignore_errors=True)  # the dumps served their purpose
+        fname, info = found[0]
+        return {"fname": fname, "info": info, "source": source, "text_tracks": text_tracks or []}
+
     def _run_recipe(self, exe, iid, item, rec, login):
         """Tas Rip Pack-style download for an Australian service. Raises RecipeFallback if the
         page can't be read the recipe way (the caller then downloads normally)."""
@@ -6421,27 +6830,46 @@ class App:
         # 1. Read the page. Each video found prints its save path, then its details as JSON;
         # a season/series page prints one pair per episode (works on old and new yt-dlp alike).
         extra = split_extra(o.get("extra", ""))
-        code, out = run_capture(
-            [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
-             "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
-             "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
-             "--print", "filename", "--print", "%()j"] + auth + extra + ["--", url],
-            self.log, self._set_proc)
+        prot = None
+
+        def read_the_page(u):
+            c, out, err = self._capture(
+                [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
+                 "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
+                 "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
+                 "--print", "filename", "--print", "%()j"] + auth + extra + ["--", u])
+            found, fname = [], None
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        found.append((fname, json.loads(line)))
+                    except ValueError:
+                        pass
+                    fname = None
+                elif line:
+                    fname = line
+            return c, found, fname, err
+
+        code, found, fname, err = read_the_page(url)
         if self.stop_flag:
             return "Stopped", 0
-        found, fname = [], None
-        for line in out.splitlines():
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    found.append((fname, json.loads(line)))
-                except ValueError:
-                    pass
-                fname = None
-            elif line:
-                fname = line
         if code != 0 or not found:
-            raise RecipeFallback("couldn't read the page")
+            fixed = ten_repair_episode(url, self.log)
+            if fixed and fixed.lower() != url.strip().rstrip("/").lower():
+                self.log("10 moved this episode - using its current address: %s" % fixed)
+                url = item["url"] = fixed
+                code, found, fname, err = read_the_page(url)
+                if self.stop_flag:
+                    return "Stopped", 0
+        if code != 0 or not found:
+            if DRM_TEXT.search(err or ""):
+                self.log("This one is DRM-protected - trying the protected (Widevine) route.")
+                prot = self._protected_resolve(exe, o, url, auth, extra)
+                if prot:
+                    found = [(prot["fname"], prot["info"])]
+            if not prot:
+                raise RecipeFallback("couldn't read the page")
         fname, info = found[0]
         if len(found) > 1 or info.get("_type") in ("url", "url_transparent", "playlist"):
             urls = []
@@ -6490,14 +6918,36 @@ class App:
         work = os.path.join(o["outdir"], WORK_DIR, safe_name(info.get("id") or title))
         os.makedirs(work, exist_ok=True)
 
-        # 3. Video: N_m3u8DL-RE (7plus), the higher-quality stream, the standard stream, the page.
+        # 3. Video: protected (7plus DRM), N_m3u8DL-RE (7plus), the higher-quality stream, the
+        # standard stream, the page.
         manifest = manifest_of(info)
         heights = stream_heights(info)
+
+        # 2b. A DRM-protected episode: get its real ladder, init data and content keys up front,
+        # so everything after this downloads through the protected route.
+        keys_file = protected_src = None
+        if prot:
+            status("Reading protected stream", pct="")
+            protected_src = seven_renditions(prot["source"].get("src"), url)
+            pssh, pheights = mpd_pssh_and_heights(protected_src)
+            if pheights:
+                heights = pheights
+            if not pssh:
+                self.log("The protected stream carries no DRM init data (PSSH) - can't ask for a licence.")
+                return "Failed", 0, "DRM-protected, no PSSH"
+            status("Getting keys", pct="")
+            keys = widevine_keys(pssh, prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"], self.log)
+            if not keys:
+                return "Failed", 0, "DRM-protected and no Widevine key"
+            keys_file = os.path.join(work, "widevine-keys.txt")
+            with open(keys_file, "w", encoding="utf-8") as fh:
+                fh.write(keys)
+
         if heights:
             self.log("Picture sizes on offer: %s" % ", ".join("%dp" % h for h in heights))
         cap = None if o["quality"] == "Best" else int(o["quality"].rstrip("p"))
         swaps = swap_candidates(info, r) if cap is None or cap >= 1080 else []
-        seven = seven_stream_state(info) if host_matches(url_host(url), "7plus.com.au") else None
+        seven = None if prot else (seven_stream_state(info) if host_matches(url_host(url), "7plus.com.au") else None)
         best = min(heights[0], cap) if heights and cap else (heights[0] if heights else 0)
         self.log("About to download: %s | %s | %s%s%s" % (
             title, r["name"], "%dp" % best if best else "quality not listed",
@@ -6516,17 +6966,26 @@ class App:
         if r.get("nm3u8") and not nm:
             self.log("Tip: %s downloads best with N_m3u8DL-RE (Tools > Get N_m3u8DL-RE). "
                      "Using yt-dlp for now." % r["name"])
-        if nm and manifest:
+        if protected_src:
+            if not nm:
+                self.log("N_m3u8DL-RE is needed to download a protected stream (Tools > Get N_m3u8DL-RE).")
+                return "Failed", 0, "DRM-protected, N_m3u8DL-RE missing"
+            tries.insert(0, ("protected stream", protected_src))
+        elif nm and manifest:
             tries.insert(0, ("N_m3u8DL-RE", manifest))
         media = []
         fallback_small = None
-        for label, src in tries:
+        retried = set()
+        n = 0
+        while n < len(tries):
+            label, src = tries[n]
+            n += 1
             if self.stop_flag:
                 return "Stopped", 0
             self._clear_work_video(work)
             self.log("Downloading with N_m3u8DL-RE ..." if label == "N_m3u8DL-RE" else "Downloading the %s ..." % label)
             status("Downloading", pct="")
-            if label == "N_m3u8DL-RE":
+            if label == "N_m3u8DL-RE" or label == "protected stream":
                 args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
                         os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
                         "--disable-update-check", "--thread-count", o.get("frags") or "4",
@@ -6534,13 +6993,20 @@ class App:
                 ff = tool_path("ffmpeg")
                 if ff:
                     args += ["--ffmpeg-binary-path", ff]
+                if keys_file:
+                    args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
                 last = [0.0]
 
                 def on_pct(v):
                     if abs(v - last[0]) >= 0.5 or v >= 100:
                         last[0] = v
                         status("Downloading", pct="%.1f%%" % v)
-                code = run_nm3u8(args, self.log, on_pct, self._set_proc)
+                if label == "protected stream":
+                    # captured, not the console window: the window swallows errors and its
+                    # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
+                    code = run_nm3u8_captured(args, self.log, on_pct, self._set_proc)
+                else:
+                    code = run_nm3u8(args, self.log, on_pct, self._set_proc)
             else:
                 args = [exe, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
                         "--progress-template", PROG_TEMPLATE, "--windows-filenames",
@@ -6576,6 +7042,16 @@ class App:
                     fallback_small = keep
                     continue
                 break
+            if code != 0 and src not in retried and any(
+                    "WinError 32" in l or "Errno 13" in l or "Permission denied" in l
+                    for l in (self.item_lines or [])):
+                retried.add(src)
+                tries.insert(n, (label, src))
+                self.log("The file was briefly locked while it was being written (often the antivirus "
+                         "checking a big file) - trying %s once more in a moment." % label)
+                time.sleep(8)
+                media = []
+                continue
             self.log("%s didn't work%s" % ("N_m3u8DL-RE" if label == "N_m3u8DL-RE" else "The " + label,
                                             " - trying the next option." if src != url else "."))
             media = []
@@ -6591,23 +7067,32 @@ class App:
             status("Getting subs", pct="")
             # From the episode page first; 7plus (and sometimes others) keep captions inside the
             # stream instead, which is where the Tas Rip Pack fetched them from.
-            for src in [url] + ([manifest] if manifest else []):
-                run_capture([exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--skip-download"]
-                            + tls_args() + plugin_args(exe) + [
-                             "--write-subs", "--sub-langs", "all,-live_chat", "--convert-subs", "srt",
-                             "--no-playlist", "-P", work, "-o", "subs.%(ext)s"]
-                            + (["--ffmpeg-location", BIN_DIR] if have_ff else [])
-                            + (auth if src == url else []) + extra + ["--", src],
-                            self.log, self._set_proc)
-                if self.stop_flag:
-                    return "Stopped", 0
-                if any(f.startswith("subs.") and f.lower().endswith(".srt") for f in os.listdir(work)):
-                    break
-                if src == url and manifest:
-                    self.log("No subtitles on the page - checking the stream itself ...")
+            fetched = None
+            if prot and prot.get("text_tracks") and tool_path("ffmpeg"):
+                fetched = fetch_text_tracks(prot["text_tracks"], work, tool_path("ffmpeg"), self.log)
+                if fetched:
+                    self.log("Fetched %d caption track(s) from the playback data." % len(fetched))
+            if not fetched:
+                for src in [url] + ([manifest] if manifest else []):
+                    run_capture([exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--skip-download"]
+                                + tls_args() + plugin_args(exe) + [
+                                 "--write-subs", "--sub-langs", "all,-live_chat", "--convert-subs", "srt",
+                                 "--no-playlist", "-P", work, "-o", "subs.%(ext)s"]
+                                + (["--ffmpeg-location", BIN_DIR] if have_ff else [])
+                                + (auth if src == url else []) + extra + ["--", src],
+                                self.log, self._set_proc)
+                    if self.stop_flag:
+                        return "Stopped", 0
+                    if any(f.startswith("subs.") and f.lower().endswith(".srt") for f in os.listdir(work)):
+                        break
+                    if src == url and manifest:
+                        self.log("No subtitles on the page - checking the stream itself ...")
         if o["subs"]:
             convert_subs_subtitleedit(work, self.log)
         subs = pick_subs([os.path.join(work, f) for f in os.listdir(work)]) if o["subs"] else []
+        if o["subs"] and not subs:
+            item.setdefault("sub_warn", []).append("no subtitle tracks found")
+            self.log("Subtitle check: %s gave no subtitle tracks at all." % r["name"])
         if subs and media:
             dur = media_duration(media[0])
             for sf in subs:
@@ -6817,11 +7302,17 @@ def main():
         pass
     remove_retired_tools()
     if IS_WIN:
-        try:  # crisp text on high-DPI screens
+        try:  # crisp text on high-DPI screens: per-monitor v2, with fallbacks for older Windows
             import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            try:
+                ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            except Exception:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
-            pass
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                pass
     root = tk.Tk()
     App(root)
     root.mainloop()
