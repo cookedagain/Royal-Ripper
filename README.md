@@ -1,7 +1,8 @@
 # Royal Ripper
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
-Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). WEB-DL only, no DRM.
+Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
+streams on 7plus, 9Now and 10 download too - see [New in 1.1.2](#new-in-112).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -13,6 +14,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.1.2](#new-in-112) ·
 [New in 1.1.0](#new-in-110) ·
 [New in 1.0.8](#new-in-108) ·
 [First run](#first-run) ·
@@ -32,6 +34,29 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.2
+
+- **DRM-protected streams download: 7plus, 9Now and 10.** Episodes that only offer
+  protected streams used to fail. Royal Ripper now spots them, fetches the licence with a
+  Widevine device and lets N_m3u8DL-RE decrypt as it downloads - same quality the browser
+  plays, no re-encoding.
+  - Put a Widevine device file (`something.wvd`) in `bin\widevine` (create the folder if it
+    isn't there). The helper it needs (pywidevine) is installed automatically on the first
+    protected download.
+- **Every subtitle track comes through.** Episodes with several caption languages or a
+  forced track used to get only one - now all of them are embedded, and empty tracks aren't
+  muxed at all. The SBS fix also stops SBS's empty DAI caption streams from hiding the real
+  subtitles.
+- **Tools > Per-site proxies ...** - send chosen sites through a proxy, one site per line:
+  `tvnz.co.nz socks5://127.0.0.1:1080`. Downloads, sign-in checks, page reads and licence
+  requests for that site all use it (longest host match wins, `#` starts a comment). This is
+  how NZ services (TVNZ+, ThreeNow) work from outside NZ - the "NZ connection" error now
+  points here.
+- **10 fix:** show pages that answer bot-checkers with a 404-OK are repaired instead of
+  failing.
+- Housekeeping: tools older versions left in `bin` (wget, jq, mkvextract, mkvinfo,
+  mkvpropedit) are deleted automatically when you update.
 
 ## New in 1.1.0
 
@@ -214,10 +239,10 @@ Press "Sign in to a site" and pick the site.
 | Tubi | movies and whole series |
 | ABC Listen, SBS Audio, podcasts | saved as audio from the show's podcast feed - paste the program page; Royal Ripper finds the feed by itself |
 | Pluto TV | yt-dlp's Pluto support is currently broken (and Pluto now wants an account) - if a Pluto plugin appears, install it from the Plugins tab |
-| NZ: TVNZ+ / ThreeNow | TVNZ+ is DRM-only; NZ services need an NZ connection |
+| NZ: TVNZ+ / ThreeNow | TVNZ+ is DRM-only; NZ services need an NZ connection - Tools > Per-site proxies ... |
 
-Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). DRM-protected titles can't
-be downloaded.
+Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). DRM-protected titles on
+7plus, 9Now and 10 download too (New in 1.1.2); other DRM sites still can't.
 
 ## Australian sites ("AU site recipes", on by default)
 
@@ -318,5 +343,5 @@ on the clipboard to paste to whoever is helping you.
 - Downloads suddenly failing: Tools > Update yt-dlp now (Royal Ripper uses yt-dlp's nightly
   builds by default, which get site fixes first).
 - 10 "Not available from your location": if it won't play in the browser either, an
-  Australian VPN server is the only known fix.
+  Australian connection is the fix - a VPN server, or Tools > Per-site proxies ...
 - Tools > Diagnose a URL lists what a site offers (qualities, DRM, subtitles).
