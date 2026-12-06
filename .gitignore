@@ -6,6 +6,7 @@ history.jsonl*
 watchlist.json*
 archive.txt*
 engines.json*
+scaling_debug.txt
 *.bak
 *.log
 RoyalRipper-problem-report-*.zip
