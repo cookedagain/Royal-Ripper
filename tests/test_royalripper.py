@@ -1483,6 +1483,33 @@ class RetryAndVerifyTests(unittest.TestCase):
             "This video is only available for registered users"))
         self.assertFalse(rr.SBS_REGISTERED_TEXT.search(lock))
 
+    def test_filelock_hit_matches_both_engine_wordings(self):
+        # .NET wording, exactly as N_m3u8DL-RE writes it mid-progress-bar when it dies
+        net = ("Unhandled exception: System.IO.IOException: The process cannot access the "
+               "file because it is being used by another process.")
+        glued = "Vid 1280x720 | 2992 Kbps | 50 | Main ------ 65/380 17.11% 00:01:21" + net
+        self.assertTrue(rr.filelock_hit([glued]))
+        self.assertTrue(rr.filelock_hit([net]))
+        # the older yt-dlp wording still matches
+        self.assertTrue(rr.filelock_hit(["yt-dlp: error: PermissionError: [WinError 32] "
+                                         "The process cannot access the file: x.mp4"]))
+        for clean in ("Connection reset by peer", "ERROR: [generic] Unsupported URL: x",
+                      "20:30:41.253 INFO : Selected streams:"):
+            self.assertFalse(rr.filelock_hit([clean]), clean)
+        self.assertFalse(rr.filelock_hit(None))
+        self.assertFalse(rr.filelock_hit([]))
+
+    def test_keeps_item_line_passes_exception_text_through(self):
+        self.assertTrue(rr.keeps_item_line("Unhandled exception: System.IO.IOException: bad"))
+        for kept in ("ERROR: [generic] Unsupported URL: x", "WARNING: something",
+                     "Couldn't download the page", "ffmpeg exited with 1",
+                     "Download failed after 3 tries"):
+            self.assertTrue(rr.keeps_item_line(kept), kept)
+        for dropped in ("20:30:41.253 INFO : Selected streams:",
+                        "Vid 1280x720 | Main --- 1/376 0.27%",
+                        "Aud 125 Kbps | en | Main --- 0/100 0.00%"):
+            self.assertFalse(rr.keeps_item_line(dropped), dropped)
+
     def test_verify_media_without_ffprobe_is_silent(self):
         self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
         rr.tool_path = lambda name: None
@@ -1923,6 +1950,50 @@ class NZSiteTests(unittest.TestCase):
                                          {}, log=None)[0]["url"],
                          "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
         self.assertEqual(hits, ["tvnz", "three"])
+
+
+class NM3u8LogTests(unittest.TestCase):
+    """N_m3u8DL-RE's redirected output glues log entries and progress-bar redraws together
+    with almost no newlines - the captured reader must split the glue back apart (a real
+    ThreeNow run logged 300 KB of progress bars and buried its own crash reason inside)."""
+
+    BAR = "Vid 1280x720 | 2992 Kbps | 50 | Main ------------------------------ %s"
+    AUD = "Aud 125 Kbps | en | Main             ------------------------------    %s"
+
+    def test_glued_entries_split_into_single_lines(self):
+        glued = ("20:30:41.253 INFO : Vid*CENC 1280x720 | 2992 Kbps | 096e | 375 Segments | ~12m30s"
+                 "20:30:41.253 INFO : Vid*CENC 960x540 | 1196 Kbps | 1342 | 375 Segments | ~12m30s"
+                 "20:30:41.254 INFO : Aud*CENC 759e | 125 Kbps | mp4a.40.2 | en | 379 Segments | ~12m31s")
+        out = rr.split_nm3u8_log(glued)
+        self.assertEqual(len(out), 3)
+        self.assertTrue(out[0].startswith("20:30:41.253 INFO : Vid*CENC 1280x720"))
+        self.assertTrue(out[2].startswith("20:30:41.254 INFO : Aud*CENC"))
+
+    def test_entry_with_glued_bar_keeps_only_the_entry(self):
+        line = ("20:30:41.661 WARN : Type: cenc" + self.BAR % "0/376 0.00% -0.00Bps --:--:--"
+                + self.AUD % "0/100 0.00% -    -    --:--:--")
+        self.assertEqual(rr.split_nm3u8_log(line), ["20:30:41.661 WARN : Type: cenc"])
+
+    def test_pure_bar_run_is_dropped(self):
+        bars = (self.BAR % "12/376 3.19% 7.92MB/270.76MB1.31MBps00:02:55"
+                + self.AUD % "0/100 0.00%               -    -     --:--:--") * 40
+        self.assertEqual(rr.split_nm3u8_log(bars), [])
+
+    def test_crash_text_glued_into_a_bar_survives(self):
+        crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
+                 "file because it is being used by another process.")
+        line = (self.BAR % "65/380 17.11% 2.05MB/12.16MB131.58KBps00:01:21" + crash
+                + "20:31:05.000 INFO : [0x1]: Video, h264 (avc1), 1280x720")
+        out = rr.split_nm3u8_log(line)
+        self.assertEqual(len(out), 2)
+        self.assertIn("Unhandled exception", out[0])
+        self.assertIn("being used by another process", out[0])
+        self.assertTrue(out[1].endswith("1280x720"))
+
+    def test_bare_crash_line_is_kept(self):
+        crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
+                 "file because it is being used by another process.")
+        self.assertEqual(rr.split_nm3u8_log(crash), [crash])
 
 
 class FinalNameTests(unittest.TestCase):

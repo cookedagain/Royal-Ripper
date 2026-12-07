@@ -893,6 +893,22 @@ NET_RETRY_TEXT = re.compile(r"timed out|timeout|connection reset|connection refu
 SBS_REGISTERED_TEXT = re.compile(r"only available for registered users", re.I)
 
 
+def filelock_hit(lines):
+    """True if any collected output line reports the transient file-lock error. Catches
+    yt-dlp's wording (WinError 32) and N_m3u8DL-RE's .NET wording ("The process cannot
+    access the file because it is being used by another process") - a .NET crash line
+    never says WinError 32, which is why the protected-stream retry used to miss it."""
+    return any(FILELOCK_TEXT.search(l) for l in (lines or []))
+
+
+def keeps_item_line(text):
+    """Which captured output lines the error/retry matchers get to see (App.log filters
+    the firehose down to these). 'exception' catches N_m3u8DL-RE's crash text, which
+    starts with a bare "Unhandled exception:" - none of the older prefixes."""
+    return text.startswith(("ERROR", "WARNING", "Couldn't", "ffmpeg ")) \
+        or "failed" in text.lower() or "exception" in text.lower()
+
+
 def verify_media(files, log=lambda t: None):
     """ffprobe the finished files: a download that silently truncated still muxes but stops
     part-way through playback. -> the media files that don't look complete ([] = all good)."""
@@ -1030,6 +1046,38 @@ def run_nm3u8(args, on_text, on_pct, set_proc):
     return p.wait()
 
 
+# N_m3u8DL-RE in redirected mode glues whole log entries and progress-bar redraws
+# together with hardly any newlines between them - one captured "line" can carry
+# screens of text. The timestamp every log entry starts with is the reliable seam.
+NM_LOG_ENTRY = re.compile(r"(?=\d{2}:\d{2}:\d{2}\.\d{3} (?:INFO|WARN|ERROR) :)")
+# no leading \b: the bar label glues straight onto the previous word ("Type: cencVid 1280x720")
+NM_PROGRESS_BAR = re.compile(r"(?:Vid|Aud) .{0,150}?-{3,}\s*\d+/\d+")
+
+
+def split_nm3u8_log(line):
+    """Split a captured N_m3u8DL-RE chunk back into single log entries, dropping the
+    progress-bar redraws (they only matter for the live percentage, which on_pct already
+    reports). A redraw carrying the unhandled-exception text is kept: N_m3u8DL-RE writes
+    its crash reason mid-bar with no newline, and it is the only trace of why it died."""
+    parts = NM_LOG_ENTRY.split(line)
+    out = []
+    for i, part in enumerate(parts):
+        part = part.strip()
+        if not part:
+            continue
+        if not i:   # before the first timestamp: bar leftovers, or the crash text
+            if "exception" in part.lower():
+                out.append(part)
+            continue
+        if "exception" not in part.lower():
+            m = NM_PROGRESS_BAR.search(part)
+            if m:
+                part = part[:m.start()].strip()
+        if part:
+            out.append(part)
+    return out
+
+
 def run_nm3u8_captured(args, on_text, on_pct, set_proc):
     """Run N_m3u8DL-RE with its output captured instead of in its own console window.
     The window hides progress and errors (a protected-stream run died mid-download with
@@ -1053,10 +1101,10 @@ def run_nm3u8_captured(args, on_text, on_pct, set_proc):
             pending += text
             *lines, pending = re.split(r"[\r\n]+", pending)
             for line in lines:
-                line = line.strip()
-                if line and re.search(r"\b(INFO|WARN|ERROR)\s*:", line) and line != last:
-                    last = line
-                    on_text(line)
+                for piece in split_nm3u8_log(line):
+                    if piece != last:
+                        last = piece
+                        on_text(piece)
     finally:
         if p.stdout:
             p.stdout.close()
@@ -9066,7 +9114,7 @@ class App:
         if full is not None and len(full) < 5000:
             full.append(text)
         lines = getattr(self, "item_lines", None)
-        if lines is not None and (text.startswith(("ERROR", "WARNING", "Couldn't", "ffmpeg ")) or "failed" in text.lower()):
+        if lines is not None and keeps_item_line(text):
             lines.append(text)
         if "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text:
             self.cert_failed = True
@@ -10315,8 +10363,7 @@ class App:
                     fallback_small = keep
                     continue
                 break
-            if code != 0 and any("WinError 32" in l or "Errno 13" in l or "Permission denied" in l
-                                 for l in (self.item_lines or [])):
+            if code != 0 and filelock_hit(self.item_lines):
                 waits = (10, 25, 50)   # escalating backoff - the lock is usually the antivirus
                 done = retried.get((label, src), 0)
                 if done < len(waits):
