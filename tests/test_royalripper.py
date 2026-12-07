@@ -984,5 +984,16 @@ class RetryAndVerifyTests(unittest.TestCase):
             self.assertEqual(rr.verify_media([out]), [])
 
 
+class LogNoiseTests(unittest.TestCase):
+    def test_iview_hls_subtitle_warning_is_dropped(self):
+        warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "
+                   "if any subtitle tracks are missing, please report this issue")
+        self.assertTrue(rr.is_noisy_warning(warning))
+        for kept in ("WARNING: Ignoring something else entirely", "ERROR: [iview] geo-blocked",
+                     "Note: the site thinks this connection is outside Australia.",
+                     "Ignoring subtitle tracks found in the DASH manifest"):
+            self.assertFalse(rr.is_noisy_warning(kept))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

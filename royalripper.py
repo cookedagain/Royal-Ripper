@@ -2425,6 +2425,17 @@ def auto_assign_engines(log=lambda t: None):
             pass
 
 
+# ------------------------------------------------------------- noisy warnings
+# yt-dlp warnings that print on every run of a site and only worry people - App.log drops
+# them from the window and the per-item report. (The protected route's UNPLAYABLE notice
+# is filtered separately in _capture.)
+NOISY_WARNINGS = ("Ignoring subtitle tracks found in the HLS manifest",)
+
+
+def is_noisy_warning(text):
+    return any(w in text for w in NOISY_WARNINGS)
+
+
 # ------------------------------------------------------------- friendly errors
 # yt-dlp's error text turned into one plain-English line for the Status column and the log.
 # Checked in order; the first match wins.
@@ -8256,6 +8267,8 @@ class App:
 
     # ---- small helpers
     def log(self, text):
+        if is_noisy_warning(text):
+            return  # yt-dlp prints this on every run of the site - the app fetches subs itself
         full = getattr(self, "item_log", None)
         if full is not None and len(full) < 5000:
             full.append(text)
