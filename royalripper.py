@@ -5375,8 +5375,10 @@ DEFAULT_ENGINES = {"10.com.au": "yt-dlp-modified.exe", "abc.net.au": "yt-dlp-iVi
 #   yt-dlp-modified.exe   6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71
 #   yt-dlp-iView-beta.exe 11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb
 ENGINE_DOWNLOADS = {
-    "yt-dlp-modified.exe": ("", "6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71"),
-    "yt-dlp-iView-beta.exe": ("", "11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb"),
+    "yt-dlp-modified.exe": ("https://github.com/cookedagain/Royal-Ripper/releases/download/v1.2.0/yt-dlp-modified.exe",
+                            "6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71"),
+    "yt-dlp-iView-beta.exe": ("https://github.com/cookedagain/Royal-Ripper/releases/download/v1.2.0/yt-dlp-iView-beta.exe",
+                              "11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb"),
 }
 
 

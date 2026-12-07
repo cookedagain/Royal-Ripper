@@ -1078,8 +1078,19 @@ class InstallSelfCheckTests(unittest.TestCase):
 
     def test_missing_engine_without_a_url_only_gets_a_note(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
+        saved = (rr.ENGINE_DOWNLOADS, rr.fetch)
+        for name, val in zip(("ENGINE_DOWNLOADS", "fetch"), saved):
+            self.addCleanup(setattr, rr, name, val)
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
+        fetched = []
+
+        def fake_fetch(url, dest, log):
+            fetched.append(url)
+
+        rr.fetch = fake_fetch
         notes = []
-        rr.install_selfcheck(notes.append, base=self.base)  # ENGINE_DOWNLOADS URLs are empty
+        rr.install_selfcheck(notes.append, base=self.base)  # this engine's URL is empty
+        self.assertEqual(fetched, [])  # no URL -> no download attempt
         self.assertFalse(os.path.exists(self.path("bin/engines/yt-dlp-modified.exe")))
         self.assertTrue(any("by hand" in n for n in notes))
 
