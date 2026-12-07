@@ -1245,6 +1245,9 @@ def seven_renditions(manifest, page_url):
     return manifest.replace("behavior_id=", "behavior_id=" + SEVEN_BROWSER_BEHAVIOUR, 1)
 
 
+WV_PSSH_SYSID = bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed")
+
+
 def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
     """A DASH manifest's protection init data (PSSH), the picture sizes it really offers,
     and its text (the hosted-CDM route works the stream's segments out from it).
@@ -1269,11 +1272,23 @@ def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
                 if attempt == 2:
                     return None, [], ""
                 time.sleep(1)
-    m = re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
+    import base64
+    wv = None
+    for cand in re.finditer(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text):
+        # manifests often list several DRM systems' init data side by side - and some
+        # (TVNZ+') put PlayReady's first. Widevine licence servers only accept their
+        # own system's box, so prefer it over whatever came first.
+        try:
+            raw = base64.b64decode(cand.group(1).strip() + "=" * (-len(cand.group(1).strip()) % 4))
+        except Exception:
+            continue
+        if len(raw) >= 28 and raw[12:28] == WV_PSSH_SYSID:
+            wv = cand
+            break
+    m = wv or re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
         or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
     heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
     return (m.group(1).strip() if m else None), heights, text
-
 
 def _hex_or_b64(value):
     import base64
