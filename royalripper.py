@@ -44,7 +44,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.1.8"
+VERSION = "1.2.0"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -159,6 +159,7 @@ DEFAULTS = {
     "playlist": True, "archive": False, "cookies": "None", "rate": "", "extra": "", "frags": "4",
     "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
     "advanced": False, "autoupdate": True, "recipes_off": "",
+    "ten_season": False,  # on 10, a pasted episode link queues its whole season (opt-in)
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
@@ -167,6 +168,7 @@ DEFAULTS = {
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
     "app_updates": True, "skip_version": "",
     "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
+    "nz_proxy": "",  # the NZ connection: one proxy for the whole TVNZ+ chain (geo-locked to NZ)
 }
 HISTORY_FILE = os.path.join(BASE_DIR, "history.jsonl")
 WATCH_FILE = os.path.join(BASE_DIR, "watchlist.json")
@@ -441,7 +443,11 @@ def set_proxies(text):
 
 
 def proxy_for(url):
-    """The proxy to use for this URL's site, or None. Longest host suffix wins."""
+    """The proxy to use for this URL's site, or None. Longest host suffix wins.
+    The NZ connection (one proxy for the whole TVNZ+ chain) wins over the table."""
+    nz = nz_proxy_for(url)
+    if nz:
+        return nz
     host = url_host(url)
     if not host or not _PROXY_MAP:
         return None
@@ -524,6 +530,8 @@ RECIPES = {
     "sbs.com.au": {"name": "SBS On Demand"},
     "7plus.com.au": {"name": "7plus", "nm3u8": True},
     "9now.com.au": {"name": "9Now"},
+    "tvnz.co.nz": {"name": "TVNZ+", "nm3u8": True},      # New Zealand; DRM + one geo-checked call
+    "threenow.co.nz": {"name": "ThreeNow", "nm3u8": True},  # New Zealand; DRM but no geo wall in its APIs
 }
 WORK_DIR = ".tasrip-work"  # kept from the TasRip days so unfinished downloads still resume
 LANG3 = {"en": "eng", "fr": "fre", "de": "ger", "es": "spa", "it": "ita", "ja": "jpn", "ko": "kor",
@@ -656,6 +664,22 @@ def ten_repair_episode(url, log=lambda t: None):
     return "https://10.com.au/%s/episodes/%s/%s/%s" % (show, season, episode, m.group(1).lower())
 
 
+def ten_season_of(url):
+    """The season page a 10 episode link belongs to (opt-in 'queue the whole season'), else None.
+    A 10 share link can carry extra address parts or ?query junk on top of the usual
+    show/episodes/season-N/episode-N/tpv... path - the season is whichever /episodes/<season>
+    it sits in. A season page itself (3 parts) is already a season, so it returns None."""
+    if not url_host(url):  # pasted without https://
+        url = "https://" + url.strip()
+    host = url_host(url)
+    if not (host_matches(host, "10.com.au") or host_matches(host, "10play.com.au")):
+        return None
+    parts = [p for p in urllib.parse.urlsplit(url).path.split("/") if p]
+    if len(parts) >= 4 and parts[1].lower() == "episodes" and parts[2].lower().startswith("season-"):
+        return "https://10.com.au/%s/episodes/%s" % (parts[0].lower(), parts[2].lower())
+    return None
+
+
 def auth_args(o, login):
     a = []
     if o.get("cookies", "None") != "None":
@@ -668,8 +692,10 @@ def auth_args(o, login):
 # ------------------------------------------------------------ sign-in without argv passwords
 # yt-dlp gets the sign-in from a private config file in the user's temp folder instead of
 # --username/--password on its command line (which every process on the PC can read via
-# WMI). The file holds the same two options; it's deleted when the app exits.
-_LOGIN_CONFIGS = []
+# WMI). The file is deleted as soon as the yt-dlp run that used it is over (and any
+# leftover is swept at startup and when a queue finishes).
+_LOGIN_CONFIGS = []                     # everything made this session (exit-sweep safety net)
+_LOGIN_CONFIGS_TLS = threading.local()  # what the calling thread's current yt-dlp run uses
 
 
 def login_args(user, password):
@@ -678,27 +704,42 @@ def login_args(user, password):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("--username=%s\n--password=%s\n" % (shlex.quote(user or ""), shlex.quote(password or "")))
     _LOGIN_CONFIGS.append(path)
+    paths = getattr(_LOGIN_CONFIGS_TLS, "paths", None)
+    if paths is None:
+        paths = _LOGIN_CONFIGS_TLS.paths = []
+    paths.append(path)
     return ["--config-location", path]
 
 
-def _sweep_login_configs(own=False):
-    """Delete sign-in config files: our own now (the app is exiting) or any other run's
-    that has been sitting in temp for over a day."""
-    own_paths = list(_LOGIN_CONFIGS)
-    _LOGIN_CONFIGS[:] = []
-    if not own:
-        try:
-            for p in glob.glob(os.path.join(tempfile.gettempdir(), "RoyalRipper-login-*.conf")):
-                if time.time() - os.path.getmtime(p) > 24 * 3600:
-                    os.remove(p)
-        except OSError:
-            pass
-        return
-    for p in own_paths:
+def drop_login_configs():
+    """Delete the sign-in config files the calling thread's yt-dlp run just used."""
+    paths = getattr(_LOGIN_CONFIGS_TLS, "paths", None) or []
+    _LOGIN_CONFIGS_TLS.paths = []
+    for p in paths:
         try:
             os.remove(p)
         except OSError:
             pass
+
+
+def _sweep_login_configs(own=False):
+    """Delete sign-in config files: our own now (the app is exiting) or any other run's
+    that has been sitting in temp for over an hour."""
+    if own:
+        for p in list(_LOGIN_CONFIGS):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        _LOGIN_CONFIGS[:] = []
+        drop_login_configs()
+        return
+    try:
+        for p in glob.glob(os.path.join(tempfile.gettempdir(), "RoyalRipper-login-*.conf")):
+            if time.time() - os.path.getmtime(p) > 3600:
+                os.remove(p)
+    except OSError:
+        pass
 
 
 atexit.register(_sweep_login_configs, own=True)
@@ -1147,17 +1188,20 @@ def seven_renditions(manifest, page_url):
     return manifest.replace("behavior_id=", "behavior_id=" + SEVEN_BROWSER_BEHAVIOUR, 1)
 
 
-def mpd_pssh_and_heights(manifest_url, page_url=None):
+def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
     """A DASH manifest's DRM init data (PSSH), the picture sizes it really offers,
-    and its text (the hosted-CDM route works the stream's segments out from it)."""
-    referer = origin_of(page_url) or "https://7plus.com.au/"
-    try:
-        req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
-                                                            "Referer": referer})
-        with open_site(req, timeout=30) as r:
-            text = r.read().decode("utf-8", "replace")
-    except Exception:
-        return None, [], ""
+    and its text (the hosted-CDM route works the stream's segments out from it).
+    |mpd_text| reuses a copy the NZ recipes already fetched."""
+    text = mpd_text
+    if not text:
+        referer = origin_of(page_url) or "https://7plus.com.au/"
+        try:
+            req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
+                                                                "Referer": referer})
+            with open_site(req, timeout=30) as r:
+                text = r.read().decode("utf-8", "replace")
+        except Exception:
+            return None, [], ""
     m = re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
         or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
     heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
@@ -1172,7 +1216,7 @@ def _hex_or_b64(value):
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).hex()
 
 
-def widevine_keys(pssh_b64, licence_url, log, page_url=None):
+def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None):
     """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
     origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
     referer = origin + "/"
@@ -1200,9 +1244,10 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None):
             cdm = Cdm.from_device(Device.load(dev_path))
             session = cdm.open()
             challenge = cdm.get_license_challenge(session, pssh)
-            req = urllib.request.Request(licence_url, data=challenge, method="POST", headers={
-                "Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
-                "Origin": origin, "Referer": referer})
+            headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
+                       "Origin": origin, "Referer": referer}
+            headers.update(extra_headers or {})
+            req = urllib.request.Request(licence_url, data=challenge, method="POST", headers=headers)
             with open_site(req, timeout=30) as r:
                 reply, ctype = r.read(), (r.headers.get("Content-Type") or "").lower()
             keys = {}
@@ -2030,7 +2075,8 @@ def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
 
 
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
-                    best=0, log=None, status=None, should_stop=None, limit=0):
+                    best=0, log=None, status=None, should_stop=None, limit=0,
+                    extra_headers=None):
     """Download + decrypt a protected DASH title with the user's own browser Widevine.
 
     Hosts the newest installed widevinecdm.dll in this process, lets it sign the
@@ -2109,6 +2155,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
             headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
                        "Origin": origin, "Referer": origin + "/"}
+            headers.update(extra_headers or {})
             deadline = time.time() + 120
 
             if dll_path not in _cdm_dlls:
@@ -2447,9 +2494,12 @@ FRIENDLY_ERRORS = (
      r"you need to log in|please log in|sign in to",
      "Needs you to be signed in - use 'Sign in to a site', then Retry"),
     (r"\bdrm\b|widevine|playready", "This one is DRM-protected, so it can't be downloaded"),
-    (r"tvnz\.co\.nz|threenow|nz connection",
-     "NZ services need an NZ connection - set one up in Tools > 'Per-site proxies ...' "
-     "(TVNZ+ also uses DRM)"),
+    (r"tvnz.*only plays in new zealand|tvnz.*wouldn't start this episode|40050151|20106",
+     "TVNZ+ only plays in New Zealand - set up the NZ connection in Tools > 'Per-site proxies ...'"),
+    (r"tvnz\+ needs a one-time sign-in|tvnz\+'s sign-in has run out|tvnz.*sign in again",
+     "TVNZ+ needs a one-time sign-in - use 'Sign in to a site' > TVNZ+"),
+    (r"video_not_found|geoblock",
+     "ThreeNow says that episode isn't available from here - it may have left the service"),
     (r"not available from your location|geo.?restrict", "The site thinks you're overseas - see the log"),
     (r"http error 410", "The site has switched that address off (SBS: the SBS fix isn't loaded)"),
     (r"plutotv", "Pluto TV support in yt-dlp is broken right now - check the Plugins tab for a Pluto plugin"),
@@ -2489,6 +2539,7 @@ SIGNIN_SITES = (("SBS On Demand", "https://www.sbs.com.au/ondemand", "sbs.com.au
                 ("10", "https://10.com.au", "10.com.au"),
                 ("9Now", "https://www.9now.com.au", "9now.com.au"),
                 ("7plus", "https://7plus.com.au", "7plus.com.au"),
+                ("TVNZ+", "https://www.tvnz.co.nz", "tvnz.co.nz"),
                 ("ABC iView", "https://iview.abc.net.au", "abc.net.au"))
 AUTH_COOKIE = re.compile(r"auth|token|sess|login|refresh|access|jwt|sso|user|account|member", re.I)
 # Sites where yt-dlp needs one particular cookie: 7plus signs in only with its "glt_<key>" login
@@ -2904,7 +2955,9 @@ def load_logins():
 
 
 def saved_login(site):
-    """(email, password) saved for a site, or None."""
+    """(email, password) saved for a site, or None - or the string "other-pc" when there IS
+    a saved login but it can't be decrypted on this PC (Windows encrypts it per machine,
+    so one remembered on another PC is unreadable here)."""
     e = load_logins().get(site)
     if not (IS_WIN and isinstance(e, dict) and e.get("user") and e.get("pw")):
         return None
@@ -2912,7 +2965,20 @@ def saved_login(site):
         import base64
         return e["user"], _dpapi(base64.b64decode(e["pw"]), False).decode("utf-8")
     except Exception:
-        return None
+        return "other-pc"
+
+
+def saved_login_usable(site, log=None):
+    """saved_login() with the "other-pc" case turned into None and explained: the caller
+    shouldn't hand a stray string on as if it were (user, password)."""
+    login = saved_login(site)
+    if login != "other-pc":
+        return login
+    pc = load_logins().get(site, {}).get("pc") or ""
+    if log:
+        log("Your saved %s login was saved on a different PC%s - please sign in again here."
+            % (PASSWORD_SITES.get(site, site), " (%s)" % pc if pc else ""))
+    return None
 
 
 def save_login(site, user, password):
@@ -2921,7 +2987,7 @@ def save_login(site, user, password):
     import base64
     d = load_logins()
     d[site] = {"user": user, "pw": base64.b64encode(_dpapi(password.encode("utf-8"), True)).decode("ascii"),
-               "saved": time.strftime("%Y-%m-%d")}
+               "pc": platform.node(), "saved": time.strftime("%Y-%m-%d")}
     with open(LOGINS_FILE, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2)
 
@@ -4183,6 +4249,513 @@ def ninenow_episodes(slug, log=lambda t: None):
     return out
 
 
+# ------------------------------------------------------------ NZ services (TVNZ+, ThreeNow)
+# Both sites are Widevine-protected and feed the protected route above through their own
+# APIs - no yt-dlp read. ThreeNow isn't geo-locked behind its APIs at all (its player
+# complains about VPNs, its licence server doesn't care). TVNZ+ is geo-locked in exactly
+# one place: the authorize call that hands out the play data checks the caller's IP, so
+# the whole TVNZ+ chain runs through the NZ connection proxy (Tools > 'Per-site proxies ...').
+# TVNZ+ also needs a one-time sign-in: the site logs people in with a code emailed to
+# them (a browser-only flow), so Royal Ripper reads the sign-in out of Firefox's
+# localStorage after the user signs in once - it never sees or stores the password.
+TVNZ_CDN = "https://data-store-cdn.cms-api.tvnz.co.nz"
+TVNZ_EV = "https://rest-prod-tvnz.evergentpd.com/tvnz"
+TVNZ_EDGE = "https://watch-cdn.edge-api.tvnz.co.nz"
+TVNZ_QUERY = "reg=nz&dt=web&client=tvnz-tvnz-web&pf=Regular&allowpg=true"
+# TVNZ's own public web-app credentials, straight from their site's JavaScript bundle:
+TVNZ_API_USER = "qpapiuser"
+TVNZ_API_PASSWORD = "Tv9z@pi2026$"
+TVNZ_TOKEN_FILE = os.path.join(BASE_DIR, "tvnz-signin.json")   # the user's sign-in, stays local
+TVNZ_DEVICE_FILE = os.path.join(BASE_DIR, "tvnz-device.json")  # the registered play device
+THREENOW_API = "https://now-api.fullscreen.nz/v5"
+THREENOW_ACCOUNT = "3812193411001"
+THREENOW_POLICY = ("BCpkADawqM2eH6Jh3sPiuWVBGA1Gqs5DuEJxCIXeh0NBi48ZbNJUuKEXyD8xOSRc2PcW2GA3wquVP9X_"
+                   "pieRDHDPl-6QaYIqevxgSxcet4vT3NFrxb4mbhyeRHAxaW2P5tTkY113kdYrh3w4")
+TVNZ_SHOW = re.compile(r"tvnz\.co\.nz/tvseries/([a-z0-9][a-z0-9-]*)(?:[/?#]|$)", re.I)
+TVNZ_EPISODE = re.compile(r"tvnz\.co\.nz/(?:player/)?tvepisode/([a-z0-9][a-z0-9-]*)", re.I)
+THREENOW_SHOW = re.compile(r"threenow\.co\.nz/shows/([a-z0-9-]+)/mac_sh_(\d+)(?:[/?#]|$)", re.I)
+THREENOW_EPISODE = re.compile(r"threenow\.co\.nz/shows/([a-z0-9-]+)/(?:episode-\d+/)?mac_sh_(\d+)"
+                              r"/mac_(\d+)", re.I)
+# One proxy for the whole TVNZ+ chain (list = mutable module state), plus the stream/CDN
+# hosts learned from an authorize reply at run time (its manifest and licence live on
+# ordinary-looking CDNs that only hand tokens to NZ addresses).
+_NZ_PROXY = [""]
+_NZ_STREAM_HOSTS = []
+
+
+class NZError(Exception):
+    """A TVNZ+/ThreeNow problem, worded for the status column and the log."""
+
+
+class TVNZSigninError(NZError):
+    """The saved TVNZ+ sign-in is missing or has run out."""
+
+
+class TVNZGeoError(NZError):
+    """TVNZ+ refused to start the episode from outside New Zealand."""
+
+
+def set_nz_proxy(text):
+    """Remember the NZ connection proxy from Settings. -> a problem line, or ''."""
+    p = (text or "").strip()
+    if p and not p.lower().startswith(PROXY_SCHEMES):
+        return "the NZ connection proxy needs a scheme (http:// or socks5://)"
+    _NZ_PROXY[0] = p
+    return ""
+
+
+def nz_proxy_for(url):
+    """The NZ connection proxy for a URL in the TVNZ+ chain (its APIs and its stream
+    CDNs), else None - ThreeNow and everything else goes direct."""
+    if not _NZ_PROXY[0]:
+        return None
+    host = url_host(url)
+    if not host:
+        return None
+    if host in _NZ_STREAM_HOSTS or host_matches(host, "tvnz.co.nz") or host_matches(host, "evergentpd.com"):
+        return _NZ_PROXY[0]
+    return None
+
+
+def nz_connection_test(proxy=None):
+    """A plain-English verdict on the NZ connection: which country it answers from."""
+    proxy = _NZ_PROXY[0] if proxy is None else (proxy or "").strip()
+    if not proxy:
+        return "No NZ connection set. TVNZ+ only plays in New Zealand; ThreeNow works anywhere."
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    try:
+        with opener.open(urllib.request.Request("https://www.cloudflare.com/cdn-cgi/trace",
+                                                headers={"User-Agent": BROWSER_UA}), timeout=20) as r:
+            fields = dict(line.split("=", 1) for line in r.read().decode("utf-8", "replace").splitlines()
+                          if "=" in line)
+    except Exception as e:
+        return "The NZ connection didn't work (%s). Check the proxy address - an http:// " \
+               "proxy is the safest kind here." % e
+    ip, country = fields.get("ip") or "?", fields.get("loc") or "?"
+    if country == "NZ":
+        return "The NZ connection works: %s answers from New Zealand. TVNZ+ will play." % ip
+    return "The NZ connection answers from %s (%s), not New Zealand - TVNZ+ will still refuse." % (ip, country)
+
+
+def _nz_text_tracks(subs, default_lang="en"):
+    """A captions list in any of the shapes the sites use -> the {src, srclang, label}
+    entries fetch_text_tracks() saves as subtitle files."""
+    out = []
+
+    def add(src, lang="", label="", kind=""):
+        src = str(src or "").strip()
+        if src.startswith(("http://", "https://")):
+            out.append({"src": src, "srclang": str(lang or default_lang).split("-")[0].lower(),
+                        "label": str(label or lang or "subtitles"), "kind": kind or "captions"})
+
+    if isinstance(subs, str):
+        add(subs)
+    elif isinstance(subs, dict):  # {"en": url, "mi": url} - a language -> caption table
+        for lang, u in subs.items():
+            if isinstance(u, str):
+                add(u, lang)
+    elif isinstance(subs, list):
+        for t in subs:
+            if isinstance(t, str):
+                add(t)
+            elif isinstance(t, dict):
+                add(t.get("url") or t.get("src") or t.get("href"),
+                    t.get("language") or t.get("srclang") or t.get("lang"),
+                    t.get("label") or t.get("name") or t.get("title"), t.get("kind") or "")
+    return out
+
+
+def _nz_num(value):
+    """An int when the site's number really is one, else None."""
+    try:
+        return int(str(value).strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def _nz_expired(text, slack=86400):
+    """True when an ISO date-time (2026-07-31T20:00:00Z) is clearly in the past."""
+    import datetime
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return t < time.time() - slack
+
+
+def _tvnz_post(url, body, headers=None):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": BROWSER_UA,
+                                          **(headers or {})})
+    try:
+        with open_site(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        detail = ""
+        if isinstance(e, urllib.error.HTTPError):
+            try:
+                detail = e.read().decode("utf-8", "replace")[:120]
+            except Exception:
+                pass
+        raise NZError("TVNZ+ didn't answer (%s%s)" % (e, (" " + detail) if detail else ""))
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise NZError("TVNZ+ sent a reply Royal Ripper couldn't read (%s...)" % text[:80])
+
+
+def _tvnz_tokens():
+    return _load_json(TVNZ_TOKEN_FILE, {}) or {}
+
+
+def tvnz_signin_state():
+    """'ready' when a TVNZ+ sign-in is saved and its access token isn't nearly run out."""
+    t = _tvnz_tokens()
+    return "ready" if t.get("accessToken") and t.get("expiresAt", 0) - 600 > time.time() else "no"
+
+
+def tvnz_harvest_firefox(log=lambda t: None):
+    """Pick up the TVNZ+ sign-in the user made in Firefox (the site signs people in with a
+    code from an email, which only a browser can do). Reads a copy of Firefox's
+    localStorage database and saves the two identifiers Royal Ripper needs. -> True if new
+    tokens were saved."""
+    import base64
+    import sqlite3
+    saved = False
+    for prof in firefox_profiles():
+        db = os.path.join(prof, "webappsstore.sqlite")
+        if not os.path.isfile(db):
+            continue
+        copy = os.path.join(tempfile.gettempdir(), "rr-localstorage-%d.sqlite" % os.getpid())
+        try:
+            shutil.copy2(db, copy)
+            for suffix in ("-wal", "-shm"):
+                if os.path.exists(db + suffix):
+                    shutil.copy2(db + suffix, copy + suffix)
+            con = sqlite3.connect(copy)
+            rows = dict(con.execute(
+                "SELECT key, value FROM webappsstore2 WHERE scope LIKE '%tvnz%' "
+                "AND key IN ('accessToken','contactID','deviceref')").fetchall())
+            con.close()
+        except (OSError, sqlite3.Error) as e:
+            log("  (couldn't read Firefox's storage: %s)" % e)
+            continue
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    os.remove(copy + suffix)
+                except OSError:
+                    pass
+        at = rows.get("accessToken") or ""
+        if not at:
+            continue
+        tokens = {"accessToken": at, "contactID": rows.get("contactID") or "",
+                  "deviceId": rows.get("deviceref") or ""}
+        try:  # the access token is a signed blob whose middle part says when it runs out
+            mid = at.split(".")[1]
+            payload = json.loads(base64.urlsafe_b64decode(mid + "=" * (-len(mid) % 4)).decode("utf-8", "replace"))
+            tokens["expiresAt"] = float(payload.get("exp") or 0)
+        except Exception:
+            tokens["expiresAt"] = time.time() + 6 * 24 * 3600
+        _save_json(TVNZ_TOKEN_FILE, tokens)
+        saved = True
+        break
+    return saved
+
+
+def _tvnz_device_jwt(device_id, secret):
+    """The 30-second token TVNZ+'s play service checks on every request: signed with the
+    registered device's secret - whose bytes are base64, decoded before signing."""
+    import base64
+    import hmac
+
+    def part(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).rstrip(b"=").decode()
+
+    head = part({"alg": "HS256", "typ": "JWT"})
+    iat = round(time.time(), 3)
+    body = part({"deviceId": device_id, "aud": "playback-auth-service", "iat": iat, "exp": iat + 30})
+    sig = base64.urlsafe_b64encode(hmac.new(base64.b64decode(secret),
+                                            ("%s.%s" % (head, body)).encode(), hashlib.sha256).digest()
+                                   ).rstrip(b"=").decode()
+    return "%s.%s.%s" % (head, body, sig)
+
+
+def tvnz_authorize(content_id, log=lambda t: None):
+    """The play data for one TVNZ+ episode: its DASH manifest, Widevine licence and
+    captions. Raises TVNZSigninError / TVNZGeoError / NZError, worded for people."""
+    tokens = _tvnz_tokens()
+    at, contact = tokens.get("accessToken") or "", tokens.get("contactID") or ""
+    if not (at and contact):
+        raise TVNZSigninError("TVNZ+ needs a one-time sign-in - use 'Sign in to a site' > TVNZ+")
+    ent = _tvnz_post(TVNZ_EV + "/getEntitlements", {
+        "GetEntitlementsRequestMessage": {
+            "contactID": contact, "channelPartnerID": "TVNZ_NZ",
+            "apiUser": TVNZ_API_USER, "apiPassword": TVNZ_API_PASSWORD,
+            "returnUpgradableFlag": "true", "returnProductAttributes": "true"}},
+        {"Authorization": "Bearer " + at})
+    ovat = ((ent.get("GetEntitlementsResponseMessage") or {}).get("ovatToken")) or ""
+    if not ovat:
+        raise TVNZSigninError("The saved TVNZ+ sign-in has run out (they last about a week) - "
+                              "sign in again with 'Sign in to a site' > TVNZ+")
+    token_req = urllib.request.Request(TVNZ_EDGE + "/oauth2/token", data=urllib.parse.urlencode({
+        "client_id": "webclient-ui-app", "client_secret": "f99d00b8-5b20-4c27-983d-d2895f3e9fec",
+        "grant_type": "client_credentials", "audience": "edge-service",
+        "scope": "offline openid"}).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                 "User-Agent": BROWSER_UA})
+    try:
+        with open_site(token_req, timeout=30) as r:
+            edge_token = json.loads(r.read().decode())["access_token"]
+    except Exception as e:
+        raise NZError("TVNZ+'s play service didn't hand out a play ticket (%s)" % e)
+    import uuid
+    device = _load_json(TVNZ_DEVICE_FILE, {}) or {}
+    device_id, secret = device.get("deviceId") or "", device.get("secret") or ""
+    if not device_id:
+        # the sign-in minted a device id (the site stores it as 'deviceref' in the browser) -
+        # registering that one works; a made-up one is refused as an unknown device
+        device_id = tokens.get("deviceId") or str(uuid.uuid4())
+    try:
+        reg = _tvnz_post(TVNZ_EDGE + "/device/app/register", {"uniqueId": device_id},
+                         {"Authorization": "Bearer " + edge_token, "x-authorization": ovat,
+                          "x-client-id": "tvnz-tvnz-mobileweb"})
+        data = reg.get("data") or {}
+        secret = data.get("secret") or secret
+        device_id = data.get("deviceId") or device_id
+    except NZError as e:
+        log("  (TVNZ+ device note: %s)" % e)
+    if not (device_id and secret):
+        raise NZError("TVNZ+ wouldn't set this device up for playback - sign in again with "
+                      "'Sign in to a site' > TVNZ+, then try the download again.")
+    _save_json(TVNZ_DEVICE_FILE, {"deviceId": device_id, "secret": secret})
+    jwt = _tvnz_device_jwt(device_id, secret)
+    auth = _tvnz_post(TVNZ_EDGE + "/media/content/authorize", {
+        "deviceName": "mobileweb", "deviceId": device_id, "contentId": content_id,
+        "contentTypeId": "vod", "catalogType": "tvepisode", "mediaFormat": "dash",
+        "drm": "widevine", "delivery": "streaming", "disableSsai": "false",
+        "disableCsai": "false", "deviceManufacturer": "web",
+        "deviceModelName": "Chrome browser on Windows", "deviceModelNumber": "Chrome",
+        "deviceOs": BROWSER_UA, "supportedAudioCodecs": "mp4a",
+        "supportedVideoCodecs": "avc,hevc,av01", "deviceToken": jwt,
+    }, {"Authorization": "Bearer " + edge_token, "x-authorization": ovat,
+        "x-client-id": "tvnz-tvnz-mobileweb", "x-device-id": jwt, "x-device-type": "web"})
+    data = auth.get("data") or {}
+    if not data.get("contentUrl"):
+        code = str((((auth.get("header") or {}).get("errors") or [{}])[0].get("code")) or "")
+        if code == "40050151" or "not entitled" in json.dumps(auth).lower():
+            raise TVNZGeoError(
+                "TVNZ+ only plays in New Zealand, and this download went out from another "
+                "country - set up the NZ connection in Tools > 'Per-site proxies ...'.")
+        if code == "40020101":
+            raise TVNZSigninError("TVNZ+'s sign-in has run out - sign in again with "
+                                  "'Sign in to a site' > TVNZ+")
+        raise NZError("TVNZ+ wouldn't start this episode: %s" % json.dumps(auth)[:160])
+    for u in (data.get("contentUrl"), data.get("licenseUrl")):
+        host = url_host(u or "")
+        if host and host not in _NZ_STREAM_HOSTS:
+            _NZ_STREAM_HOSTS.append(host)
+    return data
+
+
+def tvnz_show_episodes(slug, log=lambda t: None):
+    """(title, address, season, episode) for a TVNZ+ show - addresses like
+    www.tvnz.co.nz/player/tvepisode/<episode>, the form the TVNZ+ recipe reads."""
+    try:
+        data = (_api_json("%s/content/urn/resource/catalog/tvseries/%s?%s"
+                          % (TVNZ_CDN, slug, TVNZ_QUERY), timeout=30).get("data")) or {}
+        sid = data.get("id")
+    except Exception as e:
+        log("  (couldn't read TVNZ+'s show data: %s)" % e)
+        return []
+    if not sid:
+        log("  (TVNZ+'s catalogue doesn't know that show)")
+        return []
+    out, seen, left = [], set(), True
+    for page in range(1, 40):  # seasons: shows have a handful, but don't trust that forever
+        try:
+            res = _api_json("%s/content/series/%s/seasons?pageNumber=%d&pageSize=30&sortBy=snum"
+                            "&sortOrder=asc&%s" % (TVNZ_CDN, sid, page, TVNZ_QUERY), timeout=30)
+        except Exception as e:
+            log("  (couldn't read TVNZ+'s seasons: %s)" % e)
+            break
+        seasons = res.get("data") or []
+        for season in seasons:
+            sn = _nz_num(season.get("snum"))
+            for page2 in range(1, 200):  # some shows run for decades - page through them
+                try:
+                    res2 = _api_json("%s/content/series/%s/episodes?seasonId=%s&pageNumber=%d"
+                                     "&pageSize=50&sortBy=epnum&sortOrder=asc&%s"
+                                     % (TVNZ_CDN, sid, season.get("id"), page2, TVNZ_QUERY), timeout=30)
+                except Exception as e:
+                    log("  (couldn't read TVNZ+'s episodes: %s)" % e)
+                    break
+                eps = res2.get("data") or []
+                for ep in eps:
+                    nu = ep.get("nu") or ""
+                    if not nu or nu in seen or _nz_expired(ep.get("ed_dt")):
+                        continue
+                    seen.add(nu)
+                    title = ((ep.get("lon") or [{}])[0].get("n")) or nu
+                    en = _nz_num(ep.get("epnum"))
+                    label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
+                    out.append((label, "https://www.tvnz.co.nz/player/tvepisode/" + nu,
+                                str(sn or ""), str(en or "")))
+                if len(eps) < 50:
+                    break
+        if len(seasons) < 30:
+            break
+    log("  TVNZ+: %d episodes" % len(out))
+    return out
+
+
+def tvnz_resolve(url, log=lambda t: None):
+    """Everything the protected route needs for a TVNZ+ episode. Raises NZError
+    (worded for people) when the sign-in, the connection or the episode won't co-operate."""
+    m = TVNZ_EPISODE.search(url)
+    if not m:
+        raise NZError("That's not a TVNZ+ episode address Royal Ripper understands "
+                      "(they look like tvnz.co.nz/player/tvepisode/<episode>)")
+    content_id = m.group(1)
+    title, series, sn, en, ed = content_id, "", None, None, None
+    try:
+        data = (_api_json("%s/content/urn/resource/catalog/tvepisode/%s?%s"
+                          % (TVNZ_CDN, content_id, TVNZ_QUERY), timeout=30).get("data")) or {}
+        title = ((data.get("lon") or [{}])[0].get("n")) or title
+        series = ((data.get("lostl") or data.get("losetl") or [{}])[0].get("n")) or ""
+        sn, en, ed = _nz_num(data.get("snum")), _nz_num(data.get("epnum")), data.get("ed_dt")
+    except Exception as e:
+        log("  (couldn't read TVNZ+'s catalogue details: %s)" % e)
+    play = tvnz_authorize(content_id, log)
+    info = {"id": content_id, "title": title, "extractor": "tvnz", "extractor_key": "TVNZ",
+            "webpage_url": url}
+    if series:
+        info["series"] = series
+    if sn:
+        info["season_number"] = sn
+    if en:
+        info["episode_number"] = en
+    if ed:
+        info["expiry_date"] = ed
+    label = ("%s S%02dE%02d - %s" % (series, sn, en, title) if series else "S%02dE%02d - %s" % (sn, en, title)) \
+        if (sn and en) else title
+    return {"fname": "%s [%s].mp4" % (nice_name(label), content_id), "info": info,
+            "source": {"src": play["contentUrl"],
+                       "key_systems": {"com.widevine.alpha": {"license_url": play.get("licenseUrl") or ""}}},
+            "text_tracks": _nz_text_tracks(play.get("subtitle")),
+            "licence_headers": ({"common-access-token": play["licenseToken"]}
+                                if play.get("licenseToken") else None)}
+
+
+def threenow_show_episodes(show_id, slug="", log=lambda t: None):
+    """(title, address, season, episode) for a ThreeNow show, from the site's own catalogue."""
+    try:
+        data = _api_json("%s/shows/mac_sh_%s" % (THREENOW_API, show_id), timeout=30)
+    except Exception as e:
+        log("  (couldn't read ThreeNow's show data: %s)" % e)
+        return []
+    out = []
+    for season in data.get("seasons") or []:
+        sn = _nz_num(season.get("seasonNumber") or season.get("order"))
+        for ep in season.get("episodes") or []:
+            vid = str(ep.get("videoId") or "")
+            if not vid or not ep.get("externalMediaId"):
+                continue
+            en = _nz_num(ep.get("episode"))
+            tail = "/episode-%d/mac_sh_%s/%s" % (en, show_id, vid) if en else "/mac_sh_%s/%s" % (show_id, vid)
+            title = ep.get("name") or "Episode %s" % (en or "?")
+            label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
+            out.append((label, "https://www.threenow.co.nz/shows/%s%s" % (slug, tail),
+                        str(sn or ""), str(en or "")))
+    log("  ThreeNow: %d episodes" % len(out))
+    return out
+
+
+def threenow_resolve(url, log=lambda t: None):
+    """Everything the protected route needs for a ThreeNow episode - works from any country:
+    the site's geo wall lives in its player, not its APIs."""
+    m = THREENOW_EPISODE.search(url)
+    if not m:
+        if re.search(r"threenow\.co\.nz/(?:movies|shorts)/", url or "", re.I):
+            raise NZError("ThreeNow movies aren't in yet - TV-series episodes download fine "
+                          "(addresses like threenow.co.nz/shows/<show>/episode-1/mac_sh_.../mac_...).")
+        raise NZError("That's not a ThreeNow episode address Royal Ripper understands "
+                      "(they look like threenow.co.nz/shows/<show>/episode-1/mac_sh_.../mac_...)")
+    slug, show_id, mac = m.groups()
+    try:
+        data = _api_json("%s/shows/mac_sh_%s" % (THREENOW_API, show_id), timeout=30)
+    except Exception as e:
+        raise NZError("Couldn't read ThreeNow's show data: %s" % e)
+    ep = sn = None
+    for season in data.get("seasons") or []:
+        for cand in season.get("episodes") or []:
+            if str(cand.get("videoId") or "") == "mac_" + mac:
+                ep, sn = cand, _nz_num(season.get("seasonNumber") or season.get("order"))
+                break
+        if ep:
+            break
+    if not ep:
+        raise NZError("ThreeNow's catalogue doesn't list that episode any more - it may have "
+                      "left the service.")
+    media_id, title = ep.get("externalMediaId") or "", ep.get("name") or "Episode"
+    show = ep.get("showTitle") or data.get("name") or ""
+    en = _nz_num(ep.get("episode"))
+    if not media_id:
+        raise NZError("ThreeNow's catalogue entry for that episode holds no play data.")
+    try:
+        v = _api_json("https://edge.api.brightcove.com/playback/v1/accounts/%s/videos/%s"
+                      % (THREENOW_ACCOUNT, media_id),
+                      headers={"BCOV-Policy": THREENOW_POLICY,
+                               "Accept": "application/json;application/vnd.brightcove.v1+json"},
+                      timeout=30)
+    except Exception as e:
+        raise NZError("Couldn't read ThreeNow's play data (%s) - if this says the video "
+                      "isn't found, the episode may have left the service." % e)
+    src = wv = None
+    for s in v.get("sources") or []:
+        ks = s.get("key_systems") or {}
+        if isinstance(ks.get("com.widevine.alpha"), dict) and s.get("src") \
+                and (s.get("type") == "application/dash+xml" or ".mpd" in str(s.get("src"))):
+            src, wv = s["src"], ks["com.widevine.alpha"]
+            break
+    if not src:
+        raise NZError("ThreeNow's play data holds no Widevine stream for that episode.")
+    licence = (wv or {}).get("license_url") or ""
+    mpd_text = None
+    try:  # the manifest carries a fresher licence address than the catalogue reply
+        req = urllib.request.Request(src, headers={"User-Agent": BROWSER_UA,
+                                                   "Referer": "https://www.threenow.co.nz/"})
+        with open_site(req, timeout=30) as r:
+            mpd_text = r.read().decode("utf-8", "replace")
+        m2 = re.search(r'bc:licenseAcquisitionUrl="([^"]+)"', mpd_text)
+        if m2:
+            licence = m2.group(1).replace("&amp;", "&")
+    except Exception:
+        mpd_text = None
+    label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
+    info = {"id": "mac_" + mac, "title": label, "extractor": "threenow", "extractor_key": "ThreeNow",
+            "webpage_url": url}
+    if show:
+        info["series"] = show
+    if sn:
+        info["season_number"] = sn
+    if en:
+        info["episode_number"] = en
+    if ep.get("expiryDate") and not _nz_expired(ep.get("expiryDate"), 0):
+        info["expiry_date"] = ep.get("expiryDate")
+    return {"fname": "%s [%s].mp4" % (nice_name(label), "mac_" + mac), "info": info,
+            "source": {"src": src, "key_systems": {"com.widevine.alpha": {"license_url": licence}}},
+            "text_tracks": [t for t in (v.get("text_tracks") or []) if isinstance(t, dict)],
+            "mpd_text": mpd_text}
+
+
+def nz_resolve(site, url, log=lambda t: None):
+    """The NZ recipe read: the site's own APIs -> the protected route's shape."""
+    if site == "threenow.co.nz":
+        return threenow_resolve(url, log)
+    return tvnz_resolve(url, log)
+
+
 def sbs_episodes(kind, slug, log=lambda t: None):
     """(title, address) for an SBS show - addresses like www.sbs.com.au/ondemand/video/<id>,
     which yt-dlp reads directly. SBS's search finds the show's catalogue id, and the
@@ -4354,7 +4927,9 @@ def disk_free_gb(path):
 
 
 def notify(title, message, sound=True):
-    """A Windows notification (tray balloon) and sound. Quietly does nothing elsewhere."""
+    """A Windows notification (tray balloon) and sound. Quietly does nothing elsewhere.
+    Title and message travel as environment variables, never inside the script text:
+    a show named Don't ; rm $(x) can't break out of the PowerShell quoted that way."""
     if not IS_WIN:
         return
     if sound:
@@ -4363,14 +4938,14 @@ def notify(title, message, sound=True):
             winsound.MessageBeep(winsound.MB_ICONASTERISK)
         except Exception:
             pass
-    q = lambda t: "'" + t.replace("'", "''") + "'"
     ps = ("Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; "
           "$n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; "
-          "$n.Visible = $true; $n.ShowBalloonTip(8000, %s, %s, 'Info'); Start-Sleep -Seconds 9; $n.Dispose()"
-          % (q(title), q(message)))
+          "$n.Visible = $true; $n.ShowBalloonTip(8000, $env:RR_TITLE, $env:RR_MSG, 'Info'); "
+          "Start-Sleep -Seconds 9; $n.Dispose()")
     try:
         subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                         creationflags=NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         creationflags=NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env=dict(os.environ, RR_TITLE=title, RR_MSG=message))
     except OSError:
         pass
 
@@ -4467,6 +5042,14 @@ def list_entries(exe, url, o, log=lambda t: None):
     m = NINENOW_SHOW.search(url)
     if m:
         return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in ninenow_episodes(m.group(1), log)]
+    m = TVNZ_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": s, "episode": e}
+                for t, u, s, e in tvnz_show_episodes(m.group(1), log)]
+    m = THREENOW_SHOW.search(url)
+    if m:
+        return [{"title": t, "url": u, "season": s, "episode": e}
+                for t, u, s, e in threenow_show_episodes(m.group(2), m.group(1), log)]
     m = SBS_SHOW.search(url)
     if m:
         return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sbs_episodes(m.group(1), m.group(2), log)]
@@ -4517,6 +5100,12 @@ def version_tuple(v):
     return tuple(int(x) for x in m.group(1).split(".")) if m else ()
 
 
+# A checksum that ships with the same release only catches CORRUPTION (a broken upload,
+# a bad mirror): whoever can replace the release zip on GitHub could replace the checksum
+# file too. It is still worth checking - a silent bit-flip would otherwise install broken
+# code - but it isn't proof of authenticity.
+# TODO: sign releases with minisign (ship a public key constant in the app, check a
+# .minisig file next to the zip). Not implemented yet.
 def check_app_update():
     """Ask GitHub for the latest Royal Ripper release.
     -> {"version", "zip", "page", "notes"} if it's newer than this one, else None."""
@@ -4548,11 +5137,11 @@ def prepare_app_update(info, log=print):
     fetch(info["zip"], zpath, log)
     want = checksum_from_sumfile(info["zip"].rsplit("/", 1)[0] + "/SHA256SUMS.txt",
                                  os.path.basename(info["zip"]))
-    if want:
-        _sha_check(sha256_of(zpath), want, "the update zip")
-        log("  The update zip is SHA-256 verified against the release's checksum file.")
-    else:
-        log("  (this release publishes no SHA256SUMS.txt - SHA-256 %s...)" % sha256_of(zpath)[:16])
+    if not want:
+        raise RuntimeError("This release has no checksum, so it wasn't installed. Download it "
+                           "by hand from %s if you trust it." % (APP_REPO_URL + "/releases/latest"))
+    _sha_check(sha256_of(zpath), want, "the update zip")
+    log("  The update zip is SHA-256 verified against the release's checksum file.")
     unpacked = os.path.join(APP_UPDATE_DIR, "new")
     with zipfile.ZipFile(zpath) as z:
         for n in z.namelist():
@@ -4672,6 +5261,10 @@ def headless_update(full=False, log=print):
             globals()[fn](log)
         except Exception as e:
             log("Couldn't get %s: %s" % (label, e))
+    try:
+        ensure_engines(log)
+    except Exception as e:
+        log("Couldn't get the site engines: %s" % e)
     exe = tool_path("yt-dlp")
     try:
         if not exe:
@@ -4712,11 +5305,23 @@ INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
 BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
 APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
 # Files the release zip puts on disk; a missing or empty one means the install is broken.
+# (The site engines aren't shipped any more - they're fetched per ENGINE_DOWNLOADS.)
 SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat", "RoyalRipper-AV-fix.bat",
-                 "bin/engines/yt-dlp-iView-beta.exe", "bin/engines/yt-dlp-modified.exe",
                  "bin/yt-dlp-plugins/sbsfix2026/source.json",
                  "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
 DEFAULT_ENGINES = {"10.com.au": "yt-dlp-modified.exe", "abc.net.au": "yt-dlp-iView-beta.exe"}
+# The engines are no longer kept in the repo/zip (opaque exes are bad for trust): they're
+# downloaded into bin\engines on first run (and on --update) from the URL pinned here and
+# checked against its SHA-256 STRICTLY - a mismatch deletes the file and fails with a clear
+# message. Fill in a URL for each engine by hand; an empty URL means "skip - the user
+# supplies this engine by hand" (it just gets a note).
+# Reference hashes (2026-12):
+#   yt-dlp-modified.exe   6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71
+#   yt-dlp-iView-beta.exe 11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb
+ENGINE_DOWNLOADS = {
+    "yt-dlp-modified.exe": ("", "6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71"),
+    "yt-dlp-iView-beta.exe": ("", "11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb"),
+}
 
 
 def _install_check_due():
@@ -4873,10 +5478,11 @@ def install_selfcheck(log=lambda t: None, base=None):
     if not found:
         log("The installation looks complete (v%s)." % VERSION)
 
-    # the engine list is gone (fresh install or just reset): put the shipped pair back
+    # the engine list is gone (fresh install or just reset): put the default pair back -
+    # an engine counts if it's on disk or has a download URL to fetch it from
     if not os.path.isfile(os.path.join(base, "engines.json")):
         have = {site: exe for site, exe in DEFAULT_ENGINES.items()
-                if shipped_ok("bin/engines/" + exe)}
+                if shipped_ok("bin/engines/" + exe) or ENGINE_DOWNLOADS.get(exe, ("", ""))[0]}
         if have:
             try:
                 with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
@@ -4884,6 +5490,11 @@ def install_selfcheck(log=lambda t: None, base=None):
                 log("Restored the default engine list (%s)." % ", ".join(sorted(have.values())))
             except OSError:
                 pass
+
+    try:
+        ensure_engines(log, engines_dir=os.path.join(base, "bin", "engines"))
+    except Exception as e:
+        note("  the site engines couldn't be set up: %s" % e)
 
     _save_json(INSTALL_CHECK_FILE, {"last": VERSION})
     return found
@@ -4943,9 +5554,18 @@ _SCRUB = (
     (re.compile(r"(/(?:Users|home)/)[^/'\"\r\n]+"), r"\1[user]"),
     (re.compile(r"(?i)(--pass(?:word)?[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
     (re.compile(r"(?i)(--username[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
-    (re.compile(r"(?i)([?&](?:hdnea|hdnts|hdntl|token|auth|sig|signature|key|policy|key-pair-id|"
-                r"access_token|refresh_token)=)[^&\s'\"]+"), r"\1[removed]"),
+    # any query parameter whose NAME mentions a credential - by any site, not a fixed list
+    # (token/sig/auth/key/hdn/policy/session/jwt anywhere in the parameter name)
+    (re.compile(r"(?i)([?&][^=&\s]*(?:token|sig|auth|key|hdn|policy|session|jwt)[^=&\s]*=)[^&\s'\"]+"),
+     r"\1[removed]"),
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1[token]"),
+    # whole header values: Authorization, anything X-*-Auth, X-N10-SIG, and Cookie contents
+    (re.compile(r"(?i)\b(authorization|x-[a-z0-9-]*auth|x-n10-sig|cookie)(\s*:\s*)[^\r\n]+"),
+     r"\1\2[removed]"),
+    # a bare 32+ char hex/base64-ish secret after "kid:" or "key:" (e.g. a JWK in a log line)
+    (re.compile(r"(?i)(\b(?:kid|key)\b[\"']?\s*:\s*[\"']?)([A-Za-z0-9+/=_-]{32,})"), r"\1[removed]"),
+    # ...or after "=" anywhere else - a value that long is a secret, not a name
+    (re.compile(r"(?<==)[A-Za-z0-9+/=_-]{32,}"), "[removed]"),
 )
 
 
@@ -4994,6 +5614,9 @@ def needs_account_hint(url, o, login):
         return ("Note: SBS On Demand needs a signed-in account. Sign in to SBS in your browser and pick "
                 "that browser under 'Browser cookies' (Firefox is the most reliable), or use "
                 "Tools > Site login. After one successful run the session is remembered on this PC.")
+    if "tvnz.co.nz" in url.lower() and tvnz_signin_state() != "ready":
+        return ("Note: TVNZ+ needs a one-time sign-in. Use 'Sign in to a site' > TVNZ+: open the site "
+                "in Firefox, sign in with the code TVNZ emails you, close Firefox, press Check.")
     return None
 
 
@@ -5195,11 +5818,13 @@ def _sha_check(got, want, what, strict=True):
 
 def verify_download(path, sum_url, asset_name, log, what):
     """Check a fresh single-file download against the publisher's checksum file. A checksum
-    file that can't be fetched is only logged; a mismatch fails."""
+    file that can't be fetched is only a WARNING (third-party publishers don't all publish
+    one); a mismatch always fails."""
     want = checksum_from_sumfile(sum_url, asset_name)
     got = sha256_of(path)
     if not want:
-        log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
+        log("  WARNING: %s: the publisher publishes no checksum file, so this download can't "
+            "be verified (SHA-256 %s...)." % (what, got[:16]))
         return
     if _sha_check(got, want, what):
         log("  %s verified against the publisher's SHA-256 checksum." % what)
@@ -5271,7 +5896,8 @@ def _download_and_extract(url, names, log, sum_url=None, pinned_sha=None, strict
             if want and _sha_check(got, want, what, strict):
                 log("  %s verified against the publisher's SHA-256 checksum." % what)
             elif not want:
-                log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
+                log("  WARNING: %s: the publisher publishes no checksum file, so this download "
+                    "can't be verified (SHA-256 %s...)." % (what, got[:16]))
         elif pinned_sha:
             if got == pinned_sha:
                 log("  %s verified against the pinned SHA-256 checksum." % what)
@@ -5283,7 +5909,8 @@ def _download_and_extract(url, names, log, sum_url=None, pinned_sha=None, strict
                 log("  (%s has a newer version than the pinned checksum - SHA-256 %s..., unverified)"
                     % (what, got[:16]))
         else:
-            log("  (%s: the publisher publishes no checksum file - SHA-256 %s...)" % (what, got[:16]))
+            log("  WARNING: %s: no checksum is published or pinned for this download, so it "
+                "can't be verified (SHA-256 %s...)." % (what, got[:16]))
         return extract_tools(tmp, names, BIN_DIR)
     finally:
         if os.path.exists(tmp):
@@ -5298,6 +5925,51 @@ def install_ytdlp(log):
     verify_download(dest, url.rsplit("/", 1)[0] + "/SHA2-256SUMS", os.path.basename(url), log, "yt-dlp")
     make_executable(dest)
     log("yt-dlp installed to bin%s" % (" (nightly build)" if USE_NIGHTLY else ""))
+
+
+def ensure_engines(log, engines_dir=None):
+    """Download any missing site engine (<engines_dir>/<name>) from ENGINE_DOWNLOADS, checked
+    against the pinned SHA-256 strictly: a mismatch deletes the file and raises. A URL that
+    isn't filled in means the engine is supplied by hand (the user just gets a note).
+    -> the list of engines it downloaded."""
+    engines_dir = engines_dir or ENGINE_DIR
+    os.makedirs(engines_dir, exist_ok=True)
+    got = []
+    for name, (url, want) in ENGINE_DOWNLOADS.items():
+        dest = os.path.join(engines_dir, name)
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            continue
+        if not url:
+            log("Site engine %s is missing - download it by hand into bin%sg%s "
+                "(its download URL isn't set yet)." % (name, os.sep, os.sep))
+            continue
+        log("Downloading site engine %s ..." % name)
+        tmp = dest + ".download"
+        try:
+            try:
+                fetch(url, tmp, log)
+                got_sha = sha256_of(tmp)
+                if got_sha.lower() != want.lower():
+                    raise RuntimeError(
+                        "%s downloaded, but its SHA-256 (%s...) doesn't match the pinned checksum "
+                        "- it may have been tampered with or corrupted. The file was deleted; get "
+                        "the engine by hand from the releases page instead." % (name, got_sha[:16]))
+                os.replace(tmp, dest)
+                got.append(name)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        except Exception as e:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
+    if got:
+        log("Site engine%s downloaded and SHA-256 verified: %s." % ("" if len(got) == 1 else "s",
+                                                                   ", ".join(got)))
+    return got
 
 
 def ffmpeg_works(path):
@@ -5468,10 +6140,26 @@ def plugin_folder(full_name):
     return os.path.join(PLUGIN_DIR, full_name.replace("/", "."))
 
 
-def extract_plugin(zpath, dest):
-    """Copy the yt_dlp_plugins package out of a repo zip into dest. Returns file count."""
+def extract_plugin(zpath, dest, max_total=2 << 30):
+    """Copy the yt_dlp_plugins package out of a repo zip into dest, after the same safety
+    checks the app updater runs (size limit, no ../, no drive letters, no absolute paths -
+    a crafted plugin zip can't write outside the plugin folder). Returns file count."""
     with zipfile.ZipFile(zpath) as z:
-        names = [n for n in z.namelist() if not n.endswith("/")]
+        infos = z.infolist()
+        total = sum(m.file_size for m in infos)
+        if total > max_total:
+            raise RuntimeError("the plugin zip unpacks to %.1f GB - more than the %.1f GB "
+                               "safety limit" % (total / 1e9, max_total / 1e9))
+        for m in infos:
+            name = m.filename.replace("\\", "/")
+            if ":" in name or name.startswith("/"):
+                raise RuntimeError("the plugin zip holds a member that would extract outside "
+                                   "the folder: %s" % m.filename)
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if any(p == ".." for p in parts) or not parts:
+                raise RuntimeError("the plugin zip holds a member that would extract outside "
+                                   "the folder: %s" % m.filename)
+        names = [m.filename for m in infos if not m.filename.endswith("/")]
         roots = set()
         for n in names:
             parts = n.split("/")
@@ -5500,21 +6188,34 @@ def extract_plugin(zpath, dest):
 
 
 def install_plugin(full_name, branch, log):
-    """Download a plugin repo from GitHub and unpack it where yt-dlp.exe will load it."""
+    """Download a plugin repo from GitHub and unpack it where yt-dlp.exe will load it.
+    Installs the branch's current COMMIT (not whatever the branch head is when the zip
+    lands), and records the commit and the zip's SHA-256 in source.json so updates can
+    show what exactly changed."""
     if not branch:
         branch = gh_json("%s/repos/%s" % (GITHUB_API, full_name)).get("default_branch") or "master"
+    commit = ""
+    try:
+        commit = (gh_json("%s/repos/%s/commits/%s" % (GITHUB_API, full_name, branch)) or {}).get("sha") or ""
+    except Exception as e:
+        log("  couldn't look up the branch's latest commit (%s) - installing the branch head."
+            % e)
     os.makedirs(PLUGIN_DIR, exist_ok=True)
     zpath = os.path.join(PLUGIN_DIR, "_download.zip")
-    log("Downloading plugin %s (%s) ..." % (full_name, branch))
+    log("Downloading plugin %s (%s%s) ..." % (full_name, branch, " @ %s" % commit[:7] if commit else ""))
     try:
-        fetch("https://github.com/%s/archive/refs/heads/%s.zip" % (full_name, branch), zpath, lambda t: None)
+        fetch("https://github.com/%s/archive/%s.zip" % (full_name, commit) if commit else
+              "https://github.com/%s/archive/refs/heads/%s.zip" % (full_name, branch),
+              zpath, lambda t: None)
+        zip_sha = sha256_of(zpath)
         dest = plugin_folder(full_name)
         count = extract_plugin(zpath, dest)
     finally:
         if os.path.exists(zpath):
             os.remove(zpath)
     with open(os.path.join(dest, "source.json"), "w", encoding="utf-8") as f:
-        json.dump({"repo": full_name, "branch": branch, "url": "https://github.com/" + full_name,
+        json.dump({"repo": full_name, "branch": branch, "commit": commit, "zip_sha256": zip_sha,
+                   "url": "https://github.com/" + full_name,
                    "installed": time.strftime("%Y-%m-%d")}, f, indent=2)
     log("Installed %s (%d files) -> %s" % (full_name, count, dest))
 
@@ -6170,6 +6871,7 @@ class App:
         self.v = {k: (tk.BooleanVar(value=val) if isinstance(val, bool) else tk.StringVar(value=val))
                   for k, val in s.items()}
         set_proxies(s.get("proxies", ""))
+        set_nz_proxy(s.get("nz_proxy", ""))
         global USE_SYSTEM_CERTS, USE_NIGHTLY
         USE_SYSTEM_CERTS = bool(s.get("syscerts"))
         USE_NIGHTLY = bool(s.get("nightly"))
@@ -6525,10 +7227,9 @@ class App:
         if self.running:
             return messagebox.showinfo(APP_NAME, "Wait for downloads to finish first.")
         if ask and not messagebox.askyesno(
-                APP_NAME, "Install plugin from\nhttps://github.com/%s ?\n\nIt is third-party code "
-                          "you haven't checked: from then on it runs inside yt-dlp every time, with "
-                          "your sign-in cookies, and it can change what gets downloaded. You can "
-                          "remove it any time under Installed." % full_name):
+                APP_NAME, "This downloads and runs code written by %s. Royal Ripper hasn't "
+                          "checked it. Only install plugins you trust."
+                          % full_name.split("/")[0], icon="warning", default="no"):
             return
         self.p_status.set("Installing %s ..." % full_name)
         self._bg(lambda: install_plugin(full_name, branch, self.log), ("plugin_installed", full_name))
@@ -6539,10 +7240,37 @@ class App:
 
     def plugin_update(self):
         v = self._selected_installed()
-        if v and "/" in v[1]:
-            self._plugin_install(v[1], None, ask=False)
-        elif v:
-            messagebox.showinfo(APP_NAME, "That one didn't come from GitHub, so there's nothing to update it from.")
+        if not v:
+            return
+        if "/" not in v[1]:
+            return messagebox.showinfo(APP_NAME, "That one didn't come from GitHub, so there's nothing to update it from.")
+        full = v[1]
+        src = {}
+        try:
+            with open(os.path.join(PLUGIN_DIR, v[0], "source.json"), encoding="utf-8") as f:
+                src = json.load(f)
+        except (OSError, ValueError):
+            pass
+        old, branch = src.get("commit") or "", src.get("branch") or None
+        new = ""
+        if branch:
+            try:
+                new = (gh_json("%s/repos/%s/commits/%s" % (GITHUB_API, full, branch)) or {}).get("sha") or ""
+            except Exception:
+                pass
+        if new and old and new != old:
+            msg = ("Update %s?\n\nInstalled commit:  %s\nLatest commit:   %s\n\n"
+                   "Compare the two:\nhttps://github.com/%s/compare/%s...%s"
+                   % (full, old[:12], new[:12], full, old[:12], new[:12]))
+        elif new and not old:
+            msg = ("Update %s?\n\nThe installed copy isn't pinned to a commit (installed by an "
+                   "older version).\nLatest commit: %s" % (full, new[:12]))
+        else:
+            msg = ("Update %s? The latest commit couldn't be looked up just now - it will be "
+                   "installed as whatever the branch is at when it downloads." % full)
+        if not messagebox.askyesno(APP_NAME, msg, icon="warning", default="no"):
+            return
+        self._plugin_install(full, branch, ask=False)
 
     def plugin_remove(self):
         v = self._selected_installed()
@@ -6659,7 +7387,8 @@ class App:
     # ---- queue helper
     def _maybe_ask_ten_login(self, url):
         site = login_site(url)
-        if not site or getattr(self, "ten_asked", False) or self.login or self.site_logins.get(site) or saved_login(site):
+        if not site or getattr(self, "ten_asked", False) or self.login or self.site_logins.get(site) \
+                or saved_login_usable(site):
             return
         self.ten_asked = True
 
@@ -6848,7 +7577,7 @@ class App:
         o = self.opts()
         login = None
         if domain == "10.com.au":
-            login = self.login or saved_login(domain) or self.site_logins.get(domain)
+            login = self.login or saved_login_usable(domain) or self.site_logins.get(domain)
             res["signin"] = "email + password set ✓" if login else "not signed in ✗ (needed)"
         else:
             _FF_CACHE.pop(domain, None)
@@ -7076,7 +7805,7 @@ class App:
             def work():
                 for name, _, domain in SIGNIN_SITES:
                     if domain == "10.com.au":
-                        how = ("saved on this PC" if saved_login(domain) else "for this session"
+                        how = ("saved on this PC" if saved_login_usable(domain) else "for this session"
                                if (self.login or self.site_logins.get(domain)) else None)
                         text = "✓ email + password %s" % how if how else \
                             "✗ not signed in - 10 needs your email + password (double-click)"
@@ -7753,6 +8482,8 @@ class App:
                         variable=self.v["app_updates"]).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Use Windows certificate checks (for antivirus HTTPS scanning / filtered networks)",
                         variable=self.v["syscerts"], command=self._syscerts_changed).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="On 10, a pasted episode link queues its whole season (not just that episode)",
+                        variable=self.v["ten_season"]).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -7892,8 +8623,8 @@ class App:
         ttk.Label(win, wraplength=470, justify="left", text=(
             "One site per line: the site's host, a space, then the proxy for it. Downloads, sign-in "
             "checks, page reads and DRM licence requests for that site all go through the proxy - "
-            "that's how geo-locked services work from another country (TVNZ+ and ThreeNow want an "
-            "NZ connection). Longest host match wins; '#' starts a comment line.\n\n"
+            "that's how geo-locked services work from another country. Longest host match wins; "
+            "'#' starts a comment line.\n\n"
             "tvnz.co.nz socks5://127.0.0.1:1080\n"
             "threenow.co.nz = http://192.168.1.20:8080")).pack(anchor="w", padx=14, pady=(14, 8))
         box = tk.Text(win, width=66, height=10)
@@ -7903,6 +8634,35 @@ class App:
         ttk.Label(win, wraplength=470, justify="left", textvariable=result,
                   foreground="#a33").pack(anchor="w", padx=14, pady=2)
 
+        # the NZ connection: one proxy for TVNZ+'s whole chain (its one geo-checked call plus
+        # the stream it hands out). ThreeNow needs no proxy at all.
+        nzrow = ttk.Frame(win)
+        nzrow.pack(fill="x", padx=14, pady=(2, 0))
+        ttk.Label(nzrow, text="NZ connection (for TVNZ+):").pack(side="left")
+        nz_entry = ttk.Entry(nzrow, width=28)
+        nz_entry.pack(side="left", padx=6)
+        nz_entry.insert("0", self.v["nz_proxy"].get())
+        nz_result = tk.StringVar(value="")
+        nz_label = ttk.Label(win, wraplength=470, justify="left", textvariable=nz_result,
+                             foreground="#a33")
+        nz_label.pack(anchor="w", padx=14, pady=2)
+
+        def test_nz():
+            nz_result.set("Testing the NZ connection ...")
+
+            def work():
+                verdict = nz_connection_test(nz_entry.get().strip())
+
+                def show():
+                    try:
+                        nz_result.set(verdict)
+                    except tk.TclError:
+                        pass
+                win.after(0, show)
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(nzrow, text="Test", command=test_nz).pack(side="left")
+
         def save():
             text = box.get("1.0", "end").strip()
             kept, problems = set_proxies(text)
@@ -7910,7 +8670,12 @@ class App:
                 result.set("Not saved: " + problems[0] +
                            (" (+%d more)" % (len(problems) - 1) if len(problems) > 1 else ""))
                 return
+            problem = set_nz_proxy(nz_entry.get())
+            if problem:
+                result.set("NZ connection not saved: " + problem)
+                return
             self.v["proxies"].set(text)
+            self.v["nz_proxy"].set(nz_entry.get().strip())
             self.save_settings()
             result.set("Saved - %s." % (
                 "%d site%s will use its proxy from the next download" % (kept, "" if kept == 1 else "s")
@@ -7929,9 +8694,10 @@ class App:
         win.transient(self.root)
         win.resizable(False, False)
         ttk.Label(win, wraplength=460, justify="left", text=(
-            "Some sites only let signed-in accounts download. For SBS, 9Now, 7plus and iView Royal Ripper uses "
-            "your sign-in from Firefox (it never sees that password). 10 needs your email and password "
-            "instead.")).pack(anchor="w", padx=14, pady=(14, 8))
+            "Some sites only let signed-in accounts download. For SBS, 9Now, 7plus, iView and TVNZ+ "
+            "Royal Ripper uses your sign-in from Firefox (it never sees that password; TVNZ+ signs you "
+            "in with a code it emails you). 10 needs your email and password instead.")
+            ).pack(anchor="w", padx=14, pady=(14, 8))
         names = [n for n, _, _ in SIGNIN_SITES]
         site = tk.StringVar(value=preset if preset in names else names[0])
         r = ttk.Frame(win)
@@ -7962,6 +8728,26 @@ class App:
             result.set("Checking Firefox for your %s sign-in ..." % name)
 
             def work():
+                if domain == "tvnz.co.nz":
+                    # TVNZ+ signs people in with a code from an email (browser-only), so the
+                    # check harvests its sign-in tokens out of Firefox's localStorage instead
+                    # of looking for cookies.
+                    had = tvnz_signin_state() == "ready"
+                    got = tvnz_harvest_firefox(self.log)
+                    state = "ready" if (got or had) else "no"
+
+                    def show():
+                        msg = ("TVNZ+ sign-in saved - all set. It lasts about a week; when a download "
+                               "says it has run out, sign in again and press Check." if state == "ready"
+                               else "No TVNZ+ sign-in found in Firefox yet. Open TVNZ+ in Firefox (step 1), "
+                                    "sign in with the email code, close Firefox, then press Check again.")
+                        try:
+                            result.set(msg)
+                        except tk.TclError:
+                            pass
+                        self.log("Sign-in check for %s: %s" % (name, state))
+                    self.q.put(("call", show))
+                    return
                 state = firefox_signin(domain)
 
                 def show():
@@ -8011,9 +8797,9 @@ class App:
         ttk.Label(pwf, wraplength=440, justify="left", text=(
             "10 doesn't work with a browser sign-in - Royal Ripper needs your 10 email and password. "
             "They're sent only to 10.")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        known = saved_login("10.com.au") or self.site_logins.get("10.com.au") or ("", "")
+        known = saved_login_usable("10.com.au") or self.site_logins.get("10.com.au") or ("", "")
         user, pw = tk.StringVar(value=known[0]), tk.StringVar(value=known[1])
-        remember = tk.BooleanVar(value=bool(saved_login("10.com.au")) or IS_WIN)
+        remember = tk.BooleanVar(value=bool(saved_login_usable("10.com.au")) or IS_WIN)
         ttk.Label(pwf, text="Email").grid(row=1, column=0, sticky="w", pady=2)
         ttk.Entry(pwf, textvariable=user, width=36).grid(row=1, column=1, sticky="w", padx=6, pady=2)
         ttk.Label(pwf, text="Password").grid(row=2, column=0, sticky="w", pady=2)
@@ -8638,7 +9424,7 @@ class App:
         o, login = self.opts(), self.login
         site = login_site(url.strip())
         if site and not login:
-            login = saved_login(site) or self.site_logins.get(site)
+            login = saved_login_usable(site, log) or self.site_logins.get(site)
         self.log("\nDiagnosing %s ..." % url.strip())
 
         def work():
@@ -8970,7 +9756,7 @@ class App:
             self.log("Daytime speed limit: %s (until %s)." % (rate, o.get("sched_to")))
         os.makedirs(o["outdir"], exist_ok=True)
         site = login_site(item["url"])
-        login = self.login or (saved_login(site) if site else None) or \
+        login = self.login or (saved_login_usable(site, self.log) if site else None) or \
             (self.site_logins.get(site) if site else None)
         ff = firefox_site(item["url"])
         if ff and o.get("cookies", "None") == "None":
@@ -8987,6 +9773,14 @@ class App:
         if site and not login:
             self.log("Note: %s needs your %s email and password (it can't use browser sign-ins). Press "
                      "'Sign in to a site' and choose %s." % (PASSWORD_SITES[site], PASSWORD_SITES[site], PASSWORD_SITES[site]))
+        season = ten_season_of(item["url"])
+        if season and o.get("ten_season"):
+            self.q.put(("item", iid, {"status": "Finding the season"}))
+            self.log("\n10 episode link - 'a pasted episode link queues its whole season' is on, "
+                     "so queueing %s instead of just that episode." % season)
+            self._queue_after(iid, [season])
+            self.log("Queued the season: %s" % season)
+            return "Done", 0, "Queued the season"
         show = ten_show_slug(item["url"])
         if show:
             self.q.put(("item", iid, {"status": "Finding seasons"}))
@@ -9001,6 +9795,30 @@ class App:
                      "under Episodes and paste that address (it ends in /episodes/season-...), or paste "
                      "a single episode's address.")
             return "Failed", 1, "Show page - paste a season URL"
+        m = TVNZ_SHOW.search(item["url"])
+        if m:
+            self.q.put(("item", iid, {"status": "Finding episodes"}))
+            self.log("\nTVNZ+ show page: %s - listing its episodes ..." % item["url"])
+            eps = tvnz_show_episodes(m.group(1), self.log)
+            if eps:
+                self._queue_after(iid, [u for _, u, _, _ in eps])
+                self.log("Queued %d episode(s): %s" % (len(eps), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in eps)))
+                return "Done", 0, "Queued %d episodes" % len(eps)
+            self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
+                     "paste its own address instead.")
+            return "Failed", 1, "Show page - no episodes found"
+        m = THREENOW_SHOW.search(item["url"])
+        if m:
+            self.q.put(("item", iid, {"status": "Finding episodes"}))
+            self.log("\nThreeNow show page: %s - listing its episodes ..." % item["url"])
+            eps = threenow_show_episodes(m.group(2), m.group(1), self.log)
+            if eps:
+                self._queue_after(iid, [u for _, u, _, _ in eps])
+                self.log("Queued %d episode(s): %s" % (len(eps), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in eps)))
+                return "Done", 0, "Queued %d episodes" % len(eps)
+            self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
+                     "paste its own address instead.")
+            return "Failed", 1, "Show page - no episodes found"
         if IVIEW_LIST.search(item["url"]):
             self.log("This is an iView channel/category page with lots of shows. Use 'Pick episodes' to "
                      "choose the shows you want from it.")
@@ -9104,51 +9922,54 @@ class App:
         """Run a yt-dlp download, feeding progress and stages to the queue row. -> (code, errors)"""
         errors, tail, told, phase, parts, last_post = 0, "", None, None, 0, 0.0
         try:
-            self._set_proc(popen(args))
-        except OSError as e:
-            self.log("Could not run yt-dlp: %s" % e)
-            return 1, 1
-        for raw in self.proc.stdout:
-            line = raw.rstrip()
-            prog = parse_progress(line)
-            if prog:
-                pct, pct_txt, speed, eta, res, ptitle = prog
-                if res and o["mode"] == "Video" and told != res:
-                    told = res
-                    want = o["quality"]
-                    height = res.split("x")[-1]
-                    short = want != "Best" and height.isdigit() and int(height) < int(want.rstrip("p"))
-                    self.log("Getting %s%s" % (res, (
-                        " - the best this site offers for this title without DRM (you asked for up to %s)"
-                        % want) if short else ""))
-                now = time.monotonic()
-                fresh = phase != "Downloading"
-                if fresh or pct >= 100 or now - last_post >= 0.25:  # don't flood the window
-                    last_post = now
-                    phase = "Downloading"
-                    label = "Downloading" + (" part %d" % parts if parts > 1 else "")
-                    if ptitle and iid in self.items:
-                        self.items[iid]["title"] = title or ptitle
-                    self.q.put(("item", iid, {"title": tail + (title or ptitle), "pct": pct_txt,
-                                              "speed": speed, "eta": eta, "status": label}))
-                continue
-            new = phase_of(line)
-            if new == "Downloading":
-                parts += 1  # video and audio arrive as separate parts, each starting at 0%
-            elif new and new != phase:
-                phase = new
-                upd = {"status": new}
-                if new != "Retrying":
-                    upd.update(speed="", eta="")
-                self.q.put(("item", iid, upd))
-            if line.startswith("[download] Downloading item "):
-                tail = "[%s] " % line[28:].replace(" of ", "/")
-                parts = 0
-            if line.startswith("ERROR:"):
-                errors += 1
-            if line:
-                self.log(line)
-        return self.proc.wait(), errors
+            try:
+                self._set_proc(popen(args))
+            except OSError as e:
+                self.log("Could not run yt-dlp: %s" % e)
+                return 1, 1
+            for raw in self.proc.stdout:
+                line = raw.rstrip()
+                prog = parse_progress(line)
+                if prog:
+                    pct, pct_txt, speed, eta, res, ptitle = prog
+                    if res and o["mode"] == "Video" and told != res:
+                        told = res
+                        want = o["quality"]
+                        height = res.split("x")[-1]
+                        short = want != "Best" and height.isdigit() and int(height) < int(want.rstrip("p"))
+                        self.log("Getting %s%s" % (res, (
+                            " - the best this site offers for this title without DRM (you asked for up to %s)"
+                            % want) if short else ""))
+                    now = time.monotonic()
+                    fresh = phase != "Downloading"
+                    if fresh or pct >= 100 or now - last_post >= 0.25:  # don't flood the window
+                        last_post = now
+                        phase = "Downloading"
+                        label = "Downloading" + (" part %d" % parts if parts > 1 else "")
+                        if ptitle and iid in self.items:
+                            self.items[iid]["title"] = title or ptitle
+                        self.q.put(("item", iid, {"title": tail + (title or ptitle), "pct": pct_txt,
+                                                  "speed": speed, "eta": eta, "status": label}))
+                    continue
+                new = phase_of(line)
+                if new == "Downloading":
+                    parts += 1  # video and audio arrive as separate parts, each starting at 0%
+                elif new and new != phase:
+                    phase = new
+                    upd = {"status": new}
+                    if new != "Retrying":
+                        upd.update(speed="", eta="")
+                    self.q.put(("item", iid, upd))
+                if line.startswith("[download] Downloading item "):
+                    tail = "[%s] " % line[28:].replace(" of ", "/")
+                    parts = 0
+                if line.startswith("ERROR:"):
+                    errors += 1
+                if line:
+                    self.log(line)
+            return self.proc.wait(), errors
+        finally:
+            drop_login_configs()
 
     def _clear_work_video(self, work):
         for f in os.listdir(work):  # leftovers of a failed attempt
@@ -9237,45 +10058,53 @@ class App:
         # a season/series page prints one pair per episode (works on old and new yt-dlp alike).
         extra = split_extra(o.get("extra", ""))
         prot = None
+        if site in ("tvnz.co.nz", "threenow.co.nz"):
+            # the NZ recipes skip yt-dlp entirely: the sites' own APIs say everything
+            try:
+                prot = nz_resolve(site, url, self.log)
+            except NZError as e:
+                self.log(str(e))
+                raise RecipeFallback(str(e))
+            found, fname, err, code = [(prot["fname"], prot["info"])], prot["fname"], "", 0
+        else:
+            def read_the_page(u):
+                c, out, err = self._capture(
+                    [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
+                     "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
+                     "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
+                     "--print", "filename", "--print", "%()j"] + auth + extra + ["--", u])
+                found, fname = [], None
+                for line in out.splitlines():
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            found.append((fname, json.loads(line)))
+                        except ValueError:
+                            pass
+                        fname = None
+                    elif line:
+                        fname = line
+                return c, found, fname, err
 
-        def read_the_page(u):
-            c, out, err = self._capture(
-                [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
-                 "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
-                 "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
-                 "--print", "filename", "--print", "%()j"] + auth + extra + ["--", u])
-            found, fname = [], None
-            for line in out.splitlines():
-                line = line.strip()
-                if line.startswith("{"):
-                    try:
-                        found.append((fname, json.loads(line)))
-                    except ValueError:
-                        pass
-                    fname = None
-                elif line:
-                    fname = line
-            return c, found, fname, err
-
-        code, found, fname, err = read_the_page(url)
-        if self.stop_flag:
-            return "Stopped", 0
-        if code != 0 or not found:
-            fixed = ten_repair_episode(url, self.log)
-            if fixed and fixed.lower() != url.strip().rstrip("/").lower():
-                self.log("10 moved this episode - using its current address: %s" % fixed)
-                url = item["url"] = fixed
-                code, found, fname, err = read_the_page(url)
-                if self.stop_flag:
-                    return "Stopped", 0
-        if code != 0 or not found:
-            if DRM_TEXT.search(err or ""):
-                self.log("This one is DRM-protected - trying the protected (Widevine) route.")
-                prot = self._protected_resolve(exe, o, url, auth, extra)
-                if prot:
-                    found = [(prot["fname"], prot["info"])]
-            if not prot:
-                raise RecipeFallback("couldn't read the page")
+            code, found, fname, err = read_the_page(url)
+            if self.stop_flag:
+                return "Stopped", 0
+            if code != 0 or not found:
+                fixed = ten_repair_episode(url, self.log)
+                if fixed and fixed.lower() != url.strip().rstrip("/").lower():
+                    self.log("10 moved this episode - using its current address: %s" % fixed)
+                    url = item["url"] = fixed
+                    code, found, fname, err = read_the_page(url)
+                    if self.stop_flag:
+                        return "Stopped", 0
+            if code != 0 or not found:
+                if DRM_TEXT.search(err or ""):
+                    self.log("This one is DRM-protected - trying the protected (Widevine) route.")
+                    prot = self._protected_resolve(exe, o, url, auth, extra)
+                    if prot:
+                        found = [(prot["fname"], prot["info"])]
+                if not prot:
+                    raise RecipeFallback("couldn't read the page")
         fname, info = found[0]
         if len(found) > 1 or info.get("_type") in ("url", "url_transparent", "playlist"):
             urls = []
@@ -9340,7 +10169,7 @@ class App:
         if prot:
             status("Reading protected stream", pct="")
             protected_src = seven_renditions(prot["source"].get("src"), url)
-            pssh, pheights, mpd_text = mpd_pssh_and_heights(protected_src, url)
+            pssh, pheights, mpd_text = mpd_pssh_and_heights(protected_src, url, prot.get("mpd_text"))
             if pheights:
                 heights = pheights
             if not pssh:
@@ -9397,11 +10226,12 @@ class App:
                     # needed. Device files (bin\widevine) stay as the fallback.
                     status("Downloading (browser DRM)", pct="")
                     if hosted_download(pssh, licence, protected_src, mpd_text, url, work,
-                                       best, self.log, status, lambda: self.stop_flag):
+                                       best, self.log, status, lambda: self.stop_flag,
+                                       prot.get("licence_headers")):
                         code = 0
                     else:
                         status("Getting keys", pct="")
-                        keys = widevine_keys(pssh, licence, self.log, url)
+                        keys = widevine_keys(pssh, licence, self.log, url, prot.get("licence_headers"))
                         if keys:
                             keys_file = os.path.join(work, "widevine-keys.txt")
                             with open(keys_file, "w", encoding="utf-8") as fh:
@@ -9608,6 +10438,7 @@ class App:
                         self.b_stop.configure(state="disabled")
                         self._summary()
                         self.log("\nQueue stopped." if self.stop_flag else "\nAll done.")
+                        _sweep_login_configs()  # nothing of ours should outlive a run
                         st = self.run_stats
                         if not self.stop_flag and self.v["notify"].get() and (st["done"] or st["failed"]):
                             if st["new"]:
