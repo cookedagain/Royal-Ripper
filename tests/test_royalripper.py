@@ -2081,6 +2081,46 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
         self.assertEqual(heights, [])
         self.assertEqual(text, "")
 
+    def test_the_widevine_box_wins_over_playreadys(self):
+        # TVNZ+'s manifests list PlayReady's init data first and Widevine's second;
+        # the Widevine licence server only accepts its own system's box, so the
+        # selection has to look at the system id inside each box.
+        import base64
+        import struct
+
+        def pssh_box(sysid_hex, data=b""):
+            body = b"\x00\x00\x00\x00" + bytes.fromhex(sysid_hex) \
+                + struct.pack(">I", len(data)) + data
+            return struct.pack(">I", 8 + len(body)) + b"pssh" + body
+
+        pr = pssh_box("9a04f07998404286ab92e65be0885f95", b"WRMHEADER-ish")
+        wv = pssh_box("edef8ba979d64acea3c827dcd51d21ed", b"\x12\x10" + b"k" * 16)
+        mpd = (b'<MPD><Period><AdaptationSet mimeType="video/mp4">'
+               b'<cenc:pssh>' + base64.b64encode(pr) + b'</cenc:pssh>'
+               b'<cenc:pssh>' + base64.b64encode(wv) + b'</cenc:pssh>'
+               b'<Representation id="1" height="1080" bandwidth="1"></Representation>'
+               b'</AdaptationSet></Period></MPD>')
+        pssh, heights, text = rr.mpd_pssh_and_heights("https://x.mpd", None, mpd.decode())
+        self.assertEqual(pssh, base64.b64encode(wv).decode())
+        self.assertEqual(heights, [1080])
+
+    def test_without_a_widevine_box_the_first_pssh_still_wins(self):
+        import base64
+        import struct
+
+        def pssh_box(sysid_hex, data=b""):
+            body = b"\x00\x00\x00\x00" + bytes.fromhex(sysid_hex) \
+                + struct.pack(">I", len(data)) + data
+            return struct.pack(">I", 8 + len(body)) + b"pssh" + body
+
+        pr = pssh_box("9a04f07998404286ab92e65be0885f95", b"WRMHEADER-ish")
+        mpd = (b'<MPD><Period><AdaptationSet mimeType="video/mp4">'
+               b'<cenc:pssh>' + base64.b64encode(pr) + b'</cenc:pssh>'
+               b'<Representation id="1" height="1080" bandwidth="1"></Representation>'
+               b'</AdaptationSet></Period></MPD>')
+        pssh, heights, text = rr.mpd_pssh_and_heights("https://x.mpd", None, mpd.decode())
+        self.assertEqual(pssh, base64.b64encode(pr).decode())
+
 
 class NM3u8LogTests(unittest.TestCase):
     """N_m3u8DL-RE's redirected output glues log entries and progress-bar redraws together
