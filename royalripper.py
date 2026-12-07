@@ -8853,7 +8853,11 @@ class App:
         def pump():
             for line in p.stderr:
                 line = line.rstrip()
-                if line and not line.startswith("[debug]"):
+                # the "UNPLAYABLE formats" notice is developer noise - the protected route
+                # asks for it on purpose, so it would print on every DRM download
+                if line and not line.startswith("[debug]") \
+                        and not line.startswith("WARNING: You have asked for UNPLAYABLE formats") \
+                        and "If you experience any issues while using this option" not in line:
                     err_lines.append(line)
                     self.log(line)
         t = threading.Thread(target=pump, daemon=True)
