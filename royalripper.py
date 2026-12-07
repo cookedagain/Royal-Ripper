@@ -4837,6 +4837,23 @@ def _tvnz_device_jwt(device_id, secret):
     return "%s.%s.%s" % (head, body, sig)
 
 
+def _tvnz_clean_manifest_url(url):
+    """The play service's DASH address asks for the ad-stitched manifest (its ads.*
+    query params): the ad breaks then arrive as extra unencrypted periods that split
+    the stream into a patchwork downloaders stumble over. Dropping those params yields
+    the clean episode as a single period."""
+    if not url or "ads." not in url:
+        return url
+    try:
+        parts = urllib.parse.urlsplit(url)
+        q = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+             if not k.startswith("ads.")]
+        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                        urllib.parse.urlencode(q), parts.fragment))
+    except Exception:
+        return url
+
+
 def tvnz_authorize(content_id, log=lambda t: None):
     """The play data for one TVNZ+ episode: its DASH manifest, Widevine licence and
     captions. Raises TVNZSigninError / TVNZGeoError / NZError, worded for people."""
@@ -4911,6 +4928,7 @@ def tvnz_authorize(content_id, log=lambda t: None):
         host = url_host(u or "")
         if host and host not in _NZ_STREAM_HOSTS:
             _NZ_STREAM_HOSTS.append(host)
+    data["contentUrl"] = _tvnz_clean_manifest_url(data.get("contentUrl"))
     data["edgeToken"] = edge_token  # the licence proxy refuses requests without it
     return data
 
