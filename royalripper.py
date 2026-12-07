@@ -89,20 +89,29 @@ CACHE_MAX_AGE = 24 * 3600
 _GH = "https://github.com/yt-dlp/"
 if IS_WIN:
     YTDLP_URL = _GH + "yt-dlp/releases/latest/download/" + ("yt-dlp_arm64.exe" if ARM else "yt-dlp.exe")
-    FFMPEG_URLS = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-%s-gpl.zip"
-                   % ("winarm64" if ARM else "win64")]
-    # Backup source if GitHub fails: gyan.dev, the Windows builds linked from ffmpeg.org.
-    FFMPEG_BACKUP = [] if ARM else ["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"]
+    if ARM:  # gyan.dev publishes no arm64 builds
+        FFMPEG_URLS = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip"]
+        FFMPEG_BACKUP = []
+        FFMPEG_SOURCES = (("GitHub", FFMPEG_URLS),)
+    else:
+        # The essentials build is less than half the download and has every codec the app
+        # uses (stream copy, mov_text/srt subtitles, x264 encode, thumbnails). BtbN's full
+        # build stays as the fallback for when gyan.dev can't be reached.
+        FFMPEG_URLS = ["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"]
+        FFMPEG_BACKUP = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"]
+        FFMPEG_SOURCES = (("gyan.dev (essentials)", FFMPEG_URLS), ("GitHub (full build)", FFMPEG_BACKUP))
 elif IS_MAC:
     YTDLP_URL = _GH + "yt-dlp/releases/latest/download/yt-dlp_macos"
     _MR = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release/" % ("arm64" if ARM else "amd64")
     FFMPEG_URLS = [_MR + "ffmpeg.zip", _MR + "ffprobe.zip"]
     FFMPEG_BACKUP = []
+    FFMPEG_SOURCES = (("ffmpeg.martin-riedl.de", FFMPEG_URLS),)
 else:
     YTDLP_URL = _GH + "yt-dlp/releases/latest/download/" + ("yt-dlp_linux_aarch64" if ARM else "yt-dlp_linux")
     FFMPEG_URLS = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-%s-gpl.tar.xz"
                    % ("linuxarm64" if ARM else "linux64")]
     FFMPEG_BACKUP = []
+    FFMPEG_SOURCES = (("GitHub", FFMPEG_URLS),)
 # yt-dlp's official nightly builds get site fixes days or weeks before a stable release (default).
 USE_NIGHTLY = True
 
@@ -5292,10 +5301,10 @@ def install_ffmpeg(log):
     """ffmpeg (and ffprobe) into bin, from GitHub or the backup source; checked that it runs."""
     names = ("ffmpeg" + EXE, "ffprobe" + EXE)
     last_err = None
-    for label, urls in (("GitHub", FFMPEG_URLS), ("gyan.dev (backup source)", FFMPEG_BACKUP)):
+    for label, urls in FFMPEG_SOURCES:
         if not urls:
             continue
-        log("Downloading ffmpeg for %s from %s (large, be patient) ..." % (OS_NAME, label))
+        log("Downloading ffmpeg for %s from %s (be patient) ..." % (OS_NAME, label))
         got = []
         try:
             for url in urls:
