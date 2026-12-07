@@ -8980,10 +8980,15 @@ class App:
         # 2. Where it will be saved, and whether it's already there.
         if not fname:
             raise RecipeFallback("no file name")
-        # Always MKV, like the pack: only MKV keeps the forced-subtitle flags and track titles.
-        final = os.path.splitext(fname)[0] + ".mkv"
+        # Honour the container setting (MP4 by default). MKV is what the pack used and still
+        # keeps forced-subtitle flags and track titles best; webm can't hold these streams
+        # without re-encoding, so recipe sites save MKV when webm is asked for.
+        ext = ".mkv" if o["container"] == "webm" else "." + o["container"]
+        if o["container"] == "webm":
+            self.log("webm can't hold these streams without re-encoding - saving as MKV instead.")
+        final = os.path.splitext(fname)[0] + ext
         if o["template"] == PLEX:
-            final = os.path.join(o["outdir"], plex_rel(info, ".mkv"))
+            final = os.path.join(o["outdir"], plex_rel(info, ext))
         title = info.get("title") or os.path.basename(final)
         item["title"] = title
         if o.get("match") and o["match"].lower() not in title.lower():
