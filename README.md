@@ -6,7 +6,8 @@ A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
 from 1.1.4 the window fits any screen and Windows scaling, and from 1.1.5 protected 7plus needs no
-device file - see [New in 1.1.5](#new-in-115).
+device file, and from 1.1.6 downloads follow the Container setting - MP4 by default -
+see [New in 1.1.6](#new-in-116).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -18,6 +19,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.1.6](#new-in-116) ·
 [New in 1.1.4](#new-in-114) ·
 [New in 1.1.3](#new-in-113) ·
 [New in 1.1.2](#new-in-112) ·
@@ -40,6 +42,27 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.6
+
+- **MP4 by default, MKV on request.** The Container setting was being ignored by the
+  Australian-site recipes: they always saved `.mkv` no matter what the dropdown said.
+  Downloads now follow the setting - MP4 unless you pick MKV. Subtitles are kept either
+  way, as mov_text tracks in MP4 with their language, titles and forced flags, and the
+  file starts playing while it downloads. `webm` on recipe sites still saves MKV, because
+  these streams don't fit webm without re-encoding - the plain downloader offers real webm.
+- **First-run Python fix.** On Windows PowerShell 5.1 the portable Python download could
+  fail with "the Python release lists no checksum for this file": PowerShell hands the
+  SHA256SUMS over as a byte array when GitHub serves it as octet-stream, so the checksum
+  line was never found. It's now read from a file, with the release's own digest as a
+  fallback, and verified either way.
+- **If the Python download can't be fetched at all**, the first run now offers a menu
+  instead of advice: try the download again, install Python on this PC straight from
+  python.org (silent, for the current user, no admin needed), or quit.
+- **Quieter log.** yt-dlp's two-line "You have asked for UNPLAYABLE formats" developer
+  warning no longer prints on every DRM download (the protected route asks for those
+  formats on purpose).
+- Housekeeping: three unused imports are gone; the offline suite still passes 72 tests.
 
 ## New in 1.1.5
 
