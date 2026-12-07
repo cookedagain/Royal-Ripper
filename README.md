@@ -92,6 +92,14 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   installer against a pinned SHA-256 before running it (a mismatched installer is
   deleted), and the portable Python comes from a pinned python-build-standalone release
   instead of "whatever is latest right now".
+- **A protected download that dies mid-way now retries itself.** N_m3u8DL-RE - the tool
+  that fetches protected (DRM) streams - can be killed part-way by a file it is writing
+  being locked for a moment (usually the antivirus scanning a big file). That now waits
+  and resumes (up to three tries) instead of failing the download.
+- **Quieter log for protected downloads.** N_m3u8DL-RE's live progress updates no longer
+  pour into the log as one huge line; the log keeps its real entries (and the crash
+  reason, if there is one) while the progress bar still moves in the app.
+- Housekeeping: the offline suite still passes, now 164 tests.
 
 ## New in 1.1.8
 
