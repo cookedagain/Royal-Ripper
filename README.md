@@ -62,6 +62,9 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Quieter log.** yt-dlp's two-line "You have asked for UNPLAYABLE formats" developer
   warning no longer prints on every DRM download (the protected route asks for those
   formats on purpose).
+- **32 fragments at once.** The Fragments setting - how many pieces of a stream download
+  simultaneously - offered 1, 4, 8 and 16; 32 is now on the list for fast connections.
+  It applies to every kind of download, the protected (DRM) route included.
 - Housekeeping: three unused imports are gone; the offline suite still passes 72 tests.
 
 ## New in 1.1.5
