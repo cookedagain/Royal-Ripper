@@ -829,6 +829,14 @@ def safe_name(text):
     return re.sub(r"[^\w.-]+", "_", str(text))[:80] or "item"
 
 
+def with_outdir(path, outdir):
+    """Bare file names get the output folder prepended. The NZ resolvers return just a
+    file name ("Show S01E01 [mac_x].mp4") while yt-dlp's --print filename prints a full
+    path - and the worker calls os.makedirs(os.path.dirname(final)), which raises
+    [WinError 3] 'The system cannot find the path specified: '' on an empty dirname."""
+    return path if os.path.dirname(path) else os.path.join(outdir, path)
+
+
 def nice_name(text, limit=120):
     """A readable file name: keeps spaces and punctuation, drops only what Windows refuses."""
     t = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(text)).replace("\u2019", "'")
@@ -10131,7 +10139,7 @@ class App:
         ext = ".mkv" if o["container"] == "webm" else "." + o["container"]
         if o["container"] == "webm":
             self.log("webm can't hold these streams without re-encoding - saving as MKV instead.")
-        final = os.path.splitext(fname)[0] + ext
+        final = with_outdir(os.path.splitext(fname)[0] + ext, o["outdir"])
         if o["template"] == PLEX:
             final = os.path.join(o["outdir"], plex_rel(info, ext))
         title = info.get("title") or os.path.basename(final)

@@ -1925,6 +1925,25 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(hits, ["tvnz", "three"])
 
 
+class FinalNameTests(unittest.TestCase):
+    """The worker must never see a bare file name as the save path - os.makedirs('')
+    raises [WinError 3], which killed every protected-route download (ThreeNow/TVNZ+)."""
+
+    def test_bare_name_gets_the_outdir(self):
+        self.assertEqual(rr.with_outdir("S01E01 - X [mac_1].mp4", r"C:\out"),
+                         os.path.join(r"C:\out", "S01E01 - X [mac_1].mp4"))
+
+    def test_full_path_is_left_alone(self):
+        p = os.path.join(r"C:\out", "sub", "S01E01 - X [mac_1].mp4")
+        self.assertEqual(rr.with_outdir(p, r"C:\elsewhere"), p)
+
+    def test_result_always_has_a_dirname(self):
+        # the exact crash shape: os.path.dirname('') is '' -> os.makedirs('') raises
+        for fname in ("a.mp4", "Show [x].mp4", os.path.join("out", "a.mp4")):
+            final = rr.with_outdir(os.path.splitext(fname)[0] + ".mp4", r"C:\out")
+            self.assertTrue(os.path.dirname(final), "dirname must not be empty for %r" % fname)
+
+
 class FakeJsonRead:
     """A tiny stand-in for open_site()'s reply: read() returns the bytes."""
 
