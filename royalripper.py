@@ -1251,13 +1251,23 @@ def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
     text = mpd_text
     if not text:
         referer = origin_of(page_url) or "https://7plus.com.au/"
-        try:
-            req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
-                                                                "Referer": referer})
-            with open_site(req, timeout=30) as r:
-                text = r.read().decode("utf-8", "replace")
-        except Exception:
-            return None, [], ""
+        for attempt in range(3):  # some CDNs (TVNZ+'s) hang up mid-manifest now and then
+            try:
+                req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
+                                                                    "Referer": referer})
+                with open_site(req, timeout=30) as r:
+                    text = r.read().decode("utf-8", "replace")
+                break
+            except urllib.error.HTTPError as e:
+                if 400 <= e.code < 500:  # a definitive answer - retrying won't change it
+                    return None, [], ""
+                if attempt == 2:
+                    return None, [], ""
+                time.sleep(1)
+            except Exception:
+                if attempt == 2:
+                    return None, [], ""
+                time.sleep(1)
     m = re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
         or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
     heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
@@ -4611,7 +4621,20 @@ def tvnz_authorize(content_id, log=lambda t: None):
         host = url_host(u or "")
         if host and host not in _NZ_STREAM_HOSTS:
             _NZ_STREAM_HOSTS.append(host)
+    data["edgeToken"] = edge_token  # the licence proxy refuses requests without it
     return data
+
+
+def _tvnz_licence_headers(play):
+    """The extra headers a TVNZ+ licence request must carry: the play service's edge
+    token (its licence proxy answers 401 without one), plus the DASH-IF common access
+    token when the response still issues one."""
+    headers = {}
+    if play.get("edgeToken"):
+        headers["Authorization"] = "Bearer " + play["edgeToken"]
+    if play.get("licenseToken"):
+        headers["common-access-token"] = play["licenseToken"]
+    return headers or None
 
 
 def tvnz_show_episodes(slug, log=lambda t: None):
@@ -4699,8 +4722,7 @@ def tvnz_resolve(url, log=lambda t: None):
             "source": {"src": play["contentUrl"],
                        "key_systems": {"com.widevine.alpha": {"license_url": play.get("licenseUrl") or ""}}},
             "text_tracks": _nz_text_tracks(play.get("subtitle")),
-            "licence_headers": ({"common-access-token": play["licenseToken"]}
-                                if play.get("licenseToken") else None)}
+            "licence_headers": _tvnz_licence_headers(play)}
 
 
 def threenow_show_episodes(show_id, slug="", log=lambda t: None):

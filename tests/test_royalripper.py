@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Unit tests for the pure helpers in royalripper.py - no network, no window, stdlib only.
 
 Run from the repo root:   python tests\\test_royalripper.py
@@ -6,6 +6,7 @@ or:                       python -m unittest discover -s tests -p "test_*.py"
 """
 import builtins
 import hashlib
+import io
 import json
 import os
 import platform
@@ -1443,9 +1444,9 @@ class ScrubTests(unittest.TestCase):
             self.assertEqual(rr.scrub(url), url)
 
     def test_titles_keep_their_words_but_lose_their_secrets(self):
-        title = "Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as me@mail.com\""
+        title = "Don't ; $( ) ` Stop â€˜Meâ€™ â€šNowâ€› \"Signed in as me@mail.com\""
         out = rr.scrub(title)
-        self.assertIn("Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as", out)
+        self.assertIn("Don't ; $( ) ` Stop â€˜Meâ€™ â€šNowâ€› \"Signed in as", out)
         self.assertNotIn("me@mail.com", out)
 
 
@@ -1464,7 +1465,7 @@ class NotifyInjectionTests(unittest.TestCase):
         rr.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
         for name, val in zip(("IS_WIN", "subprocess"), saved):
             self.addCleanup(setattr, rr, name, val)
-        title = "Don't ; rm $(x) `a ‘ ’ ‚ ‛ \" | &"
+        title = "Don't ; rm $(x) `a â€˜ â€™ â€š â€› \" | &"
         message = "a 'quote' and a `backtick` and $(i) too"
         rr.notify(title, message, sound=False)
         self.assertEqual(len(calls), 1)
@@ -1961,6 +1962,124 @@ class NZSiteTests(unittest.TestCase):
                                          {}, log=None)[0]["url"],
                          "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
         self.assertEqual(hits, ["tvnz", "three"])
+
+    # -- the licence request's headers ----------------------------------------
+    def test_tvnz_licence_headers_carry_the_edge_token(self):
+        self.assertEqual(rr._tvnz_licence_headers({"edgeToken": "ET", "licenseToken": "CAT"}),
+                         {"Authorization": "Bearer ET", "common-access-token": "CAT"})
+
+    def test_tvnz_licence_headers_edge_token_only_or_none(self):
+        self.assertEqual(rr._tvnz_licence_headers({"edgeToken": "ET"}),
+                         {"Authorization": "Bearer ET"})
+        self.assertEqual(rr._tvnz_licence_headers({"licenseToken": "CAT"}),
+                         {"common-access-token": "CAT"})
+        self.assertIsNone(rr._tvnz_licence_headers({}))
+
+    def test_tvnz_authorize_hands_the_edge_token_to_the_recipe(self):
+        saved = (rr._tvnz_post, rr.open_site, rr._load_json, rr._save_json, rr._tvnz_device_jwt,
+                 rr._tvnz_tokens)
+        self.addCleanup(setattr, rr, "_tvnz_post", saved[0])
+        self.addCleanup(setattr, rr, "open_site", saved[1])
+        self.addCleanup(setattr, rr, "_load_json", saved[2])
+        self.addCleanup(setattr, rr, "_save_json", saved[3])
+        self.addCleanup(setattr, rr, "_tvnz_device_jwt", saved[4])
+        self.addCleanup(setattr, rr, "_tvnz_tokens", saved[5])
+        rr._tvnz_tokens = lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}
+        rr._load_json = lambda path, default=None: {"deviceId": "D1", "secret": "S"}
+        rr._save_json = lambda path, data: None
+        rr._tvnz_device_jwt = lambda device_id, secret: "JWT"
+        def fake_post(url, body, headers=None):
+            if "/getEntitlements" in url:
+                return {"GetEntitlementsResponseMessage": {"ovatToken": "OV"}}
+            if "/oauth2/token" not in url:
+                if "/device/app/register" in url:
+                    return {"data": {"deviceId": "D1", "secret": "S"}}
+                if "/media/content/authorize" in url:
+                    return {"header": {"code": 0}, "data": {
+                        "contentUrl": "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/a.mpd",
+                        "licenseUrl": "https://go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense?ptoken=P"}}
+            return {}
+        rr._tvnz_post = fake_post
+        class FakeTokenReply:
+            def __init__(self, body): self.body = body
+            def read(self): return self.body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        rr.open_site = lambda req, timeout, *a, **kw: FakeTokenReply(
+            json.dumps({"access_token": "EDGE"}).encode())
+        play = rr.tvnz_authorize("taskmaster-nz-1")
+        self.assertEqual(play["edgeToken"], "EDGE")
+        self.assertEqual(rr._tvnz_licence_headers(play), {"Authorization": "Bearer EDGE"})
+
+    def test_tvnz_resolve_wires_the_licence_headers(self):
+        play = {"contentUrl": "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/x/index.mpd",
+                "licenseUrl": "https://go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense"
+                              "?service=tvnz&version=1.0&ptoken=abc",
+                "edgeToken": "ET"}
+        saved = (rr.tvnz_authorize, rr._api_json)
+        self.addCleanup(setattr, rr, "tvnz_authorize", saved[0])
+        self.addCleanup(setattr, rr, "_api_json", saved[1])
+        rr.tvnz_authorize = lambda content_id, log=None: play
+        rr._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        rec = rr.tvnz_resolve("https://www.tvnz.co.nz/player/tvepisode/taskmaster-nz-1")
+        self.assertEqual(rec["licence_headers"], {"Authorization": "Bearer ET"})
+        # the manifest and the licence host it learned both ride the NZ connection
+        rr.set_nz_proxy("http://nz:1")
+        self.assertEqual(rr.proxy_for(rec["source"]["src"]), "http://nz:1")
+        self.assertEqual(rr.proxy_for(rec["source"]["key_systems"]["com.widevine.alpha"]["license_url"]),
+                         "http://nz:1")
+
+
+class TvnzMpdFetchRetryTests(unittest.TestCase):
+    """TVNZ+'s manifest CDN sometimes hangs up mid-download (observed live: short reads
+    on ~1 in 3 fetches of the same manifest) - the fetch retries instead of giving up,
+    but a 4xx answer is definitive and is not retried."""
+
+    def setUp(self):
+        self.mpd = (b'<MPD mediaPresentationDuration="PT1S"><Period>'
+                    b'<AdaptationSet mimeType="video/mp4">'
+                    b'<cenc:pssh>AAAACHBzc2g=</cenc:pssh>'
+                    b'<Representation id="1" height="1080" bandwidth="1"></Representation>'
+                    b'</AdaptationSet></Period></MPD>')
+
+    def test_short_read_is_retried(self):
+        import http.client
+        calls = []
+        class FakeReply:
+            def __init__(self, body): self.body = body
+            def read(self): return self.body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        def flaky(req, timeout, *a, **kw):
+            calls.append(1)
+            if len(calls) < 3:
+                raise http.client.IncompleteRead(b"ab", 10)
+            return FakeReply(self.mpd)
+        rr.open_site = flaky
+        pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
+                                                      "https://www.tvnz.co.nz/player/x", None)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(pssh, "AAAACHBzc2g=")
+        self.assertEqual(heights, [1080])
+        self.assertTrue(text.startswith("<MPD"))
+
+    def test_a_4xx_is_not_retried(self):
+        import urllib.error
+        calls = []
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        def gone(req, timeout, *a, **kw):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
+        rr.open_site = gone
+        pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
+                                                      "https://www.tvnz.co.nz/player/x", None)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(pssh)
+        self.assertEqual(heights, [])
+        self.assertEqual(text, "")
 
 
 class NM3u8LogTests(unittest.TestCase):
