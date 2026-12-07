@@ -31,6 +31,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1866,8 +1867,12 @@ def _mpd_tracks(mpd_url, mpd_text):
     template, timescale, per-segment duration, start number and renditions, plus
     the duration the manifest states (media segment counts derive from it).
 
-    None when the manifest isn't plain SegmentTemplate addressing - the device
-    route handles everything else.
+    SegmentTemplate manifests come in two addressing shapes: $Number$ (a fixed
+    duration attribute says how long every segment is) and $Time$ + SegmentTimeline
+    (every segment's start time is listed exactly - TVNZ+ serves that shape). The
+    timeline ones carry their segment start times in "times"/"durs".
+
+    None when the manifest isn't either shape - the device route handles the rest.
     """
     if not (mpd_text or "").strip():
         return None
@@ -1887,8 +1892,6 @@ def _mpd_tracks(mpd_url, mpd_text):
         kind = "video" if "video/mp4" in a else ("audio" if "audio/mp4" in a else None)
         if not kind:
             continue
-        if "SegmentTimeline" in a:
-            return None  # timeline addressing isn't supported on this route
         st = re.search(r"<SegmentTemplate\b[^>]*>", a)
         if not st:
             continue
@@ -1898,7 +1901,42 @@ def _mpd_tracks(mpd_url, mpd_text):
         ts = re.search(r'timescale="(\d+)"', t)
         du = re.search(r'duration="(\d+)"', t)
         sn = re.search(r'startNumber="(\d+)"', t)
-        if not init_t or not media_t or not ts or not du or "$Number" not in media_t.group(1):
+        if not init_t or not media_t or not ts:
+            continue
+        times = durs = None
+        if "SegmentTimeline" in a:
+            # timeline addressing: walk the <S t d r> entries into exact segment
+            # start times (r counts repeats after the first; a negative r repeats
+            # until the manifest's duration is used up; a mid-list t re-anchors)
+            if "$Time" not in media_t.group(1):
+                continue
+            tl = re.search(r"<SegmentTimeline>(.*?)</SegmentTimeline>", a, re.S)
+            if not tl:
+                continue
+            times, durs = [], []
+            cursor = 0
+            for sm in re.finditer(r"<S\b([^>]*?)/?>", tl.group(1)):
+                d = re.search(r'\bd="(\d+)"', sm.group(1))
+                if not d:
+                    continue
+                d = int(d.group(1))
+                if d <= 0:
+                    continue
+                at = re.search(r'\bt="(\d+)"', sm.group(1))
+                if at:
+                    cursor = int(at.group(1))
+                rpt = re.search(r'\br="(-?\d+)"', sm.group(1))
+                r = int(rpt.group(1)) if rpt else 0
+                if r < 0:
+                    span = int(round(secs * int(ts.group(1))))
+                    r = max(0, (span - cursor) // d - 1) if span > cursor else 0
+                for _ in range(r + 1):
+                    times.append(cursor)
+                    durs.append(d)
+                    cursor += d
+            if not times:
+                continue
+        elif not du or "$Number" not in media_t.group(1):
             continue
         reps = []
         for rm in re.finditer(r"<Representation\b[^>]*>", a):
@@ -1915,19 +1953,30 @@ def _mpd_tracks(mpd_url, mpd_text):
         base = b.group(1).strip() if b else gbase
         if not base.startswith("http"):
             base = mpd_url.rsplit("/", 1)[0] + "/" + base
-        tracks.append({"kind": kind, "base": base, "token": token,
-                       "init_t": init_t.group(1), "media_t": media_t.group(1),
-                       "timescale": int(ts.group(1)), "segdur": int(du.group(1)),
-                       "start": int(sn.group(1)) if sn else 1, "reps": reps})
+        role = re.search(r'<Role\b[^>]*value="([^"]*)"', a)
+        track = {"kind": kind, "base": base, "token": token,
+                 "init_t": init_t.group(1), "media_t": media_t.group(1),
+                 "timescale": int(ts.group(1)),
+                 "segdur": int(du.group(1)) if du else 0,
+                 "start": int(sn.group(1)) if sn else 1, "reps": reps,
+                 "role": role.group(1) if role else ""}
+        if times is not None:
+            track["times"] = times
+            track["durs"] = durs
+        tracks.append(track)
     if not tracks:
         return None
     return {"duration": secs, "tracks": tracks}
 
 
-def _dash_url(track, rid, number=None):
-    """One absolute segment URL from a track's template (the init when number is None)."""
-    t = track["init_t"] if number is None else track["media_t"]
+def _dash_url(track, rid, number=None, time_val=None):
+    """One absolute segment URL from a track's template (the init when both are None)."""
+    t = track["init_t"] if number is None and time_val is None else track["media_t"]
     u = t.replace("$RepresentationID$", rid).replace("$Bandwidth$", "0")
+    if time_val is not None:
+        u = re.sub(r"\$Time(?:%0(\d+)d)?\$",
+                   lambda m: ("%0" + m.group(1) + "d") % time_val
+                   if m.group(1) else str(time_val), u)
     if number is not None:
         u = re.sub(r"\$Number(?:%0(\d+)d)?\$",
                    lambda m: ("%0" + m.group(1) + "d") % number
@@ -1946,9 +1995,22 @@ def _dash_url(track, rid, number=None):
 
 
 def _fetch_bytes(url, referer, timeout=60):
-    req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Referer": referer})
-    with open_site(req, timeout=timeout) as r:
-        return r.read()
+    """GET the whole body, retrying the mid-connection cuts CDNs hand out (TVNZ+'s
+    origin truncates roughly every third response - IncompleteRead, SSL EOF)."""
+    last = None
+    for attempt in range(8):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA,
+                                                       "Referer": referer})
+            with open_site(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError:
+            raise  # real answers (403/404) aren't truncations - let the caller see them
+        except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
+            last = e
+            if attempt < 7:
+                time.sleep(1.0 + attempt)
+    raise last
 
 
 def _init_track(data, want=b"encv"):
@@ -2200,6 +2262,9 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
     if not vids or not auds:
         return None
     vtrack, atrack = vids[0], auds[0]
+    # TVNZ+ lists the audio-description service first - the show's own sound is main
+    mains = [t for t in auds if t.get("role") != "description"]
+    atrack = (mains or auds)[0]
     vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
     if best:
         vrep = next((r for r in vcands if r[1] <= best), vcands[-1])
@@ -2208,6 +2273,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
     arep = max(atrack["reps"], key=lambda r: r[2])
 
     def seg_count(t):
+        if t.get("times"):
+            return len(t["times"])
         if not t["segdur"] or not t["timescale"]:
             return 0
         total = int(round(tracks["duration"] * t["timescale"]))
@@ -2376,8 +2443,11 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                             if n is None:
                                 break
                             try:
-                                b = _fetch_bytes(_dash_url(trk, r_id, trk["start"] + n),
-                                                 origin + "/", timeout=90)
+                                if trk.get("times"):
+                                    url = _dash_url(trk, r_id, time_val=trk["times"][n])
+                                else:
+                                    url = _dash_url(trk, r_id, trk["start"] + n)
+                                b = _fetch_bytes(url, origin + "/", timeout=90)
                             except Exception as e:
                                 b = e
                             with cond:
@@ -2393,8 +2463,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                 return None
                             pending.put(n)  # blocks at maxsize: prefetch stays bounded
                             with cv:
-                                end = time.time() + 180
-                                while n not in got and time.time() < end:
+                                end = time.time() + 600  # a segment may need several
+                                while n not in got and time.time() < end:  # retried fetches
                                     if stopped():
                                         return None
                                     cv.wait(1.0)
