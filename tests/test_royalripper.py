@@ -2161,5 +2161,106 @@ class FakeJsonRead:
         return False
 
 
+class TorRouteTests(unittest.TestCase):
+    """The free NZ route: a bundled Tor that exits in New Zealand, tried automatically
+    when no NZ proxy is set. TVNZ's edge currently refuses Tor exits, so the failure
+    must say exactly what does work instead."""
+
+    def setUp(self):
+        rr.set_nz_proxy("")
+        self.addCleanup(rr.set_nz_proxy, "")
+        rr._NZ_ROUTE[0] = ""
+        self.addCleanup(rr._NZ_ROUTE.__setitem__, 0, "")
+        real_proc = rr._tor_proc[0]
+        self.addCleanup(rr._tor_proc.__setitem__, 0, real_proc)
+
+    def test_torrc_pins_new_zealand_exits(self):
+        torc = rr.build_tor_torc(r"base\tor")
+        self.assertIn("ExitNodes {nz}", torc)
+        self.assertIn("StrictNodes 1", torc)
+        self.assertIn("HTTPTunnelPort 127.0.0.1:%d" % rr.TOR_TUNNEL_PORT, torc)
+        self.assertIn("SocksPort 127.0.0.1:%d" % rr.TOR_SOCKS_PORT, torc)
+        self.assertIn("base/tor/data/rr", torc)
+
+    def test_bootstrapped_detector(self):
+        self.assertTrue(rr.tor_bootstrapped("Dec 08 00:01:53 [notice] Bootstrapped 100% (done): Done"))
+        self.assertFalse(rr.tor_bootstrapped("Bootstrapped 50% (loading_descriptors)"))
+        self.assertFalse(rr.tor_bootstrapped(""))
+
+    def test_trace_fields(self):
+        fields = rr.tor_trace_fields("ip=185.121.170.60\nloc=T1\nh=cf\n")
+        self.assertEqual(fields.get("ip"), "185.121.170.60")
+        self.assertEqual(fields.get("loc"), "T1")
+
+    def test_the_user_proxy_wins_and_tor_never_starts(self):
+        rr.set_nz_proxy("http://nz:1")
+        started = []
+        real_start = rr.start_tor
+        self.addCleanup(setattr, rr, "start_tor", real_start)
+        rr.start_tor = lambda *a, **kw: started.append(1) or ""
+        self.assertEqual(rr.ensure_nz_route(lambda t: None), "http://nz:1")
+        self.assertEqual(rr._NZ_ROUTE[0], "user")
+        self.assertEqual(started, [])
+
+    def test_no_route_when_tor_is_absent(self):
+        real_exe, real_dl, real_port = rr.tor_exe, rr.TOR_DOWNLOAD, rr._port_open
+        self.addCleanup(setattr, rr, "tor_exe", real_exe)
+        self.addCleanup(setattr, rr, "TOR_DOWNLOAD", real_dl)
+        self.addCleanup(setattr, rr, "_port_open", real_port)
+        rr.tor_exe = lambda: ""
+        rr.TOR_DOWNLOAD = ("", "")
+        rr._port_open = lambda port: False
+        notes = []
+        self.assertEqual(rr.ensure_nz_route(notes.append), "")
+        self.assertEqual(rr._NZ_ROUTE[0], "")
+        self.assertTrue(notes)
+
+    def test_a_running_tunnel_is_reused_and_verified(self):
+        real_port, real_ip, real_country = rr._port_open, rr.tor_exit_ip, rr.nz_exit_country
+        self.addCleanup(setattr, rr, "_port_open", real_port)
+        self.addCleanup(setattr, rr, "tor_exit_ip", real_ip)
+        self.addCleanup(setattr, rr, "nz_exit_country", real_country)
+        rr._port_open = lambda port: True
+        rr.tor_exit_ip = lambda proxy: "185.121.170.60"
+        rr.nz_exit_country = lambda ip: "NZ"
+        url = rr.ensure_nz_route(lambda t: None)
+        self.assertEqual(url, "http://127.0.0.1:%d" % rr.TOR_TUNNEL_PORT)
+        self.assertEqual(rr._NZ_ROUTE[0], "tor")
+
+    def test_a_non_nz_exit_is_rejected(self):
+        real_port, real_ip, real_country = rr._port_open, rr.tor_exit_ip, rr.nz_exit_country
+        self.addCleanup(setattr, rr, "_port_open", real_port)
+        self.addCleanup(setattr, rr, "tor_exit_ip", real_ip)
+        self.addCleanup(setattr, rr, "nz_exit_country", real_country)
+        rr._port_open = lambda port: True
+        rr.tor_exit_ip = lambda proxy: "1.2.3.4"
+        rr.nz_exit_country = lambda ip: "AU"
+        notes = []
+        self.assertEqual(rr.start_tor(notes.append, retry_wait=0), "")
+        self.assertTrue(notes)
+
+    def test_a_bundle_checksum_mismatch_is_fatal(self):
+        real_fetch = rr.fetch
+        self.addCleanup(setattr, rr, "fetch", real_fetch)
+        def junk(url, dest, log):
+            with open(dest, "wb") as f:
+                f.write(b"not a tarball")
+        rr.fetch = junk
+        notes = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                rr.download_tor_bundle(notes.append, url="http://x/tor.tar.gz",
+                                       want_sha="0" * 64, dest_dir=tmp)
+            self.assertEqual([n for n in os.listdir(tmp)], [])
+
+    def test_the_waf_403_message_teaches_the_fix(self):
+        err = rr.NZError("TVNZ+ didn't answer (HTTP Error 403: Forbidden <html>...)")
+        msg = rr.nz_route_failure_message(err, "tor")
+        self.assertIn("Tor", msg)
+        self.assertIn("Per-site proxies", msg)
+        self.assertEqual(rr.nz_route_failure_message(err, "user"), "")
+        self.assertEqual(rr.nz_route_failure_message(rr.NZError("sign-in ran out"), "tor"), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

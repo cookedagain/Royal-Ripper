@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import ssl
 import struct
 import subprocess
@@ -4431,6 +4432,210 @@ def _nz_text_tracks(subs, default_lang="en"):
     return out
 
 
+# ------------------------------------------------------------- the free NZ route
+# A bundled Tor that exits in New Zealand, so TVNZ+ can work with no VPN and no
+# proxy setup at all. TVNZ's CloudFront firewall currently refuses known Tor exits
+# (403 "Request blocked"), so this route is an automatic first try: when the site
+# refuses it, the app says exactly what does work - an NZ proxy from Tools >
+# 'Per-site proxies ...'.
+TOR_BUNDLE_NAME = "tor-expert-bundle-windows-x86_64-16.0.3.tar.gz"
+TOR_DOWNLOAD = ("https://github.com/cookedagain/Royal-Ripper/releases/download/v1.2.0/"
+                + TOR_BUNDLE_NAME,
+                "b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1")
+TOR_TUNNEL_PORT = 18180  # HTTP CONNECT tunnel - what urllib and the engines speak
+TOR_SOCKS_PORT = 18181   # SOCKS5, for tools that prefer it
+_NZ_ROUTE = [""]         # "" undecided, "user" (the Settings proxy), "tor" (free route)
+_tor_proc = [None]
+_tor_atexit = [False]
+
+
+def tor_dir():
+    return os.path.join(BIN_DIR, "tor")
+
+
+def tor_exe():
+    base = tor_dir()
+    if not os.path.isdir(base):
+        return ""
+    for root, _dirs, files in os.walk(base):
+        if "tor.exe" in files:
+            return os.path.join(root, "tor.exe")
+    return ""
+
+
+def build_tor_torc(base, exit_rule="{nz}", http_port=TOR_TUNNEL_PORT, socks_port=TOR_SOCKS_PORT):
+    """The torrc for the free NZ route: exit in New Zealand and nowhere else."""
+    return ("SocksPort 127.0.0.1:%d\n"
+            "HTTPTunnelPort 127.0.0.1:%d\n"
+            "ExitNodes %s\n"
+            "StrictNodes 1\n"  # an exit that isn't NZ is useless here, so no fallback
+            "DataDirectory %s\n"
+            "Log notice file %s\n"
+            % (socks_port, http_port, exit_rule,
+               os.path.join(base, "data", "rr").replace("\\", "/"),
+               os.path.join(base, "rr-tor.log").replace("\\", "/")))
+
+
+def tor_bootstrapped(text):
+    return "Bootstrapped 100%" in (text or "")
+
+
+def tor_trace_fields(text):
+    """The fields of Cloudflare's /cdn-cgi/trace body (ip=... loc=...)."""
+    return dict(line.split("=", 1) for line in (text or "").splitlines() if "=" in line)
+
+
+def _port_open(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def download_tor_bundle(log, url=None, want_sha=None, dest_dir=None):
+    """Fetch and unpack the Tor expert bundle into bin\\tor. Raises when it won't."""
+    url = TOR_DOWNLOAD[0] if url is None else url
+    want_sha = TOR_DOWNLOAD[1] if want_sha is None else want_sha
+    dest_dir = dest_dir or tor_dir()
+    if not url:
+        raise NZError("The free NZ route (Tor) isn't bundled with this build - set an NZ "
+                      "connection instead in Tools > 'Per-site proxies ...'.")
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp = os.path.join(dest_dir, TOR_BUNDLE_NAME + ".part")
+    try:
+        fetch(url, tmp, log)
+        got = sha256_of(tmp)
+        if want_sha and got.lower() != want_sha.lower():
+            raise RuntimeError("the Tor bundle's checksum doesn't match (%s...) - it was "
+                               "deleted; get it from the releases page by hand" % got[:16])
+        with tarfile.open(tmp) as t:
+            try:
+                t.extractall(dest_dir, filter="data")
+            except TypeError:  # older Pythons unpack without the safety filter
+                t.extractall(dest_dir)
+        log("  Tor (the free NZ route) is ready.")
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def tor_exit_ip(proxy):
+    """The exit IP the Tor HTTP tunnel answers from, or ''."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(
+        {"http": proxy, "https": proxy}))
+    try:
+        with opener.open(urllib.request.Request("https://www.cloudflare.com/cdn-cgi/trace",
+                                                headers={"User-Agent": BROWSER_UA}), timeout=45) as r:
+            return tor_trace_fields(r.read().decode("utf-8", "replace")).get("ip") or ""
+    except Exception:
+        return ""
+
+
+def nz_exit_country(ip):
+    """The country an exit IP sits in (a plain IP lookup, not a ride through it)."""
+    if not ip:
+        return ""
+    try:
+        req = urllib.request.Request("http://ip-api.com/json/%s?fields=countryCode" % ip,
+                                     headers={"User-Agent": BROWSER_UA})
+        with open_site(req, timeout=15) as r:
+            return (json.loads(r.read().decode("utf-8", "replace")).get("countryCode") or "")
+    except Exception:
+        return ""
+
+
+def stop_tor():
+    if _tor_proc[0] and _tor_proc[0].poll() is None:
+        try:
+            _tor_proc[0].terminate()
+        except OSError:
+            pass
+    _tor_proc[0] = None
+
+
+def start_tor(log, timeout=240, retry_wait=4):
+    """Start the bundled Tor with New Zealand exits. -> the HTTP-tunnel proxy URL
+    ('http://127.0.0.1:<port>'), or '' when the free route isn't available."""
+    proxy = "http://127.0.0.1:%d" % TOR_TUNNEL_PORT
+    if not _port_open(TOR_TUNNEL_PORT):
+        exe = tor_exe()
+        if not exe:
+            log("Getting the free NZ route (Tor) - a one-off ~23 MB download ...")
+            try:
+                download_tor_bundle(log)
+            except Exception as e:
+                log("  (the free NZ route didn't install: %s)" % e)
+                return ""
+            exe = tor_exe()
+        if not exe:
+            return ""
+        base = tor_dir()
+        log_path = os.path.join(base, "rr-tor.log")
+        try:
+            os.remove(log_path)
+        except OSError:
+            pass
+        with open(os.path.join(base, "rr-torrc"), "w") as f:
+            f.write(build_tor_torc(base))
+        os.makedirs(os.path.join(base, "data", "rr"), exist_ok=True)
+        try:
+            _tor_proc[0] = subprocess.Popen([exe, "-f", os.path.join(base, "rr-torrc")],
+                                            creationflags=NO_WINDOW)
+        except OSError as e:
+            log("  (the free NZ route couldn't start: %s)" % e)
+            return ""
+        if not _tor_atexit[0]:
+            atexit.register(stop_tor)
+            _tor_atexit[0] = True
+        deadline = time.time() + timeout
+        while True:
+            try:
+                with open(log_path, encoding="utf-8", errors="replace") as f:
+                    if tor_bootstrapped(f.read()):
+                        break
+            except OSError:
+                pass
+            if _tor_proc[0].poll() is not None:
+                log("  (the free NZ route stopped on its own - see %s)" % log_path)
+                return ""
+            if time.time() > deadline:
+                log("  (the free NZ route didn't come up in time)")
+                return ""
+            time.sleep(3)
+    for _ in range(4):  # circuits move - give the NZ exit a few goes
+        ip = tor_exit_ip(proxy)
+        if nz_exit_country(ip).upper() == "NZ":
+            return proxy
+        time.sleep(retry_wait)
+    log("  (the free NZ route couldn't reach a New Zealand exit)")
+    return ""
+
+
+def ensure_nz_route(log):
+    """The NZ-egress proxy for the TVNZ+ chain: the user's Settings proxy wins; else the
+    free built-in route (Tor, NZ exits) starts automatically. -> '' when neither exists,
+    which is fine when the PC really is in New Zealand."""
+    if _NZ_PROXY[0]:
+        _NZ_ROUTE[0] = "user"
+        return _NZ_PROXY[0]
+    if _NZ_ROUTE[0] == "tor" and _tor_proc[0] and _tor_proc[0].poll() is None:
+        return "http://127.0.0.1:%d" % TOR_TUNNEL_PORT
+    proxy = start_tor(log)
+    _NZ_ROUTE[0] = "tor" if proxy else ""
+    return proxy
+
+
+def nz_route_failure_message(err, route):
+    """What a TVNZ+ failure should say next, given the NZ route that was in play."""
+    if route == "tor" and "403" in str(err):
+        return ("TVNZ's edge refuses the free NZ route (it blocks known Tor exits). Set an "
+                "NZ connection instead: your VPN's proxy in Tools > 'Per-site proxies ...'.")
+    return ""
+
+
 def _nz_num(value):
     """An int when the site's number really is one, else None."""
     try:
@@ -4696,6 +4901,7 @@ def tvnz_resolve(url, log=lambda t: None):
         raise NZError("That's not a TVNZ+ episode address Royal Ripper understands "
                       "(they look like tvnz.co.nz/player/tvepisode/<episode>)")
     content_id = m.group(1)
+    ensure_nz_route(log)
     title, series, sn, en, ed = content_id, "", None, None, None
     try:
         data = (_api_json("%s/content/urn/resource/catalog/tvepisode/%s?%s"
@@ -4705,7 +4911,13 @@ def tvnz_resolve(url, log=lambda t: None):
         sn, en, ed = _nz_num(data.get("snum")), _nz_num(data.get("epnum")), data.get("ed_dt")
     except Exception as e:
         log("  (couldn't read TVNZ+'s catalogue details: %s)" % e)
-    play = tvnz_authorize(content_id, log)
+    try:
+        play = tvnz_authorize(content_id, log)
+    except NZError as e:
+        hint = nz_route_failure_message(e, _NZ_ROUTE[0])
+        if hint:
+            raise NZError(hint) from None
+        raise
     info = {"id": content_id, "title": title, "extractor": "tvnz", "extractor_key": "TVNZ",
             "webpage_url": url}
     if series:
