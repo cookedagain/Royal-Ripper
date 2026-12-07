@@ -5,7 +5,8 @@
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
-and from 1.1.4 the window fits any screen and Windows scaling - see [New in 1.1.4](#new-in-114).
+from 1.1.4 the window fits any screen and Windows scaling, and from 1.1.5 protected 7plus needs no
+device file - see [New in 1.1.5](#new-in-115).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -39,6 +40,21 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.5
+
+- **7plus DRM with zero setup.** Protected 7plus episodes used to need a Widevine device
+  file (`.wvd`) dropped into `bin\widevine` - extra tools, extra steps. Now Royal Ripper
+  borrows the Widevine module your own browser already installed (Chrome, Edge, Brave,
+  Opera, Vivaldi or Firefox), lets it sign the licence with the browser's own certified
+  identity, and has it decrypt the stream itself. No keys are ever extracted or stored,
+  nothing is bundled, and nothing personal goes into the request beyond what your browser
+  already sends when you watch 7plus normally. A `.wvd` device in `bin\widevine` still
+  works as the fallback, and N_m3u8DL-RE is only needed when the browser route can't run.
+- **Protected downloads follow your quality setting** the same way as everything else
+  (the browser route picks the rendition to match, downloads the top audio track, and
+  keeps your subtitles through the same mux as every other download).
+- Housekeeping: the DRM plumbing has its own unit tests - 72 in the offline suite now.
 
 ## New in 1.1.4
 
@@ -298,7 +314,8 @@ Press "Sign in to a site" and pick the site.
 | NZ: TVNZ+ / ThreeNow | TVNZ+ is DRM-only; NZ services need an NZ connection - Tools > Per-site proxies ... |
 
 Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). DRM-protected titles on
-7plus, 9Now and 10 download too (New in 1.1.2); other DRM sites still can't.
+7plus, 9Now and 10 download too (New in 1.1.2) - and from 1.1.5 7plus needs no device
+file at all: your browser's own Widevine does the work. Other DRM sites still can't.
 
 ## Australian sites ("AU site recipes", on by default)
 
@@ -307,7 +324,7 @@ iView, 10, SBS, 7plus and 9Now are handled the way the Tas Rip Pack did it:
 - iView and 10 try the 1080p stream first, falling back to the standard one
 - subtitles are fetched separately and muxed in, tagged English; SBS forced subtitles
   get their own track, flagged forced; none are switched on by default
-- 7plus uses N_m3u8DL-RE
+- 7plus protected episodes use your browser's own Widevine (New in 1.1.5); N_m3u8DL-RE stays as the fallback
 - season / series URLs and 10 show pages are split into one row per episode
 
 These downloads are always saved as MKV (only MKV keeps the subtitle flags), built with

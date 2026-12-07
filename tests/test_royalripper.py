@@ -303,7 +303,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.1.4")
+        self.assertEqual(rr.VERSION, "1.1.5")
 
 
 class ShowListingTests(unittest.TestCase):
