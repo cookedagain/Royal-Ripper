@@ -1103,7 +1103,8 @@ def seven_renditions(manifest, page_url):
 
 
 def mpd_pssh_and_heights(manifest_url, page_url=None):
-    """A DASH manifest's DRM init data (PSSH) and the picture sizes it really offers."""
+    """A DASH manifest's DRM init data (PSSH), the picture sizes it really offers,
+    and its text (the hosted-CDM route works the stream's segments out from it)."""
     referer = origin_of(page_url) or "https://7plus.com.au/"
     try:
         req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
@@ -1111,11 +1112,11 @@ def mpd_pssh_and_heights(manifest_url, page_url=None):
         with open_site(req, timeout=30) as r:
             text = r.read().decode("utf-8", "replace")
     except Exception:
-        return None, []
+        return None, [], ""
     m = re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
         or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
     heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
-    return (m.group(1).strip() if m else None), heights
+    return (m.group(1).strip() if m else None), heights, text
 
 
 def _hex_or_b64(value):
@@ -1183,6 +1184,1119 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None):
             except Exception:
                 pass
     return None
+
+
+# ---- Per-user DRM with no key files: the user's own installed browser CDM ----
+# A static .wvd device can't sign for 7plus (the licence service checks the
+# challenge against the certified key, and a dumped device isn't it - see
+# docs/sign-time-integration.md), but the widevinecdm.dll that Chrome / Edge /
+# Brave / Opera / Vivaldi / Firefox already installed CAN: hosted in this
+# process it signs the licence exchange with its own Google-certified identity.
+# The CDM keeps the content key opaque (proven: no raw-key occurrence anywhere
+# in the process, docs/cdm_hosted_keyscan.py), so no key can be handed to
+# N_m3u8DL-RE on this route - instead the app fetches the manifest's segments
+# itself and decrypts every sample through the hosted CDM (vtable 9), writing
+# a clear stream for the normal ffmpeg mux.
+
+import ctypes
+from ctypes import CFUNCTYPE, POINTER, addressof, c_bool, c_char_p, c_double, c_int, \
+    c_int64, c_size_t, c_uint, c_uint32, c_ubyte, c_void_p, c_wchar_p, cast
+
+_CDM_CANDIDATES = [
+    r"C:\Program Files\Google\Chrome\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll",
+    r"C:\Program Files (x86)\Google\Chrome\Application\*\WidevineCdm\_platform_specific\win_x86\widevinecdm.dll",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    # NB: 64-bit Edge installs under "Program Files (x86)" - the usual case
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll",
+    r"C:\Program Files\Microsoft\Edge\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\*\WidevineCdm\_platform_specific\win_x86\widevinecdm.dll",
+    os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll",
+    os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Vivaldi\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera GX\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll"),
+    os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles\*\gmp-widevinecdm\*\widevinecdm.dll"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\gmp-widevinecdm\*\widevinecdm.dll"),
+]
+_CDM_PROVISION_URL = ("https://www.googleapis.com/certificateprovisioning/v1/deviceprovision/"
+                      "videoplayerprovisioning")
+_cdm_lock = threading.Lock()
+_cdm_module_ready = [False]
+_cdm_dlls = {}
+
+
+def cdm_sources():
+    """Installed browser Widevine CDMs, newest version first: [(label, path)]."""
+    if not IS_WIN:
+        return []
+    out = []
+    for pat in _CDM_CANDIDATES:
+        for p in glob.glob(pat):
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", p)
+            ver = tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+            if "Google\\Chrome" in p:
+                label = "Chrome"
+            elif "Microsoft\\Edge" in p:
+                label = "Edge"
+            elif "BraveSoftware" in p:
+                label = "Brave"
+            elif "Vivaldi" in p:
+                label = "Vivaldi"
+            elif "Opera" in p:
+                label = "Opera"
+            elif "Firefox" in p:
+                label = "Firefox"
+            else:
+                label = "browser"
+            out.append((ver, "%s %d.%d" % (label, ver[0], ver[1]), p))
+    return [(label, path) for _ver, label, path in sorted(out, reverse=True)]
+
+
+def _vt_read_ptr(p):
+    return cast(p, POINTER(c_void_p)).contents.value
+
+
+def _vt_call(obj, idx, restype, argtypes, *args):
+    """Call virtual method |idx| on a foreign C++ object (the CDM's vtables)."""
+    obj = getattr(obj, "value", obj)
+    vtbl = _vt_read_ptr(c_void_p(obj))
+    fn = _vt_read_ptr(c_void_p(vtbl + idx * 8))
+    return cast(c_void_p(fn), CFUNCTYPE(restype, *argtypes))(*args)
+
+
+def _vt_object(sigs, callbacks):
+    """Build a C++-style object: memory whose first field points at a vtable."""
+    types, keep = [], []
+    for (restype, *argtypes), cb in zip(sigs, callbacks):
+        t = CFUNCTYPE(restype, c_void_p, *argtypes)
+        w = t(cb)
+        keep.append(w)
+        types.append(cast(w, c_void_p).value)
+    funcs = (c_void_p * len(sigs))(*types)
+    holder = (c_void_p * 1)()
+    holder[0] = cast(funcs, c_void_p)
+    keep.extend((funcs, holder))
+    return addressof(holder), keep
+
+
+class _BrowserCdmHost:
+    """cdm::Host_10/11/12 - the callbacks the CDM uses to talk to us.
+
+    Cdm vtable order (10/11/12 identical for the entries used here):
+      0 Initialize, 2 SetServerCertificate, 3 CreateSessionAndGenerateRequest,
+      5 UpdateSession, 6 CloseSession, 8 TimerExpired, 9 Decrypt, 19 Destroy.
+    """
+
+    EXC_NAMES = {0: "TypeError", 1: "NotSupportedError", 2: "InvalidStateError",
+                 3: "QuotaExceededError", 4: "UnknownError"}
+    MSG_INDIVIDUALIZATION = 3
+
+    def __init__(self, storage_dir):
+        self.storage = storage_dir
+        self.cdm = None
+        self.session_id = None
+        self.messages = []
+        self.rejects = []
+        self.resolved = []
+        self.key_ids = []
+        self.keys_ok = None
+        self.initialized = None
+        self.lock = threading.Lock()
+        self.event = threading.Event()
+        self.written = {}
+        self.objects = {}
+        self.trace = []
+        self.timers = []
+        self.closing = False
+        self.buf_sigs = [(None,), (c_uint,), (c_void_p,), (None, c_uint), (c_uint,)]
+        self.fileio_sigs = [(None, c_char_p, c_uint), (None,), (None, c_void_p, c_uint), (None,)]
+        self._tables = {}
+
+    def say(self, msg):
+        self.trace.append("[%s] %s" % (time.strftime("%H:%M:%S"), msg))
+
+    def obj_for(self, version):
+        with self.lock:
+            if version not in self._tables:
+                sigs = [
+                    (c_void_p, c_uint),                                # Allocate
+                    (None, c_int64, c_void_p),                         # SetTimer
+                    (c_double,),                                       # GetCurrentWallTime
+                    (None, c_bool),                                    # OnInitialized
+                    (None, c_uint, c_uint),                            # OnResolveKeyStatusPromise
+                    (None, c_uint, c_void_p, c_uint),                  # OnResolveNewSessionPromise
+                    (None, c_uint),                                    # OnResolvePromise
+                    (None, c_uint, c_uint, c_uint, c_void_p, c_uint),  # OnRejectPromise
+                    (None, c_void_p, c_uint, c_uint, c_void_p, c_uint),  # OnSessionMessage
+                    (None, c_void_p, c_uint, c_bool, c_void_p, c_uint),  # OnSessionKeysChange
+                    (None, c_void_p, c_uint, c_double),                # OnExpirationChange
+                    (None, c_void_p, c_uint),                          # OnSessionClosed
+                    (None, c_void_p, c_uint, c_void_p, c_uint),        # SendPlatformChallenge
+                    (None, c_uint),                                    # EnableOutputProtection
+                    (None,),                                           # QueryOutputProtectionStatus
+                    (None, c_uint, c_uint),                            # OnDeferredInitializationDone
+                    (c_void_p, c_void_p),                              # CreateFileIO
+                    (None, c_uint),                                    # RequestStorageId
+                ]
+                names = ["Allocate", "SetTimer", "GetCurrentWallTime", "OnInitialized",
+                         "OnResolveKeyStatusPromise", "OnResolveNewSessionPromise",
+                         "OnResolvePromise", "OnRejectPromise", "OnSessionMessage",
+                         "OnSessionKeysChange", "OnExpirationChange", "OnSessionClosed",
+                         "SendPlatformChallenge", "EnableOutputProtection",
+                         "QueryOutputProtectionStatus", "OnDeferredInitializationDone",
+                         "CreateFileIO", "RequestStorageId"]
+                cbs = [getattr(self, n) for n in names]
+                if version >= 11:
+                    sigs.append((None,))                           # ReportMetrics
+                    cbs.append(self.ReportMetrics)
+                self._tables[version] = _vt_object(sigs, cbs)
+            return self._tables[version][0]
+
+    def _wrap(self, cb):
+        def inner(*args):
+            try:
+                return cb(*args)
+            except Exception as e:  # never let a Python error cross into the CDM
+                self.say("callback error in %s: %s" % (getattr(cb, "__name__", "?"), e))
+                return None
+        return inner
+
+    def Allocate(self, this, capacity):
+        cap = max(int(capacity), 1)
+        state = {"block": (c_ubyte * cap)(), "cap": cap, "size": 0}
+        cbs = [lambda t: None,
+               lambda t: state["cap"],
+               lambda t: cast(state["block"], c_void_p).value,
+               lambda t, s: state.__setitem__("size", int(s)),
+               lambda t: state["size"]]
+        obj, keep = _vt_object(self.buf_sigs, cbs)
+        with self.lock:
+            self.objects[obj] = ("buffer", state, keep)
+        return obj
+
+    def SetTimer(self, this, delay_ms, context):
+        t = threading.Timer(max(delay_ms / 1000.0, 0.001), self._fire, (context,))
+        t.daemon = True
+        with self.lock:
+            if self.closing:
+                return
+            self.timers.append(t)
+        t.start()
+
+    def _fire(self, context):
+        if self.closing or not self.cdm:
+            return
+        _vt_call(self.cdm, 8, None, [c_void_p], self.cdm, context)  # TimerExpired
+
+    @staticmethod
+    def GetCurrentWallTime(this):
+        return time.time()
+
+    def OnInitialized(self, this, success):
+        self.say("OnInitialized(success=%s)" % bool(success))
+        self.initialized = bool(success)
+        self.event.set()
+
+    def OnResolveKeyStatusPromise(self, this, promise_id, status):
+        self.say("OnResolveKeyStatusPromise(%s, %s)" % (promise_id, status))
+
+    def OnResolveNewSessionPromise(self, this, promise_id, sid, sid_size):
+        s = ctypes.string_at(sid, sid_size).decode("utf-8", "replace") if sid and sid_size else ""
+        self.say("OnResolveNewSessionPromise(%s, session=%r)" % (promise_id, s))
+        self.session_id = s
+        self.event.set()
+
+    def OnResolvePromise(self, this, promise_id):
+        self.say("OnResolvePromise(%s)" % promise_id)
+        with self.lock:
+            self.resolved.append(int(promise_id))
+        self.event.set()
+
+    def OnRejectPromise(self, this, promise_id, exception, system_code, msg, size):
+        text = ctypes.string_at(msg, size).decode("utf-8", "replace") if msg and size else ""
+        self.say("OnRejectPromise(%s, %s, system_code=%s, %s)"
+                 % (promise_id, self.EXC_NAMES.get(exception, exception), system_code, text))
+        with self.lock:
+            self.rejects.append((int(promise_id), int(exception), int(system_code), text))
+        self.event.set()
+
+    def OnSessionMessage(self, this, sid, sid_size, msg_type, msg, msg_size):
+        # char* args are c_void_p on purpose: ctypes reads c_char_p up to the first
+        # NUL, which truncated challenges.
+        data = ctypes.string_at(msg, msg_size) if msg and msg_size else b""
+        s = ctypes.string_at(sid, sid_size).decode("utf-8", "replace") if sid and sid_size else ""
+        self.say("OnSessionMessage(session=%r, type=%s, %d bytes)" % (s, int(msg_type), len(data)))
+        with self.lock:
+            self.messages.append((s, int(msg_type), data))
+        self.event.set()
+
+    def OnSessionKeysChange(self, this, sid, sid_size, usable, keys, count):
+        s = ctypes.string_at(sid, sid_size).decode("utf-8", "replace") if sid and sid_size else ""
+        ids = []
+        if keys and count:
+            for i in range(int(count)):
+                try:
+                    ptr, _status, _sysc = struct.unpack("<QII", ctypes.string_at(keys + i * 16, 16))
+                    ids.append(ctypes.string_at(ptr, 16).hex() if ptr else "")
+                except Exception as e:
+                    self.say("key entry %d unreadable: %s" % (i, e))
+        self.say("OnSessionKeysChange(session=%r, usable=%s, %d entries) key_ids=%s"
+                 % (s, bool(usable), count, ids))
+        if usable:
+            self.keys_ok = True
+            with self.lock:
+                self.key_ids = ids
+        self.event.set()
+
+    def OnExpirationChange(self, this, sid, sid_size, expiry):
+        pass
+
+    def OnSessionClosed(self, this, sid, sid_size):
+        self.say("OnSessionClosed(session=%r)"
+                 % (ctypes.string_at(sid, sid_size).decode("utf-8", "replace")
+                    if sid and sid_size else ""))
+
+    def SendPlatformChallenge(self, this, sid, sid_size, ch, ch_size):
+        self.say("SendPlatformChallenge (unexpected for L3)")
+
+    def EnableOutputProtection(self, this, mask):
+        pass
+
+    def QueryOutputProtectionStatus(self, this):
+        if self.cdm:  # vtable 17: OnQueryOutputProtectionStatus(result, link, protection)
+            _vt_call(self.cdm, 17, None, [c_void_p, c_uint, c_uint, c_uint], self.cdm, 1, 0, 0)
+
+    def OnDeferredInitializationDone(self, this, stream, status):
+        pass
+
+    def CreateFileIO(self, this, client):
+        state = {"client": client, "name": None, "fh": None}
+        obj, keep = _vt_object(self.fileio_sigs,
+                               [self._wrap(cb) for cb in
+                                (self.fio_Open, self.fio_Read, self.fio_Write, self.fio_Close)])
+        with self.lock:
+            self.objects[obj] = ("fileio", state, keep)
+        return obj
+
+    def _state(self, this):
+        entry = self.objects.get(this)
+        return entry[1] if entry else {}
+
+    def _client_reply(self, st, idx, argtypes, args):
+        try:
+            _vt_call(st["client"], idx, None, argtypes, st["client"], *args)
+        except Exception as e:
+            self.say("fileio client reply #%d failed: %s" % (idx, e))
+
+    def fio_Open(self, this, name, name_size):
+        st = self._state(this)
+        fname = name[:name_size].decode("ascii", "replace") if name and name_size else ""
+        st["name"] = fname
+        try:
+            st["fh"] = open(os.path.join(self.storage, fname), "a+b")
+            status = 0  # kSuccess
+        except OSError as e:
+            self.say("FileIO: open %s failed: %s" % (fname, e))
+            status = 2  # kError
+        # the leading c_void_p in argtypes is the client's 'this' - without it ctypes
+        # narrows the 64-bit pointer to 32 bits and the CDM faults on its own object
+        self._client_reply(st, 0, [c_void_p, c_uint], (status,))
+
+    def fio_Read(self, this):
+        st = self._state(this)
+        data, status = b"", 0
+        try:
+            st["fh"].seek(0)
+            data = st["fh"].read()
+        except (OSError, AttributeError) as e:
+            self.say("FileIO: read %s failed: %s" % (st.get("name"), e))
+            status = 2
+        if data:
+            buf = (c_ubyte * len(data)).from_buffer_copy(data)
+            st["readbuf"] = buf  # alive until the reply has been delivered
+            self._client_reply(st, 1, [c_void_p, c_uint, c_void_p, c_uint],
+                               (status, cast(buf, c_void_p), len(data)))
+        else:
+            self._client_reply(st, 1, [c_void_p, c_uint, c_void_p, c_uint], (status, None, 0))
+
+    def fio_Write(self, this, data, size):
+        st = self._state(this)
+        blob = ctypes.string_at(data, size) if data and size else b""
+        status = 0
+        try:
+            st["fh"].seek(0)
+            st["fh"].truncate()
+            st["fh"].write(blob)
+            st["fh"].flush()
+            self.written[st["name"]] = blob
+        except (OSError, AttributeError, KeyError) as e:
+            self.say("FileIO: write %s failed: %s" % (st.get("name"), e))
+            status = 2
+        self._client_reply(st, 2, [c_void_p, c_uint], (status,))
+
+    def fio_Close(self, this):
+        entry = self.objects.pop(this, None)
+        if entry and entry[1].get("fh"):
+            try:
+                entry[1]["fh"].close()
+            except OSError:
+                pass
+
+    def RequestStorageId(self, this, version):
+        # empty reply = no storage id: the CDM stays stateless and asks the licence
+        # server for a service certificate (a fabricated id made it reject licences)
+        if self.cdm:
+            _vt_call(self.cdm, 18, None, [c_void_p, c_uint, c_void_p, c_uint],
+                     self.cdm, int(version), None, 0)
+
+    def ReportMetrics(self, this):
+        pass
+
+    def get_cdm_host(self, version, user_data):
+        return self.obj_for(int(version))
+
+
+class _InputBuffer(ctypes.Structure):
+    _fields_ = [("data", c_void_p), ("data_size", c_uint), ("scheme", c_uint),
+                ("key_id", c_void_p), ("key_id_size", c_uint), ("pad1", c_uint),
+                ("iv", c_void_p), ("iv_size", c_uint), ("pad2", c_uint),
+                ("subsamples", c_void_p), ("num_subsamples", c_uint), ("pad3", c_uint),
+                ("crypt", c_uint), ("skip", c_uint), ("timestamp", c_int64)]
+
+
+class _Subsample(ctypes.Structure):
+    _fields_ = [("clear", c_uint), ("cipher", c_uint)]
+
+
+def _decrypted_block(store):
+    """cdm::DecryptedBlock - vtable: SetDecryptedBuffer, DecryptedBuffer, SetTimestamp, Timestamp."""
+    sigs = [(None, c_void_p), (c_void_p,), (None, c_int64), (c_int64,)]
+
+    def set_buf(this, buf):
+        store["buffer"] = buf
+    def get_buf(this):
+        return store.get("buffer") or 0
+    def set_ts(this, ts):
+        store["ts"] = int(ts)
+    def get_ts(this):
+        return store.get("ts", 0)
+    return _vt_object(sigs, [set_buf, get_buf, set_ts, get_ts])
+
+
+def _buffer_state(host, buf_addr):
+    entry = host.objects.get(buf_addr)
+    if entry:
+        return entry[1]
+    for addr, (kind, state, _keep) in list(host.objects.items()):
+        if kind == "buffer" and abs(addr - buf_addr) < 32:
+            return state
+    return None
+
+
+def _signedmsg_cert(body):
+    """The message bytes (the service certificate) inside a SignedMessage protobuf.
+
+    The licence server answers a bare service-certificate request with
+    SignedMessage{type=5, msg=SignedDeviceCertificate} (7plus/Bolt, 2026); older
+    servers use type 4 - the type value isn't what matters, the shape is:
+    field 1 varint, field 2 (0x12) length-delimited bytes.
+    """
+    if body[:1] != b"\x08":
+        return None
+
+    def varint(i):
+        n = shift = 0
+        while i < len(body) and shift < 35:
+            ch = body[i]
+            i += 1
+            n |= (ch & 0x7F) << shift
+            shift += 7
+            if not ch & 0x80:
+                return n, i
+        return None, i
+
+    _type, i = varint(1)
+    if _type is None or i >= len(body) or body[i] != 0x12:
+        return None
+    n, i = varint(i + 1)
+    cert = body[i:i + n] if n is not None else b""
+    return cert if cert and len(cert) == n else None
+
+
+def _post(url, data, headers, timeout=30):
+    try:
+        req = urllib.request.Request(url, data=data, headers=headers)
+        with open_site(req, timeout=timeout) as r:
+            body = r.read()
+            return body or None
+    except Exception:
+        return None
+
+
+class _Box:
+    __slots__ = ("type", "start", "body", "end")
+
+    def __init__(self, type_, start, body, end):
+        self.type, self.start, self.body, self.end = type_, start, body, end
+
+
+def _boxes(buf, start, end):
+    o = start
+    while o + 8 <= end:
+        size = struct.unpack(">I", buf[o:o + 4])[0]
+        typ = buf[o + 4:o + 8]
+        hdr = 8
+        if size == 1:
+            size = struct.unpack(">Q", buf[o + 8:o + 16])[0]
+            hdr = 16
+        elif size == 0:
+            size = end - o
+        if size < hdr or o + size > end:
+            break
+        yield _Box(typ, o, o + hdr, o + size)
+        o += size
+
+
+def _child(buf, s, e, name):
+    for bx in _boxes(buf, s, e):
+        if bx.type == name:
+            return bx
+
+
+def _find_box_in(data, lo, hi, name, must=None):
+    """The box called |name| anywhere in [lo, hi) - sliding a byte at a time, because
+    a sample entry's fixed fields aren't box-aligned. |must| has to be a child of it."""
+    o = lo
+    while o + 8 <= hi:
+        if data[o + 4:o + 8] == name:
+            size = struct.unpack(">I", data[o:o + 4])[0]
+            if size >= 8 and o + size <= hi \
+                    and (must is None or _child(data, o + 8, o + size, must)):
+                return _Box(name, o, o + 8, o + size)
+        o += 1
+    return None
+
+
+def _iso_secs(text):
+    """ISO-8601 duration (PT43M14.840S) as seconds."""
+    m = re.match(r"PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?((?:\d+(?:\.\d+)?)S)?$",
+                 (text or "").strip())
+    if not m:
+        return 0.0
+    h, mi, s = m.groups()
+    return float(h or 0) * 3600 + float(mi or 0) * 60 + (float(s[:-1]) if s else 0.0)
+
+
+def _mpd_tracks(mpd_url, mpd_text):
+    """A DASH manifest worked out into downloadable tracks (the hosted-CDM route
+    fetches the segments itself): for each audio/video adaptation set its segment
+    template, timescale, per-segment duration, start number and renditions, plus
+    the duration the manifest states (media segment counts derive from it).
+
+    None when the manifest isn't plain SegmentTemplate addressing - the device
+    route handles everything else.
+    """
+    if not (mpd_text or "").strip():
+        return None
+    token = mpd_url.split("fastly_token=", 1)[1].split("&", 1)[0] \
+        if "fastly_token=" in mpd_url else ""
+    dm = re.search(r'mediaPresentationDuration="([^"]+)"', mpd_text)
+    secs = _iso_secs(dm.group(1)) if dm else 0.0
+    if secs <= 0:
+        return None
+    g = re.search(r"<BaseURL>([^<]+)</BaseURL>", mpd_text)
+    gbase = g.group(1).strip() if g else mpd_url.split("?")[0]
+    if not gbase.startswith("http"):
+        gbase = mpd_url.rsplit("/", 1)[0] + "/" + gbase
+    tracks = []
+    for blk in re.finditer(r"<AdaptationSet\b.*?</AdaptationSet>", mpd_text, re.S):
+        a = blk.group(0)
+        kind = "video" if "video/mp4" in a else ("audio" if "audio/mp4" in a else None)
+        if not kind:
+            continue
+        if "SegmentTimeline" in a:
+            return None  # timeline addressing isn't supported on this route
+        st = re.search(r"<SegmentTemplate\b[^>]*>", a)
+        if not st:
+            continue
+        t = st.group(0)
+        init_t = re.search(r'initialization="([^"]+)"', t)
+        media_t = re.search(r'media="([^"]+)"', t)
+        ts = re.search(r'timescale="(\d+)"', t)
+        du = re.search(r'duration="(\d+)"', t)
+        sn = re.search(r'startNumber="(\d+)"', t)
+        if not init_t or not media_t or not ts or not du or "$Number" not in media_t.group(1):
+            continue
+        reps = []
+        for rm in re.finditer(r"<Representation\b[^>]*>", a):
+            tag = rm.group(0)
+            rid = re.search(r'id="([^"]+)"', tag)
+            if rid:
+                h = re.search(r'height="(\d+)"', tag)
+                bw = re.search(r'bandwidth="(\d+)"', tag)
+                reps.append((rid.group(1), int(h.group(1)) if h else 0,
+                             int(bw.group(1)) if bw else 0))
+        if not reps:
+            continue
+        b = re.search(r"<BaseURL>([^<]+)</BaseURL>", a)
+        base = b.group(1).strip() if b else gbase
+        if not base.startswith("http"):
+            base = mpd_url.rsplit("/", 1)[0] + "/" + base
+        tracks.append({"kind": kind, "base": base, "token": token,
+                       "init_t": init_t.group(1), "media_t": media_t.group(1),
+                       "timescale": int(ts.group(1)), "segdur": int(du.group(1)),
+                       "start": int(sn.group(1)) if sn else 1, "reps": reps})
+    if not tracks:
+        return None
+    return {"duration": secs, "tracks": tracks}
+
+
+def _dash_url(track, rid, number=None):
+    """One absolute segment URL from a track's template (the init when number is None)."""
+    t = track["init_t"] if number is None else track["media_t"]
+    u = t.replace("$RepresentationID$", rid).replace("$Bandwidth$", "0")
+    if number is not None:
+        u = re.sub(r"\$Number(?:%0(\d+)d)?\$",
+                   lambda m: ("%0" + m.group(1) + "d") % number
+                   if m.group(1) else str(number), u)
+    u = u.replace("$$", "$")
+    base = track["base"]
+    if not u.startswith("http"):
+        if u.startswith("/"):
+            m = re.match(r"(https?://[^/]+)", base)
+            u = (m.group(1) if m else "") + u
+        else:
+            u = base.rsplit("/", 1)[0] + "/" + u
+    if track["token"] and "fastly_token" not in u:
+        u += ("&" if "?" in u else "?") + "fastly_token=" + track["token"]
+    return u
+
+
+def _fetch_bytes(url, referer, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Referer": referer})
+    with open_site(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _init_track(data, want=b"encv"):
+    """The encrypted track an init segment sets up: (track id, iv size, tenc kid hex).
+
+    |want| picks the sample entry: b"encv" (video) or b"enca" (audio). The KID
+    comes back exactly as the tenc box carries it (which some writers get wrong;
+    7plus writes 0 for the iv size and a shifted kid there) - callers trust the
+    licence's key ids over it.
+    """
+    moov = _child(data, 0, len(data), b"moov")
+    if not moov:
+        raise ValueError("no moov box in the stream's init data")
+    for tk in _boxes(data, moov.body, moov.end):
+        if tk.type != b"trak":
+            continue
+        mdia = _child(data, tk.body, tk.end, b"mdia")
+        minf = _child(data, mdia.body, mdia.end, b"minf") if mdia else None
+        stbl = _child(data, minf.body, minf.end, b"stbl") if minf else None
+        stsd = _child(data, stbl.body, stbl.end, b"stsd") if stbl else None
+        if not stsd:
+            continue
+        for en in _boxes(data, stsd.body + 8, stsd.end):
+            if data[en.start + 4:en.start + 8] != want:
+                continue
+            sinf = _find_box_in(data, en.body, en.end, b"sinf", must=b"schi")
+            if not sinf:
+                break
+            schi = _child(data, sinf.body, sinf.end, b"schi")
+            tenc = _child(data, schi.body, schi.end, b"tenc") if schi else None
+            if not tenc:
+                break
+            tkhd = _child(data, tk.body, tk.end, b"tkhd")
+            track = struct.unpack(">I", data[tkhd.body + 12:tkhd.body + 16])[0] if tkhd else 0
+            body = data[tenc.body:tenc.end]
+            return track, body[5], (body[6:22].hex() if body[6:22] else None)
+    raise ValueError("the stream's init data carries no encrypted %s track"
+                     % ("video" if want == b"encv" else "audio"))
+
+
+def _clear_init(data):
+    """Un-encrypt an init segment in place: every encv/enca sample entry renamed to
+    the original fourcc its frma box names (avc1, mp4a, ...) and the sinf box
+    dropped, so decrypted samples read as a normal clear stream. Ancestor box
+    sizes are fixed up; everything else stays byte-identical."""
+    out = bytearray(data)
+    while True:
+        hit = None
+        moov = _child(out, 0, len(out), b"moov")
+        if not moov:
+            return bytes(out)
+        for tk in _boxes(out, moov.body, moov.end):
+            if tk.type != b"trak" or hit:
+                continue
+            mdia = _child(out, tk.body, tk.end, b"mdia")
+            minf = _child(out, mdia.body, mdia.end, b"minf") if mdia else None
+            stbl = _child(out, minf.body, minf.end, b"stbl") if minf else None
+            stsd = _child(out, stbl.body, stbl.end, b"stsd") if stbl else None
+            if not stsd:
+                continue
+            for en in _boxes(out, stsd.body + 8, stsd.end):
+                nm = out[en.start + 4:en.start + 8]
+                if nm not in (b"encv", b"enca"):
+                    continue
+                sinf = _find_box_in(out, en.body, en.end, b"sinf", must=b"schi")
+                if sinf:
+                    hit = ([moov, tk, mdia, minf, stbl, stsd], en, sinf, nm)
+                    break
+        if not hit:
+            return bytes(out)
+        chain, en, sinf, nm = hit
+        frma = _child(out, sinf.body, sinf.end, b"frma")
+        fresh = bytes(out[frma.body:frma.body + 4]) if frma and frma.end - frma.body >= 4 \
+            else (b"avc1" if nm == b"encv" else b"mp4a")
+        delta = sinf.end - sinf.start
+        del out[sinf.start:sinf.end]
+        out[en.start:en.start + 4] = struct.pack(
+            ">I", struct.unpack(">I", out[en.start:en.start + 4])[0] - delta)
+        out[en.start + 4:en.start + 8] = fresh
+        for bx in chain:  # every one of them starts before the sinf box
+            out[bx.start:bx.start + 4] = struct.pack(
+                ">I", struct.unpack(">I", out[bx.start:bx.start + 4])[0] - delta)
+
+
+def _segment_samples(data, track_id, iv_size):
+    """All samples of one media segment: [(offset, size, iv, subs)], the offset into
+    |data|. None when the segment doesn't parse. Follows the proven parser
+    (docs/cdm_sample.py): senc's per-sample IV size is auto-detected - the right
+    parse lands exactly on the senc box end (7plus's tenc reports iv_size 0) -
+    and the trun sizes must add up to the mdat payload."""
+    out = []
+    for bx in _boxes(data, 0, len(data)):
+        if bx.type != b"moof":
+            continue
+        traf = _child(data, bx.body, bx.end, b"traf")
+        tfhd = _child(data, traf.body, traf.end, b"tfhd") if traf else None
+        if not tfhd:
+            return None
+        if struct.unpack(">I", data[tfhd.body + 4:tfhd.body + 8])[0] != track_id:
+            continue
+        trun = _child(data, traf.body, traf.end, b"trun")
+        if not trun:
+            return None
+        fl = struct.unpack(">I", data[trun.body:trun.body + 4])[0] & 0xFFFFFF
+        n = struct.unpack(">I", data[trun.body + 4:trun.body + 8])[0]
+        p = trun.body + 8
+        doff = 0
+        if fl & 0x1:
+            doff = struct.unpack(">i", data[p:p + 4])[0]
+            p += 4
+        if fl & 0x4:
+            p += 4
+        sizes = []
+        for _ in range(n):
+            if fl & 0x100:
+                p += 4
+            if fl & 0x200:
+                sizes.append(struct.unpack(">I", data[p:p + 4])[0])
+                p += 4
+            if fl & 0x400:
+                p += 4
+            if fl & 0x800:
+                p += 4
+        senc = _child(data, traf.body, traf.end, b"senc")
+        mdat = _child(data, bx.end, len(data), b"mdat")
+        if not senc or not mdat or not sizes:
+            return None
+        sf = struct.unpack(">I", data[senc.body:senc.body + 4])[0] & 0xFFFFFF
+        sn = struct.unpack(">I", data[senc.body + 4:senc.body + 8])[0]
+        entries = None
+        # auto-detect the per-sample IV size: the correct parse lands exactly on
+        # the end of the senc box (7plus's tenc reports iv_size 0, useless as-is)
+        for cand in tuple(t for t in (iv_size, 8, 16) if t):
+            if entries is not None:
+                break
+            p2, trial, ok = senc.body + 8, [], True
+            for _ in range(sn):
+                iv = data[p2:p2 + cand]
+                p2 += cand
+                subs = None
+                if sf & 0x2:
+                    if p2 + 2 > senc.end:
+                        ok = False
+                        break
+                    cnt = struct.unpack(">H", data[p2:p2 + 2])[0]
+                    p2 += 2
+                    subs = []
+                    for _ in range(cnt):
+                        if p2 + 6 > senc.end:
+                            ok = False
+                            break
+                        c = struct.unpack(">H", data[p2:p2 + 2])[0]
+                        pr = struct.unpack(">I", data[p2 + 2:p2 + 6])[0]
+                        subs.append((c, pr))
+                        p2 += 6
+                if not ok:
+                    break
+                trial.append((iv, subs))
+            if ok and trial and p2 == senc.end:
+                entries = trial
+        if entries is None or sum(sizes) != mdat.end - mdat.body:
+            return None
+        off = bx.start + doff
+        for size, (iv, subs) in zip(sizes, entries):
+            out.append((off, size, iv, subs))
+            off += size
+    return out
+
+
+def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
+    """One encrypted sample through the hosted CDM (vtable 9). Returns the plaintext
+    bytes, or raises. The CDM handles the subsample clear runs and the AES-CTR
+    itself - the raw content key never leaves it (proven: docs/cdm_hosted_keyscan.py)."""
+    ranges = subs or [(0, len(sample))]
+    store = {}
+    db_addr, _keep = _decrypted_block(store)
+    sbuf = (c_ubyte * len(sample)).from_buffer_copy(sample)
+    kbuf = (c_ubyte * 16).from_buffer_copy(kid)
+    ivbuf = (c_ubyte * len(iv)).from_buffer_copy(iv)
+    subarr = (_Subsample * len(ranges))(*[_Subsample(int(c), int(p)) for c, p in ranges])
+    ib = _InputBuffer()
+    ib.data = cast(sbuf, c_void_p)
+    ib.data_size = len(sample)
+    ib.scheme = 1  # cenc
+    ib.key_id = cast(kbuf, c_void_p)
+    ib.key_id_size = 16
+    ib.iv = cast(ivbuf, c_void_p)
+    ib.iv_size = len(iv)
+    ib.subsamples = cast(subarr, c_void_p)
+    ib.num_subsamples = len(ranges)
+    ib.crypt = ib.skip = 0
+    ib.timestamp = seq * 1000
+    st = _vt_call(cdm, 9, c_uint, [c_void_p, c_void_p, c_void_p],
+                  cdm, cast(addressof(ib), c_void_p), c_void_p(db_addr))
+    buf_addr = store.get("buffer")
+    state = _buffer_state(host, buf_addr) if st == 0 and buf_addr else None
+    if not state:
+        raise RuntimeError("the CDM refused to decrypt a sample (status %s)" % st)
+    size = int(state.get("size") or 0)
+    plain = ctypes.string_at(cast(state["block"], c_void_p), size or state["cap"])
+    host.objects.pop(buf_addr, None)  # one Allocate per sample - don't hoard them
+    if len(plain) != len(sample):
+        raise RuntimeError("the CDM decrypted a sample to the wrong size (%d != %d)"
+                           % (len(plain), len(sample)))
+    return plain
+
+
+def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
+                    best=0, log=None, status=None, should_stop=None, limit=0):
+    """Download + decrypt a protected DASH title with the user's own browser Widevine.
+
+    Hosts the newest installed widevinecdm.dll in this process, lets it sign the
+    licence exchange with its Google-certified identity (a static .wvd can't -
+    the licence service verifies the signature), then fetches the manifest's
+    init + media segments itself and decrypts every sample through the CDM (its
+    content keys never leave it). The clear streams are written to the work dir
+    and remuxed by ffmpeg into a normal video.mp4, so the usual mux takes over.
+    Returns [video.mp4] on success, None on any failure - the caller then falls
+    back to the .wvd device route. |limit| caps the segments per track (tests).
+    """
+    log = log or (lambda m: None)
+
+    def done(msg):
+        log("%s" % msg)
+
+    host = None
+
+    def trace_tail():
+        for line in (host.trace[-14:] if host else []):
+            log("  cdm: %s" % line)
+
+    def stopped():
+        try:
+            return bool(should_stop and should_stop())
+        except Exception:
+            return False
+
+    if not IS_WIN or not pssh_b64 or not licence_url:
+        return None
+    ffmpeg = tool_path("ffmpeg")
+    if not ffmpeg:
+        return None
+    tracks = _mpd_tracks(manifest_url, mpd_text)
+    if not tracks:
+        return None
+    vids = [t for t in tracks["tracks"] if t["kind"] == "video"]
+    auds = [t for t in tracks["tracks"] if t["kind"] == "audio"]
+    if not vids or not auds:
+        return None
+    vtrack, atrack = vids[0], auds[0]
+    vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
+    if best:
+        vrep = next((r for r in vcands if r[1] <= best), vcands[-1])
+    else:
+        vrep = vcands[0]
+    arep = max(atrack["reps"], key=lambda r: r[2])
+
+    def seg_count(t):
+        if not t["segdur"] or not t["timescale"]:
+            return 0
+        total = int(round(tracks["duration"] * t["timescale"]))
+        return max(1, -(-total // t["segdur"]))
+
+    vcount, acount = seg_count(vtrack), seg_count(atrack)
+    if not vcount or not acount:
+        return None
+    if limit:
+        vcount, acount = min(vcount, limit), min(acount, limit)
+    sources = cdm_sources()
+    if not sources:
+        return None
+    label, dll_path = sources[0]
+
+    with _cdm_lock:
+        storage = None
+        cdm = None
+        vfrag = afrag = merged = None
+        ok = False
+        try:
+            log("Trying your installed browser's DRM (%s widevinecdm): it signs the "
+                "licence and decrypts the stream itself ..." % label)
+            storage = tempfile.mkdtemp(prefix="rr-cdm-")
+            import base64
+            init_data = base64.b64decode(pssh_b64)
+            origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
+            headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
+                       "Origin": origin, "Referer": origin + "/"}
+            deadline = time.time() + 120
+
+            if dll_path not in _cdm_dlls:
+                _cdm_dlls[dll_path] = ctypes.CDLL(dll_path)
+            dll = _cdm_dlls[dll_path]
+            if not _cdm_module_ready[0]:
+                dll.InitializeCdmModule_4()
+                _cdm_module_ready[0] = True
+            dll.CreateCdmInstance.restype = c_void_p
+            dll.CreateCdmInstance.argtypes = [c_int, c_char_p, c_uint, c_void_p, c_void_p]
+
+            host = _BrowserCdmHost(storage)
+            get_host = CFUNCTYPE(c_void_p, c_int, c_void_p)(host.get_cdm_host)
+            for ver in (11, 12, 10):  # 11: the layout every step here is proven against
+                cdm = dll.CreateCdmInstance(ver, b"com.widevine.alpha", 18, get_host, None)
+                if cdm:
+                    break
+            if not cdm:
+                done("The browser's Widevine CDM refused to start, so its route is out.")
+                return None
+            host.cdm = c_void_p(cdm)
+            _vt_call(cdm, 0, None, [c_void_p, c_bool, c_bool, c_bool], cdm, True, True, False)
+            while host.initialized is None and time.time() < deadline:
+                host.event.wait(0.5)
+                host.event.clear()
+            if host.initialized is not True:
+                done("The browser's Widevine CDM didn't initialise (its own DRM may be busy).")
+                return None
+
+            # service certificate first: the CDM signs against the server's certificate
+            promise = 1
+            cert_body = _post(licence_url, b"\x08\x04", headers)
+            cert = _signedmsg_cert(cert_body) if cert_body else None
+            if cert:
+                promise += 1
+                buf = (c_ubyte * len(cert)).from_buffer_copy(cert)
+                _vt_call(cdm, 2, None, [c_void_p, c_uint, c_void_p, c_uint],
+                         cdm, promise, cast(buf, c_void_p), len(cert))
+                t0 = time.time()
+                while time.time() - t0 < 10:
+                    host.event.wait(0.5)
+                    host.event.clear()
+                    with host.lock:
+                        if any(p == promise for p, *_ in host.rejects):
+                            break
+                        if promise in host.resolved:
+                            break
+
+            # create the session; CDM headers reordered InitDataType across versions,
+            # so probe the orderings live (temporary sessions first: nothing written back)
+            init = (c_ubyte * len(init_data)).from_buffer_copy(init_data)
+            won = None
+            for itype, stype, why in ((0, 0, "cenc"), (1, 0, "cenc-old"),
+                                      (0, 1, "cenc/persistent"), (1, 1, "cenc-old/persistent")):
+                promise += 1
+                _vt_call(cdm, 3, None, [c_void_p, c_uint, c_uint, c_uint, c_void_p, c_uint],
+                         cdm, promise, stype, itype, cast(init, c_void_p), len(init_data))
+                t0, got = time.time(), False
+                while time.time() - t0 < 10:
+                    host.event.wait(0.5)
+                    host.event.clear()
+                    with host.lock:
+                        if any(p == promise for p, *_ in host.rejects):
+                            break
+                        if host.messages:
+                            got = True
+                            break
+                if got:
+                    won = why
+                    break
+            if not won:
+                done("The browser's Widevine CDM wouldn't take the stream's DRM init data.")
+                trace_tail()
+                return None
+
+            # answer the CDM's messages: certificate requests, the licence challenge,
+            # and any individualization (via Google's provisioning endpoint)
+            while time.time() < deadline:
+                host.event.wait(0.5)
+                host.event.clear()
+                with host.lock:
+                    msgs, host.messages = host.messages, []
+                for sid, mtype, msg in msgs:
+                    if mtype == host.MSG_INDIVIDUALIZATION:
+                        body = _post(_CDM_PROVISION_URL, msg,
+                                     {"Content-Type": "application/octet-stream",
+                                      "User-Agent": BROWSER_UA}) \
+                            or _post(licence_url, msg, headers)
+                    else:
+                        body = _post(licence_url, msg, headers)
+                    if not body:
+                        done("The licence server didn't answer the browser's DRM request.")
+                        return None
+                    resp = (c_ubyte * len(body)).from_buffer_copy(body)
+                    promise += 1  # fresh promise: the previous one is already resolved
+                    _vt_call(cdm, 5, None, [c_void_p, c_uint, c_char_p, c_uint, c_void_p, c_uint],
+                             cdm, promise, sid.encode("utf-8"), len(sid),
+                             cast(resp, c_void_p), len(body))
+                if host.keys_ok:
+                    break
+            if not host.keys_ok:
+                done("The browser's Widevine signed the request but no keys came back.")
+                trace_tail()
+                return None
+            if not host.key_ids:
+                done("The licence came back without any content keys.")
+                return None
+            done("Your browser's Widevine (%s) signed the licence - decrypting the "
+                 "stream with it." % label)
+            kid = bytes.fromhex(host.key_ids[0])  # the licence's key id is the one that decrypts
+
+            # ---- the segments: fetch, parse, decrypt every sample, write clear fMP4 ----
+            v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/")
+            a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/")
+            vinfo, ainfo = _init_track(v_init, b"encv"), _init_track(a_init, b"enca")
+            vfrag = os.path.join(work, "video.hfrag.mp4")
+            afrag = os.path.join(work, "audio.hfrag.mp4")
+            total = float(vcount + acount)
+            done_n = [0]
+
+            def prog():
+                if status:
+                    status("Downloading", pct="%.1f%%" % (100.0 * done_n[0] / total))
+
+            for frag, raw, info, track, rid, count in (
+                    (vfrag, v_init, vinfo, vtrack, vrep[0], vcount),
+                    (afrag, a_init, ainfo, atrack, arep[0], acount)):
+                with open(frag, "wb") as f:
+                    f.write(_clear_init(raw))
+                    pending = queue.Queue(maxsize=8)
+                    got, cv = {}, threading.Condition()
+
+                    def fetcher(pend=pending, results=got, cond=cv, trk=track, r_id=rid):
+                        while True:
+                            n = pend.get()
+                            if n is None:
+                                break
+                            try:
+                                b = _fetch_bytes(_dash_url(trk, r_id, trk["start"] + n),
+                                                 origin + "/", timeout=90)
+                            except Exception as e:
+                                b = e
+                            with cond:
+                                results[n] = b
+                                cond.notify_all()
+
+                    threads = [threading.Thread(target=fetcher, daemon=True) for _ in range(4)]
+                    for th in threads:
+                        th.start()
+                    try:
+                        for n in range(count):
+                            if stopped():
+                                return None
+                            pending.put(n)  # blocks at maxsize: prefetch stays bounded
+                            with cv:
+                                end = time.time() + 180
+                                while n not in got and time.time() < end:
+                                    if stopped():
+                                        return None
+                                    cv.wait(1.0)
+                                r = got.pop(n, None)
+                            if r is None:
+                                raise RuntimeError("the %s stream's segment %d didn't arrive"
+                                                   % (track["kind"], n))
+                            if isinstance(r, Exception):
+                                if n >= count - 1 and isinstance(r, urllib.error.HTTPError) \
+                                        and getattr(r, "code", 0) == 404:
+                                    break  # the CDN says the stream ends here
+                                raise RuntimeError("the %s stream's segment %d didn't download "
+                                                   "(%s)" % (track["kind"], n, r))
+                            samples = _segment_samples(r, info[0], info[1])
+                            if not samples:
+                                raise RuntimeError("the %s stream's segment %d didn't parse as "
+                                                   "encrypted fMP4" % (track["kind"], n))
+                            buf = bytearray(r)
+                            for i, (off, size, iv, subs) in enumerate(samples):
+                                if size and iv:
+                                    buf[off:off + size] = _cdm_decrypt(cdm, host, kid,
+                                                                       bytes(buf[off:off + size]),
+                                                                       iv, subs, i)
+                            f.write(bytes(buf))
+                            done_n[0] += 1
+                            prog()
+                    finally:
+                        for th in threads:
+                            pending.put(None)
+
+            merged = os.path.join(work, "video.mp4")
+            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                                "-i", vfrag, "-i", afrag, "-c", "copy", merged],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=1800, creationflags=NO_WINDOW)
+            if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
+                raise RuntimeError("ffmpeg couldn't merge the decrypted streams: %s"
+                                   % ((r.stderr.strip().splitlines() or ["?"])[-1]))
+            ok = True
+            done("Downloaded and decrypted with your browser's Widevine (%s)." % label)
+            return [merged]
+        except Exception as e:
+            try:
+                done("The browser-DRM route didn't work: %s" % e)
+                if host:
+                    trace_tail()
+            except Exception:
+                pass
+            return None
+        finally:
+            try:
+                if cdm and host:
+                    with host.lock:
+                        host.closing = True
+                    for tmr in list(host.timers):
+                        tmr.cancel()
+                    sid = host.session_id or ""
+                    if sid:
+                        _vt_call(cdm, 6, None, [c_void_p, c_uint, c_char_p, c_uint],
+                                 cdm, 99, sid.encode("utf-8"), len(sid))
+                    _vt_call(cdm, 19, None, [c_void_p], cdm)  # Destroy
+            except Exception:
+                pass
+            for p in (vfrag, afrag):
+                if p:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+            if not ok and merged:
+                try:
+                    os.remove(merged)
+                except OSError:
+                    pass
+            if storage:
+                shutil.rmtree(storage, ignore_errors=True)
 
 
 def fetch_text_tracks(tracks, work, ffmpeg, log, page_url=None):
@@ -7896,24 +9010,17 @@ class App:
 
         # 2b. A DRM-protected episode: get its real ladder, init data and content keys up front,
         # so everything after this downloads through the protected route.
-        keys_file = protected_src = None
+        keys_file = protected_src = licence = None
         if prot:
             status("Reading protected stream", pct="")
             protected_src = seven_renditions(prot["source"].get("src"), url)
-            pssh, pheights = mpd_pssh_and_heights(protected_src, url)
+            pssh, pheights, mpd_text = mpd_pssh_and_heights(protected_src, url)
             if pheights:
                 heights = pheights
             if not pssh:
                 self.log("The protected stream carries no DRM init data (PSSH) - can't ask for a licence.")
                 return "Failed", 0, "DRM-protected, no PSSH"
-            status("Getting keys", pct="")
-            keys = widevine_keys(pssh, prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"],
-                                 self.log, url)
-            if not keys:
-                return "Failed", 0, "DRM-protected and no Widevine key"
-            keys_file = os.path.join(work, "widevine-keys.txt")
-            with open(keys_file, "w", encoding="utf-8") as fh:
-                fh.write(keys)
+            licence = prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"]
 
         if heights:
             self.log("Picture sizes on offer: %s" % ", ".join("%dp" % h for h in heights))
@@ -7939,9 +9046,8 @@ class App:
             self.log("Tip: %s downloads best with N_m3u8DL-RE (Tools > Get N_m3u8DL-RE). "
                      "Using yt-dlp for now." % r["name"])
         if protected_src:
-            if not nm:
-                self.log("N_m3u8DL-RE is needed to download a protected stream (Tools > Get N_m3u8DL-RE).")
-                return "Failed", 0, "DRM-protected, N_m3u8DL-RE missing"
+            # the browser-DRM route below doesn't need N_m3u8DL-RE - it only comes
+            # in as the fallback when that route can't run
             tries.insert(0, ("protected stream", protected_src))
         elif nm and manifest:
             tries.insert(0, ("N_m3u8DL-RE", manifest))
@@ -7958,30 +9064,56 @@ class App:
             self.log("Downloading with N_m3u8DL-RE ..." if label == "N_m3u8DL-RE" else "Downloading the %s ..." % label)
             status("Downloading", pct="")
             if label == "N_m3u8DL-RE" or label == "protected stream":
-                args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
-                        os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
-                        "--disable-update-check", "--thread-count", o.get("frags") or "4",
-                        "--sub-format", "SRT"] + (["--max-speed", o["rate"].strip()] if o.get("rate", "").strip() else [])
-                ff = tool_path("ffmpeg")
-                if ff:
-                    args += ["--ffmpeg-binary-path", ff]
-                if keys_file:
-                    args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
-                p = proxy_for(src)
-                if p:
-                    args += ["--use-system-proxy", "false", "--custom-proxy", p]
-                last = [0.0]
-
-                def on_pct(v):
-                    if abs(v - last[0]) >= 0.5 or v >= 100:
-                        last[0] = v
-                        status("Downloading", pct="%.1f%%" % v)
+                code = None
                 if label == "protected stream":
-                    # captured, not the console window: the window swallows errors and its
-                    # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
-                    code = run_nm3u8_captured(args, self.log, on_pct, self._set_proc)
-                else:
-                    code = run_nm3u8(args, self.log, on_pct, self._set_proc)
+                    # the per-user route first: the user's own browser Widevine signs
+                    # the licence and decrypts every sample itself - no device files
+                    # needed. Device files (bin\widevine) stay as the fallback.
+                    status("Downloading (browser DRM)", pct="")
+                    if hosted_download(pssh, licence, protected_src, mpd_text, url, work,
+                                       best, self.log, status, lambda: self.stop_flag):
+                        code = 0
+                    else:
+                        status("Getting keys", pct="")
+                        keys = widevine_keys(pssh, licence, self.log, url)
+                        if keys:
+                            keys_file = os.path.join(work, "widevine-keys.txt")
+                            with open(keys_file, "w", encoding="utf-8") as fh:
+                                fh.write(keys)
+                        else:
+                            self.log("No Widevine keys for the protected stream (no device "
+                                     "file and the browser route didn't work).")
+                            code = 1
+                if code is None:
+                    if not nm:
+                        self.log("N_m3u8DL-RE is needed to download a protected stream "
+                                 "(Tools > Get N_m3u8DL-RE).")
+                        code = 1
+                    else:
+                        args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
+                                os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
+                                "--disable-update-check", "--thread-count", o.get("frags") or "4",
+                                "--sub-format", "SRT"] + (["--max-speed", o["rate"].strip()] if o.get("rate", "").strip() else [])
+                        ff = tool_path("ffmpeg")
+                        if ff:
+                            args += ["--ffmpeg-binary-path", ff]
+                        if keys_file:
+                            args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
+                        p = proxy_for(src)
+                        if p:
+                            args += ["--use-system-proxy", "false", "--custom-proxy", p]
+                        last = [0.0]
+
+                        def on_pct(v):
+                            if abs(v - last[0]) >= 0.5 or v >= 100:
+                                last[0] = v
+                                status("Downloading", pct="%.1f%%" % v)
+                        if label == "protected stream":
+                            # captured, not the console window: the window swallows errors and its
+                            # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
+                            code = run_nm3u8_captured(args, self.log, on_pct, self._set_proc)
+                        else:
+                            code = run_nm3u8(args, self.log, on_pct, self._set_proc)
             else:
                 args = [exe, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
                         "--progress-template", PROG_TEMPLATE, "--windows-filenames",

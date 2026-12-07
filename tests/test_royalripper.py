@@ -636,5 +636,202 @@ class ScaleMathTests(unittest.TestCase):
         self.assertAlmostEqual(rr._registry_dpi_scale(), applied / 96.0)
 
 
+def _mkbox(typ, payload):
+    return struct.pack(">I", 8 + len(payload)) + typ + payload
+
+
+def _mkfull(typ, flags, version, payload):
+    return _mkbox(typ, bytes([version]) + flags.to_bytes(3, "big") + payload)
+
+
+KID = bytes(range(16))
+
+
+def _mk_init(track_id=1, iv_size=8):
+    """A minimal encrypted init segment: one encv (avc1) and one enca (mp4a) track."""
+    def entry(fourcc, fresh):
+        tenc = _mkfull(b"tenc", 0, 1, bytes([1, iv_size]) + KID)
+        sinf = _mkbox(b"sinf", _mkbox(b"schi", tenc))
+        return _mkbox(fourcc, b"\x00" * 6 + b"\x00\x01" + _mkbox(b"frma", fresh) + sinf)
+
+    def trak(tid, fourcc, fresh):
+        tkhd = _mkfull(b"tkhd", 3, 0, b"\x00" * 8 + struct.pack(">I", tid) + b"\x00" * 60)
+        stsd = _mkfull(b"stsd", 0, 0, struct.pack(">I", 1) + entry(fourcc, fresh))
+        return _mkbox(b"trak", tkhd + _mkbox(b"mdia", _mkbox(b"minf", _mkbox(b"stbl", stsd))))
+
+    return _mkbox(b"moov", trak(track_id, b"encv", b"avc1") + trak(track_id + 1, b"enca", b"mp4a"))
+
+
+def _mk_seg(track_id, samples, shorten_mdat=0):
+    """A minimal media segment: moof(traf(tfhd+trun+senc)) + mdat.
+
+    samples: [(iv8, subs_or_None, payload)] where subs are (clear, protected) pairs.
+    |shorten_mdat| trims the mdat payload to break the sizes-sum check on purpose.
+    """
+    sizes = [len(p) for _iv, _subs, p in samples]
+    payload = b"".join(p for _iv, _subs, p in samples)[:sum(sizes) - shorten_mdat]
+    tfhd = _mkfull(b"tfhd", 0, 0, struct.pack(">I", track_id))
+    trun = _mkfull(b"trun", 0x201, 0, struct.pack(">I", len(samples))
+                   + struct.pack(">i", 0) + b"".join(struct.pack(">I", s) for s in sizes))
+    senc = _mkfull(b"senc", 2, 0, struct.pack(">I", len(samples)) + b"".join(
+        iv + (struct.pack(">H", len(subs))
+              + b"".join(struct.pack(">HI", c, p) for c, p in subs) if subs is not None
+              else struct.pack(">H", 0))
+        for iv, subs, _p in samples))
+    traf = _mkbox(b"traf", tfhd + trun + senc)
+    moof = _mkbox(b"moof", traf)
+    # trun's data_offset points from the moof start to the mdat payload
+    doff = len(moof) + 8
+    trun = _mkfull(b"trun", 0x201, 0, struct.pack(">I", len(samples)) + struct.pack(">i", doff)
+                   + b"".join(struct.pack(">I", s) for s in sizes))
+    traf = _mkbox(b"traf", tfhd + trun + senc)
+    moof = _mkbox(b"moof", traf)
+    return moof + _mkbox(b"mdat", payload)
+
+
+MPD_URL = "https://manifest.prod.boltdns.net/manifest/vos/v1/abc/manifest.mpd?fastly_token=tok123"
+MPD = """<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT1M">
+ <Period>
+  <BaseURL>https://cdn.example.com/media/v1/dash/live/cenc/1/2/</BaseURL>
+  <AdaptationSet mimeType="video/mp4">
+   <SegmentTemplate timescale="25" duration="50" startNumber="0"
+    initialization="$RepresentationID$/init.m4f" media="$RepresentationID$/1x/segment$Number$.m4f"/>
+   <Representation id="v720" height="720" bandwidth="2000000"/>
+   <Representation id="v1080" height="1080" bandwidth="4000000"/>
+  </AdaptationSet>
+  <AdaptationSet mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" startNumber="1"
+    initialization="$RepresentationID$/init.m4f" media="$RepresentationID$/1x/segment$Number$.m4f"/>
+   <Representation id="a128" bandwidth="128000"/>
+  </AdaptationSet>
+ </Period>
+</MPD>
+"""
+
+
+class IsoSecsTests(unittest.TestCase):
+    def test_reference_durations(self):
+        self.assertAlmostEqual(rr._iso_secs("PT43M14.840S"), 2594.84, places=3)
+        self.assertEqual(rr._iso_secs("PT2H"), 7200.0)
+        self.assertEqual(rr._iso_secs("PT1M"), 60.0)
+        self.assertEqual(rr._iso_secs("PT1H30M5.5S"), 5405.5)
+        self.assertEqual(rr._iso_secs("PT90S"), 90.0)
+
+    def test_nonsense_is_zero_not_crashes(self):
+        for junk in ("", None, "P1D", "garbage", "PT"):
+            self.assertEqual(rr._iso_secs(junk), 0.0, junk)
+
+
+class MpdTracksTests(unittest.TestCase):
+    def test_parses_both_tracks_and_counts(self):
+        t = rr._mpd_tracks(MPD_URL, MPD)
+        self.assertIsNotNone(t)
+        vids = [x for x in t["tracks"] if x["kind"] == "video"]
+        auds = [x for x in t["tracks"] if x["kind"] == "audio"]
+        self.assertEqual(len(vids), 1)
+        self.assertEqual(len(auds), 1)
+        v, a = vids[0], auds[0]
+        self.assertEqual(sorted(r[1] for r in v["reps"]), [720, 1080])
+        self.assertEqual((v["segdur"], v["timescale"]), (50, 25))
+        self.assertEqual((a["segdur"], a["timescale"]), (96000, 48000))
+        self.assertEqual((v["start"], a["start"]), (0, 1))
+        self.assertEqual(t["duration"], 60.0)
+        # exactly 60 s of both: 1500/50 and 2880000/96000
+        self.assertEqual(-(-int(round(60 * v["timescale"])) // v["segdur"]), 30)
+        self.assertEqual(-(-int(round(60 * a["timescale"])) // a["segdur"]), 30)
+
+    def test_url_fills_templates_tokens_and_number_width(self):
+        t = rr._mpd_tracks(MPD_URL, MPD)
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        init = rr._dash_url(v, "v720")
+        self.assertEqual(init, "https://cdn.example.com/media/v1/dash/live/cenc/1/2/"
+                               "v720/init.m4f?fastly_token=tok123")
+        seg = rr._dash_url(v, "v720", 5)
+        self.assertEqual(seg, "https://cdn.example.com/media/v1/dash/live/cenc/1/2/"
+                              "v720/1x/segment5.m4f?fastly_token=tok123")
+        self.assertNotIn("$", seg)
+
+    def test_number_width_directive(self):
+        t = {"base": "https://cdn.example.com/x/", "token": "",
+             "init_t": "$RepresentationID$/init.m4f",
+             "media_t": "$RepresentationID$/seg$Number%04d$.m4f",
+             "timescale": 1, "segdur": 1, "start": 1, "reps": []}
+        self.assertEqual(rr._dash_url(t, "v1", 5), "https://cdn.example.com/x/v1/seg0005.m4f")
+
+    def test_timeline_and_missing_duration_fall_back_to_none(self):
+        tl = MPD.replace('<Representation id="v720"', '<SegmentTimeline/><Representation id="v720"', 1)
+        self.assertIsNone(rr._mpd_tracks(MPD_URL, tl))
+        self.assertIsNone(rr._mpd_tracks(MPD_URL, re.sub(r' mediaPresentationDuration="[^"]*"', "", MPD)))
+        self.assertIsNone(rr._mpd_tracks(MPD_URL, ""))
+        self.assertIsNone(rr._mpd_tracks(MPD_URL, None))
+
+
+class Fmp4TrackTests(unittest.TestCase):
+    def setUp(self):
+        self.init = _mk_init(track_id=1, iv_size=8)
+
+    def test_init_track_reads_tenc(self):
+        track, iv_size, kid = rr._init_track(self.init, b"encv")
+        self.assertEqual(track, 1)
+        self.assertEqual(iv_size, 8)
+        self.assertEqual(kid, KID.hex())
+        audio, _ivs, _kid = rr._init_track(self.init, b"enca")
+        self.assertEqual(audio, 2)
+
+    def test_clear_init_renames_and_strips_signalling(self):
+        clear = rr._clear_init(self.init)
+        self.assertNotIn(b"encv", clear)
+        self.assertNotIn(b"enca", clear)
+        self.assertNotIn(b"sinf", clear)
+        self.assertNotIn(b"tenc", clear)
+        self.assertIn(b"avc1", clear)
+        self.assertIn(b"mp4a", clear)
+        # box sizes still chain exactly to the end
+        o = 0
+        while o + 8 <= len(clear):
+            size = struct.unpack(">I", clear[o:o + 4])[0]
+            self.assertGreaterEqual(size, 8)
+            self.assertLessEqual(o + size, len(clear))
+            o += size
+        self.assertEqual(o, len(clear))
+        with self.assertRaises(ValueError):
+            rr._init_track(clear, b"encv")
+        with self.assertRaises(ValueError):
+            rr._init_track(clear, b"enca")
+
+    def test_clear_init_is_idempotent(self):
+        once = rr._clear_init(self.init)
+        self.assertEqual(rr._clear_init(once), once)
+
+    def test_segment_samples_match_the_built_truth(self):
+        samples = [(b"IVIVIVIV", [(4, 16)], bytes(range(4)) + bytes(16)),
+                   (b"JUJUJUJU", None, bytes(12)),
+                   (b"KAKAKAKA", [(0, 10)], bytes(10))]
+        seg = _mk_seg(1, samples)
+        got = rr._segment_samples(seg, 1, 0)  # iv_size 0: forces the auto-detect
+        self.assertIsNotNone(got)
+        self.assertEqual(len(got), len(samples))
+        # the first sample sits at the mdat payload start; the rest follow contiguously
+        moof_end = [b.end for b in rr._boxes(seg, 0, len(seg)) if b.type == b"moof"][0]
+        mdat_body = [b.body for b in rr._boxes(seg, moof_end, len(seg)) if b.type == b"mdat"][0]
+        off = mdat_body
+        for (iv, subs, payload), (goff, gsize, giv, gsubs) in zip(samples, got):
+            self.assertEqual(goff, off)
+            self.assertEqual(gsize, len(payload))
+            self.assertEqual(giv, iv)
+            self.assertEqual([tuple(x) for x in (gsubs or [])], [tuple(x) for x in (subs or [])])
+            self.assertEqual(seg[goff:goff + gsize], payload)
+            off += gsize
+        self.assertEqual(off, len(seg))  # the samples tile the whole mdat payload
+
+    def test_segment_samples_skip_other_tracks_and_reject_bad_mdat(self):
+        samples = [(b"IVIVIVIV", None, bytes(12))]
+        seg = _mk_seg(1, samples)
+        self.assertEqual(rr._segment_samples(seg, 555, 0), [])
+        self.assertIsNone(rr._segment_samples(_mk_seg(1, samples, shorten_mdat=3), 1, 0))
+        self.assertFalse(rr._segment_samples(b"", 1, 0))  # no moofs at all
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
