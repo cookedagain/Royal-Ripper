@@ -29,7 +29,8 @@ echo This happens once and takes a few minutes. Please wait ...
 echo.
 call :findpython
 if not defined PY call :getpython
-if not defined PY goto nopython
+if not defined PY call :nopython
+if errorlevel 1 exit /b 1
 %PY% royalripper.py --build
 if errorlevel 1 goto rebuild_failed
 :runexe
@@ -45,7 +46,8 @@ goto runpy_found
 :runpy
 call :findpython
 if not defined PYW call :getpython
-if not defined PYW goto nopython
+if not defined PYW call :nopython
+if errorlevel 1 exit /b 1
 :runpy_found
 start "" %PYW% "royalripper.py"
 exit /b 0
@@ -53,14 +55,43 @@ exit /b 0
 :setup
 call :findpython
 if not defined PY call :getpython
-if not defined PY goto nopython
+if not defined PY call :nopython
+if errorlevel 1 exit /b 1
 exit /b 0
 
 :nopython
 echo.
-echo Couldn't set up Python automatically. Check the internet connection and run this again,
-echo or install Python from https://www.python.org/downloads/ (keep "tcl/tk" ticked).
-pause
+echo Couldn't set up Python automatically. Check your internet connection.
+choice /c RIQ /n /m "Press [R] to try the download again, [I] to install Python on this PC, or [Q] to quit: "
+if errorlevel 3 exit /b 1
+if errorlevel 2 goto installpython
+call :getpython
+if not defined PY goto nopython
+exit /b 0
+
+:installpython
+echo.
+echo Downloading the Python installer from python.org ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $o=$env:TEMP+'\python-setup.exe'; Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $o -UseBasicParsing"
+if errorlevel 1 goto installpython_fail
+echo Installing Python for the current user (no admin needed, takes about a minute) ...
+start /wait "" "%TEMP%\python-setup.exe" /quiet InstallAllUsers=0 PrependPath=1 Include_test=0
+if errorlevel 1 goto installpython_fail
+del "%TEMP%\python-setup.exe" >nul 2>nul
+set "SYSPY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if not exist "%SYSPY%" goto installpython_fail
+"%SYSPY%" -c "import tkinter" >nul 2>nul
+if errorlevel 1 goto installpython_fail
+set "PY=%SYSPY%"
+set "PYW=%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe"
+echo Python is installed and ready.
+exit /b 0
+
+:installpython_fail
+del "%TEMP%\python-setup.exe" >nul 2>nul
+echo.
+echo Installing Python didn't work. You can install it yourself from
+echo https://www.python.org/downloads/ (keep "tcl/tk" ticked), then run this again.
 exit /b 1
 
 :findpython
