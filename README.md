@@ -5,9 +5,10 @@
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
-from 1.1.4 the window fits any screen and Windows scaling, and from 1.1.5 protected 7plus needs no
-device file, and from 1.1.7 downloads follow the Container setting - MP4 by default -
-see [New in 1.1.7](#new-in-117).
+from 1.1.4 the window fits any screen and Windows scaling, from 1.1.5 protected 7plus needs no device
+file, from 1.1.7 downloads follow the Container setting - MP4 by default - and from 1.1.8 a finished
+download is checked over and retried by itself when it fails for a passing reason -
+see [New in 1.1.8](#new-in-118).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -19,6 +20,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.1.8](#new-in-118) ·
 [New in 1.1.7](#new-in-117) ·
 [New in 1.1.4](#new-in-114) ·
 [New in 1.1.3](#new-in-113) ·
@@ -42,6 +44,29 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.1.8
+
+- **A finished download is now checked before it's called Done.** After every download,
+  ffprobe reads the file back; if a file has no readable duration (a download that
+  silently truncated), it's downloaded once more automatically instead of shipping a
+  broken file, and if the second copy still doesn't check out the row says so plainly.
+- **One automatic retry for failures that clear themselves.** A download that failed
+  because a file was briefly locked (the "WinError 32" crash, usually the antivirus
+  finishing its scan) or a network hiccup (timeout, connection reset, 5xx) now retries
+  itself once, with a short wait, instead of marking the row Failed. Resumes where it
+  left off; you can still Retry by hand for anything else.
+- **SBS: signed-in sessions that expire no longer fail the download.** If SBS answers
+  "only available for registered users" even though browser cookies were sent - the saved
+  session has expired - the download retries once without them (SBS lets anonymous
+  downloads through at standard quality) instead of failing.
+- **Half the first-run ffmpeg download.** The first run now fetches gyan.dev's
+  "essentials" build (about 114 MB instead of 196 MB). It carries every codec the app
+  uses - stream copy, mov_text/srt subtitles, x264 encoding, thumbnails - and BtbN's full
+  build remains as the fallback source. Existing installs are untouched.
+- **Quieter log.** yt-dlp's "Ignoring subtitle tracks found in the HLS manifest" warning
+  no longer prints on every ABC iView download; Royal Ripper fetches subtitles itself.
+- Housekeeping: the offline suite still passes, now 82 tests.
 
 ## New in 1.1.7
 
@@ -311,7 +336,7 @@ this instead of Add to queue: tick just the episodes (or shows) you want.
 - **Skip already downloaded** - remembers finished items in archive.txt
 - **File naming** - includes "Plex / Jellyfin": `TV Shows\Show\Season 01\Show - S01E01 - Title`,
   `Movies\Title (Year)\Title (Year)`, `Audio\Show\Title`
-- **Speed limit, Fragments at once** (4 default; 8-16 faster), **Use aria2c, AU site recipes**
+- **Speed limit, Fragments at once** (4 default; 8-32 faster), **Use aria2c, AU site recipes**
 - **Ask if below** (720p default) - before an AU-channel download starts, the log says what
   you'll get ("About to download: ... | 720p | 7plus signed-in stream"). If
   it's below this, a box asks: Download anyway or Skip (tick "same for the
@@ -361,9 +386,11 @@ iView, 10, SBS, 7plus and 9Now are handled the way the Tas Rip Pack did it:
 - 7plus protected episodes use your browser's own Widevine (New in 1.1.5); N_m3u8DL-RE stays as the fallback
 - season / series URLs and 10 show pages are split into one row per episode
 
-These downloads are always saved as MKV (only MKV keeps the subtitle flags), built with
-mkvmerge like the pack did (ffmpeg if mkvmerge isn't there; switch in Tools & engines).
-Subtitles ffmpeg can't convert (DFXP/TTML) are converted with SubtitleEdit.
+These downloads follow the Container setting: MP4 by default (subtitles as mov_text
+tracks), MKV if you pick it - built with mkvmerge like the pack did, ffmpeg if mkvmerge
+isn't there (switch in Tools & engines). `webm` on recipe sites saves MKV, because these
+streams don't fit webm without re-encoding (New in 1.1.7). Subtitles ffmpeg can't convert
+(DFXP/TTML) are converted with SubtitleEdit.
 
 ## Record live TV
 
