@@ -4432,6 +4432,76 @@ def _nz_text_tracks(subs, default_lang="en"):
     return out
 
 
+# ---------------------------------------------------------------- resilient DNS
+# Some networks (and some VPN tunnels) filter or break ordinary DNS lookups. When the
+# system resolver refuses a name, the app asks two public DoH resolvers over HTTPS
+# instead - their own addresses are IP literals, so that lookup can never recurse.
+_DOH_RESOLVERS = ["https://1.1.1.1/dns-query?name=%s&type=A",
+                  "https://8.8.8.8/resolve?name=%s&type=A"]
+_doh_cache = {}          # host -> (expires, [ip, ...])
+_doh_state = {"on": False, "orig": None, "busy": False}
+
+
+def _doh_query(template, host):
+    """One DoH JSON lookup. -> the IPv4 answers, [] for 'no such address'."""
+    req = urllib.request.Request(template % host,
+                                 headers={"accept": "application/dns-json",
+                                          "User-Agent": "%s/%s" % (APP_ID, VERSION)})
+    with open_site(req, timeout=10) as r:
+        answer = (json.loads(r.read().decode("utf-8", "replace")).get("Answer")) or []
+    return [a["data"] for a in answer if a.get("type") == 1]
+
+
+def doh_resolve(host):
+    """The addresses for host via the public DoH resolvers (the system resolver already
+    said no). -> [] when they don't know it either; results are cached for a bit."""
+    host = (host or "").strip().strip(".").lower()
+    if not host or _doh_state["busy"]:
+        return []
+    hit = _doh_cache.get(host)
+    if hit and hit[0] > time.time():
+        return list(hit[1])
+    _doh_state["busy"] = True
+    try:
+        for template in _DOH_RESOLVERS:
+            try:
+                ips = _doh_query(template, host)
+            except Exception:
+                continue
+            if ips:
+                _doh_cache[host] = (time.time() + 300, list(ips))
+                return list(ips)
+        _doh_cache[host] = (time.time() + 60, [])  # nobody knows it - don't hammer them
+        return []
+    finally:
+        _doh_state["busy"] = False
+
+
+def _install_doh_fallback():
+    """Route every failed system lookup through doh_resolve first. Harmless when DNS
+    works (the fallback only runs after a gaierror), and it's what lets the app keep
+    working inside networks that filter names out."""
+    if _doh_state["on"]:
+        return
+    _doh_state["orig"] = socket.getaddrinfo
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        try:
+            return _doh_state["orig"](host, port, *args, **kwargs)
+        except socket.gaierror:
+            ips = doh_resolve(host)
+            if not ips:
+                raise
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     (ip, port if isinstance(port, int) else 0)) for ip in ips]
+
+    socket.getaddrinfo = getaddrinfo
+    _doh_state["on"] = True
+
+
+_install_doh_fallback()
+
+
 # ------------------------------------------------------------- the free NZ route
 # A bundled Tor that exits in New Zealand, so TVNZ+ can work with no VPN and no
 # proxy setup at all. TVNZ's CloudFront firewall currently refuses known Tor exits

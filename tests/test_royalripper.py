@@ -2262,5 +2262,82 @@ class TorRouteTests(unittest.TestCase):
         self.assertEqual(rr.nz_route_failure_message(rr.NZError("sign-in ran out"), "tor"), "")
 
 
+class DohTests(unittest.TestCase):
+    """When the system resolver refuses a name (filtered networks, some VPN tunnels),
+    the app falls back to public DoH - over IP-literal endpoints, so it can't recurse."""
+
+    def setUp(self):
+        self._cache = dict(rr._doh_cache)
+        self.addCleanup(rr._doh_cache.clear)
+        self.addCleanup(rr._doh_cache.update, self._cache)
+        self.addCleanup(setattr, rr, "_doh_query", rr._doh_query)
+
+    def test_the_doh_endpoints_are_ip_literals(self):
+        for template in rr._DOH_RESOLVERS:
+            host = template.split("//", 1)[1].split("/", 1)[0]
+            self.assertRegex(host, r"^\d+\.\d+\.\d+\.\d+$")
+
+    def test_doh_resolve_uses_the_second_resolver_when_the_first_dies(self):
+        calls = []
+        rr._doh_query = lambda template, host: calls.append(template) or (
+            [] if "1.1.1.1" in template else ["1.2.3.4", "5.6.7.8"])
+        self.assertEqual(rr.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
+        self.assertEqual(rr.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
+        self.assertEqual(len(calls), 2)  # the second ask came from the cache
+
+    def test_nxdomain_is_cached_so_the_resolvers_arent_hammered(self):
+        calls = []
+        rr._doh_query = lambda template, host: calls.append(1) or []
+        self.assertEqual(rr.doh_resolve("gone.example"), [])
+        self.assertEqual(rr.doh_resolve("gone.example"), [])
+        self.assertEqual(len(calls), 2)
+
+    def test_blank_or_busy_lookups_answer_nothing(self):
+        self.assertEqual(rr.doh_resolve(""), [])
+        self.assertEqual(rr.doh_resolve(None), [])
+        rr._doh_state["busy"] = True
+        try:
+            self.assertEqual(rr.doh_resolve("x.example"), [])
+        finally:
+            rr._doh_state["busy"] = False
+
+    def test_a_failed_lookup_falls_back_to_doh(self):
+        import socket as socket_mod
+        real_orig, real_resolve = rr._doh_state["orig"], rr.doh_resolve
+        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
+        def refused(host, port, *a, **kw):
+            raise socket_mod.gaierror(11001, "lookup failed")
+        rr._doh_state["orig"] = refused
+        rr.doh_resolve = lambda host: ["203.0.113.9"]
+        answer = socket_mod.getaddrinfo("blocked.example", 443)
+        self.assertEqual(answer[0][4][0], "203.0.113.9")
+        self.assertEqual(answer[0][4][1], 443)
+
+    def test_a_dohless_failure_still_raises(self):
+        import socket as socket_mod
+        real_orig, real_resolve = rr._doh_state["orig"], rr.doh_resolve
+        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
+        def refused(host, port, *a, **kw):
+            raise socket_mod.gaierror(11001, "lookup failed")
+        rr._doh_state["orig"] = refused
+        rr.doh_resolve = lambda host: []
+        with self.assertRaises(socket_mod.gaierror):
+            socket_mod.getaddrinfo("still-broken.example", 443)
+
+    def test_a_working_resolver_is_untouched(self):
+        import socket
+        real_orig = rr._doh_state["orig"]
+        asked = []
+        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
+        def fine(host, port, *a, **kw):
+            asked.append(host)
+            return real_orig(host, port, *a, **kw)
+        rr._doh_state["orig"] = fine
+        socket.getaddrinfo("localhost", 0)
+        self.assertEqual(asked, ["localhost"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
