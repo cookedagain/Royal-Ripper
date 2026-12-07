@@ -44,7 +44,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"

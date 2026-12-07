@@ -6,8 +6,8 @@ A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
 from 1.1.4 the window fits any screen and Windows scaling, and from 1.1.5 protected 7plus needs no
-device file, and from 1.1.6 downloads follow the Container setting - MP4 by default -
-see [New in 1.1.6](#new-in-116).
+device file, and from 1.1.7 downloads follow the Container setting - MP4 by default -
+see [New in 1.1.7](#new-in-117).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -19,7 +19,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
-[New in 1.1.6](#new-in-116) ·
+[New in 1.1.7](#new-in-117) ·
 [New in 1.1.4](#new-in-114) ·
 [New in 1.1.3](#new-in-113) ·
 [New in 1.1.2](#new-in-112) ·
@@ -43,7 +43,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Test channels](#test-channels) ·
 [Problems](#problems)
 
-## New in 1.1.6
+## New in 1.1.7
 
 - **MP4 by default, MKV on request.** The Container setting was being ignored by the
   Australian-site recipes: they always saved `.mkv` no matter what the dropdown said.
