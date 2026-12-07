@@ -824,6 +824,42 @@ def _replace_when_free(src, dest, tries=8, wait=1):
             time.sleep(wait)
 
 
+# One automatic retry is worth it for failures that usually clear themselves: a file the
+# antivirus held for a moment, a network hiccup, SBS refusing a stale cookie session.
+FILELOCK_TEXT = re.compile(r"being used by another process|winerror 32|permission denied|"
+                           r"error opening file|unable to rename|failed to rename", re.I)
+NET_RETRY_TEXT = re.compile(r"timed out|timeout|connection reset|connection refused|"
+                            r"unable to download webpage|temporary failure|getaddrinfo failed|"
+                            r"http error 5\d\d|remote end closed|no connection could be made|"
+                            r"winerror 10054|winerror 10060|network is down", re.I)
+SBS_REGISTERED_TEXT = re.compile(r"only available for registered users", re.I)
+
+
+def verify_media(files, log=lambda t: None):
+    """ffprobe the finished files: a download that silently truncated still muxes but stops
+    part-way through playback. -> the media files that don't look complete ([] = all good)."""
+    ffprobe = tool_path("ffprobe")
+    if not ffprobe:
+        return []
+    bad = []
+    for f in files:
+        if not f or os.path.splitext(f)[1].lower() not in MEDIA_EXTS:
+            continue
+        ok = False
+        try:
+            r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                                "-of", "json", f], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=120)
+            d = (json.loads(r.stdout or "{}").get("format") or {}).get("duration")
+            ok = r.returncode == 0 and d and float(d) > 0
+        except Exception:
+            ok = False
+        if not ok:
+            log("%s doesn't look complete (no readable duration)." % os.path.basename(f))
+            bad.append(f)
+    return bad
+
+
 def mux_pack(ffmpeg, media, subs, out, meta):
     """Mux like the Tas Rip Pack: video + audio (English), subtitles tagged and titled, forced
     subtitles flagged forced, none switched on by default. Streams are copied, never re-encoded.
@@ -8767,6 +8803,45 @@ class App:
                             self.log("Still failing the security check. If the error says 'expired' or "
                                      "'not yet valid', fix this PC's date and time. Otherwise turn off "
                                      "your antivirus's HTTPS/web scanning for a moment and try again.")
+                    text = "\n".join(self.item_lines or [])
+                    if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
+                        self.log("A file was briefly locked (often the antivirus finishing its scan) - "
+                                 "trying the download once more; it resumes where it left off.")
+                        self.cert_failed = False
+                        result, errors, *extra = self._run_item(exe, iid, item)
+                        label = extra[0] if extra else None
+                    elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
+                        self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
+                        for _ in range(24):
+                            if self.stop_flag:
+                                break
+                            time.sleep(0.5)
+                        self.cert_failed = False
+                        result, errors, *extra = self._run_item(exe, iid, item)
+                        label = extra[0] if extra else None
+                    elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
+                          and SBS_REGISTERED_TEXT.search(text)
+                          and item["opts"].get("cookies", "None") != "None"):
+                        self.log("SBS says this needs a signed-in account even though cookies were sent "
+                                 "(the saved session may have expired) - trying once without them ...")
+                        saved_cookies = item["opts"].get("cookies", "None")
+                        item["opts"]["cookies"] = "None"
+                        self.cert_failed = False
+                        result, errors, *extra = self._run_item(exe, iid, item)
+                        label = extra[0] if extra else None
+                        item["opts"]["cookies"] = saved_cookies
+                    if result == "Done" and not self.stop_flag:
+                        bad = verify_media(item.get("files") or [], self.log)
+                        if bad and not self.stop_flag:
+                            self.log("%s may be incomplete - downloading once more ..." %
+                                     ", ".join(os.path.basename(b) for b in bad))
+                            self.cert_failed = False
+                            result, errors, *extra = self._run_item(exe, iid, item)
+                            label = extra[0] if extra else None
+                            if result == "Done" and verify_media(item.get("files") or [], self.log):
+                                result = "Failed"
+                                label = ("The downloaded file doesn't check out (it may be incomplete) "
+                                         "- Retry to try again")
                     if result == "Done" and not self.stop_flag:
                         result, label = self._encode_item(iid, item, label)
                     if result == "Done":

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -935,6 +936,52 @@ class InstallSelfCheckTests(unittest.TestCase):
         with open(self.path("bin/engines/yt-dlp-modified.exe"), "rb") as f:
             self.assertEqual(f.read(), b"MZ-fixed")
         self.assertTrue(any("restored bin/engines/yt-dlp-modified.exe" in n for n in notes))
+
+
+class RetryAndVerifyTests(unittest.TestCase):
+    def test_transient_error_classification(self):
+        lock = ("yt-dlp: error: PermissionError: [WinError 32] The process cannot access the file "
+                "because it is being used by another process: video.temp.mp4")
+        self.assertTrue(rr.FILELOCK_TEXT.search(lock))
+        for t in ("Connection reset by peer", "HTTP Error 503: Service Unavailable",
+                  "<urlopen error timed out>", "getaddrinfo failed"):
+            self.assertTrue(rr.NET_RETRY_TEXT.search(t), t)
+        self.assertFalse(rr.NET_RETRY_TEXT.search(lock))
+        self.assertFalse(rr.FILELOCK_TEXT.search("Connection reset by peer"))
+        self.assertTrue(rr.SBS_REGISTERED_TEXT.search(
+            "This video is only available for registered users"))
+        self.assertFalse(rr.SBS_REGISTERED_TEXT.search(lock))
+
+    def test_verify_media_without_ffprobe_is_silent(self):
+        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
+        rr.tool_path = lambda name: None
+        self.assertEqual(rr.verify_media(["x.mp4", "y.mkv"]), [])
+
+    def test_verify_media_flags_broken_and_missing_files(self):
+        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
+        rr.tool_path = lambda name: r"C:\definitely\not\here\ffprobe.exe"
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "broken.mkv")
+            with open(p, "wb") as f:
+                f.write(b"not a video at all")
+            thumb = os.path.join(tmp, "art.jpg")
+            open(thumb, "wb").close()
+            bad = rr.verify_media([p, os.path.join(tmp, "gone.mp4"), thumb])
+        self.assertEqual([os.path.basename(b) for b in bad], ["broken.mkv", "gone.mp4"])
+
+    def test_verify_media_passes_a_real_file(self):
+        ffmpeg = rr.tool_path("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("no local ffmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "ok.mp4")
+            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                                "-f", "lavfi", "-i", "testsrc=duration=1:size=128x72:rate=10",
+                                "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264",
+                                "-c:a", "aac", "-shortest", out], capture_output=True)
+            if r.returncode != 0:
+                self.skipTest("ffmpeg couldn't make a test file")
+            self.assertEqual(rr.verify_media([out]), [])
 
 
 if __name__ == "__main__":
