@@ -1,6 +1,6 @@
 # Royal Ripper
 
-**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.1.8.zip, 1/65 engines (Bkav Pro's generic packed-file heuristic, all other vendors clean)](https://www.virustotal.com/gui/file/52f86e11d8cb5e6a9f1f2487564c778f87f2f750230ca0082088d6f2b88b71bc).
+**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.2.0.zip, 1/64 engines (Rising's generic WDBypass heuristic, all other vendors clean)](https://www.virustotal.com/gui/file/22b61057d1d0cbadada94fdcf68453723759a7ec28e9679f07c2ad2b9befdaad).
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
