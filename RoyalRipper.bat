@@ -24,7 +24,7 @@ rem   without changing this tag too.
 set "PYBS_TAG=20261201"
 
 if /i "%~1"=="setup" goto setup
-rem Old Tas Rip Pack scripts expect an "Extractors" folder: point it at bin (no admin needed).
+rem Old Rip Pack scripts expect an "Extractors" folder: point it at bin (no admin needed).
 if not exist "Extractors" mklink /J "Extractors" "bin" >nul 2>nul
 for %%e in (yt-dlp-iView-beta.exe yt-dlp-modified.exe) do (
   if exist "bin\engines\%%e" if not exist "bin\%%e" mklink /H "bin\%%e" "bin\engines\%%e" >nul 2>nul
