@@ -2013,11 +2013,13 @@ def _dash_url(track, rid, number=None, time_val=None):
     return u
 
 
-def _fetch_bytes(url, referer, timeout=60):
+def _fetch_bytes(url, referer, timeout=60, log=None):
     """GET the whole body, surviving the mid-connection cuts CDNs hand out (TVNZ+'s
     origin truncates roughly every third response - IncompleteRead, SSL EOF). A cut
     body resumes with a Range request from where it stopped, so a rough patch costs
-    a few tail fetches instead of full restarts that invite more throttling."""
+    a few tail fetches instead of full restarts that invite more throttling. Each
+    retry is announced through |log| when the caller passes one, so a long rough
+    patch never looks like a hang."""
     base = {"User-Agent": BROWSER_UA, "Referer": referer}
     buf = bytearray()
     last = None
@@ -2052,6 +2054,13 @@ def _fetch_bytes(url, referer, timeout=60):
         except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
             last = e
         if attempt < 7:
+            if log:
+                if buf:
+                    log("The CDN cut the fetch at %d bytes - resuming from there "
+                        "(try %d of 8)." % (len(buf), attempt + 2))
+                else:
+                    log("The fetch didn't come through - retrying (try %d of 8)."
+                        % (attempt + 2))
             time.sleep(1.0 + attempt)
     raise last
 
@@ -2251,7 +2260,9 @@ def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
     buf_addr = store.get("buffer")
     state = _buffer_state(host, buf_addr) if st == 0 and buf_addr else None
     if not state:
-        raise RuntimeError("the CDM refused to decrypt a sample (status %s)" % st)
+        raise RuntimeError("the CDM refused to decrypt a sample (status %s, kid %s, "
+                           "%d bytes, iv %d, %d subs)"
+                           % (st, kid.hex(), len(sample), len(iv), len(ranges)))
     size = int(state.get("size") or 0)
     plain = ctypes.string_at(cast(state["block"], c_void_p), size or state["cap"])
     host.objects.pop(buf_addr, None)  # one Allocate per sample - don't hoard them
@@ -2259,6 +2270,43 @@ def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
         raise RuntimeError("the CDM decrypted a sample to the wrong size (%d != %d)"
                            % (len(plain), len(sample)))
     return plain
+
+
+def _decrypt_segment(body, track_id, iv_size, kid, cdm, host, kind, n,
+                     refetch=None, log=None, tries=3):
+    """Parse one media segment's samples and decrypt them in place, returning the
+    clear bytes. The CDN sometimes hands over a complete-but-corrupt body that only
+    falls over at decryption (the CDM answers status 2 on a perfectly good key), so
+    a refusal or a parse failure costs a clean refetch and another try."""
+    for dtry in range(tries):
+        samples = _segment_samples(body, track_id, iv_size)
+        if not samples:
+            if refetch is None or dtry == tries - 1:
+                raise RuntimeError("the %s stream's segment %d didn't parse as "
+                                   "encrypted fMP4" % (kind, n))
+            if log:
+                log("The %s stream's segment %d didn't parse as encrypted fMP4 - "
+                    "refetching it cleanly (try %d of %d)."
+                    % (kind, n, dtry + 2, tries))
+            body = refetch()
+            continue
+        buf = bytearray(body)
+        try:
+            for i, (off, size, iv, subs) in enumerate(samples):
+                if size and iv:
+                    buf[off:off + size] = _cdm_decrypt(cdm, host, kid,
+                                                       bytes(buf[off:off + size]),
+                                                       iv, subs, i)
+            return bytes(buf)
+        except RuntimeError as e:
+            if refetch is None or dtry == tries - 1:
+                raise
+            if log:
+                log("The %s stream's segment %d didn't decrypt (%s) - refetching "
+                    "it cleanly (try %d of %d)."
+                    % (kind, n, e, dtry + 2, tries))
+            body = refetch()
+    raise RuntimeError("the %s stream's segment %d never decrypted" % (kind, n))
 
 
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
@@ -2468,9 +2516,14 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             kid = bytes.fromhex(host.key_ids[0])  # the licence's key id is the one that decrypts
 
             # ---- the segments: fetch, parse, decrypt every sample, write clear fMP4 ----
-            v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/")
-            a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/")
+            v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/", log=done)
+            a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/", log=done)
             vinfo, ainfo = _init_track(v_init, b"encv"), _init_track(a_init, b"enca")
+            for label, info in (("video", vinfo), ("audio", ainfo)):
+                tkid = (info[2] or "").replace("-", "").lower()
+                if tkid and tkid != kid.hex():
+                    done("Note: the %s stream's key id is %s but the licence granted %s."
+                         % (label, tkid, kid.hex()))
             vfrag = os.path.join(work, "video.hfrag.mp4")
             afrag = os.path.join(work, "audio.hfrag.mp4")
             total = float(vcount + acount)
@@ -2500,11 +2553,15 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                         url = _dash_url(trk, r_id, time_val=trk["times"][n])
                                     else:
                                         url = _dash_url(trk, r_id, trk["start"] + n)
-                                    b = _fetch_bytes(url, origin + "/", timeout=90)
+                                    b = _fetch_bytes(url, origin + "/", timeout=90,
+                                                     log=done)
                                     break
                                 except Exception as e:
                                     b = e
                                     if try2 < 2:
+                                        done("The %s stream's segment fetch didn't "
+                                             "answer (%s) - trying the whole fetch "
+                                             "again." % (trk["kind"], e))
                                         time.sleep(3.0)
                             with cond:
                                 results[n] = b
@@ -2534,17 +2591,14 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                     break  # the CDN says the stream ends here
                                 raise RuntimeError("the %s stream's segment %d didn't download "
                                                    "(%s)" % (track["kind"], n, r))
-                            samples = _segment_samples(r, info[0], info[1])
-                            if not samples:
-                                raise RuntimeError("the %s stream's segment %d didn't parse as "
-                                                   "encrypted fMP4" % (track["kind"], n))
-                            buf = bytearray(r)
-                            for i, (off, size, iv, subs) in enumerate(samples):
-                                if size and iv:
-                                    buf[off:off + size] = _cdm_decrypt(cdm, host, kid,
-                                                                       bytes(buf[off:off + size]),
-                                                                       iv, subs, i)
-                            f.write(bytes(buf))
+                            def refetch(n=n):
+                                if track.get("times"):
+                                    url = _dash_url(track, rid, time_val=track["times"][n])
+                                else:
+                                    url = _dash_url(track, rid, track["start"] + n)
+                                return _fetch_bytes(url, origin + "/", timeout=90, log=done)
+                            f.write(_decrypt_segment(r, info[0], info[1], kid, cdm, host,
+                                                     track["kind"], n, refetch, log=done))
                             done_n[0] += 1
                             prog()
                     finally:

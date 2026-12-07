@@ -1069,6 +1069,36 @@ class FetchResilienceTests(unittest.TestCase):
                           "https://c/seg", "https://p/")
         self.assertEqual(len(calls), 1)
 
+    def test_fetch_bytes_announces_its_retries_when_given_a_log(self):
+        calls, lines = [], []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) == 1:
+                return contextlib.nullcontext(self.FakeResp(
+                    200, [b"hel"], {"Content-Length": "6"}))
+            return contextlib.nullcontext(self.FakeResp(
+                206, [b"lo!"], {"Content-Length": "3"}))
+
+        self.patch_open(fake)
+        self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/", log=lines.append),
+                         b"hello!")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("resuming from there", lines[0])
+        self.assertIn("try 2 of 8", lines[0])
+
+    def test_fetch_bytes_stays_silent_on_a_clean_fetch(self):
+        lines = []
+
+        def fake(req, timeout=15):
+            return contextlib.nullcontext(self.FakeResp(
+                200, [b"ok"], {"Content-Length": "2"}))
+
+        self.patch_open(fake)
+        self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/", log=lines.append),
+                         b"ok")
+        self.assertEqual(lines, [])
+
     def test_post_licence_retries_5xx_but_not_4xx(self):
         calls = []
 
@@ -1096,6 +1126,59 @@ class FetchResilienceTests(unittest.TestCase):
         self.assertRaises(urllib.error.HTTPError, rr._post_licence,
                           "https://l", b"challenge", {})
         self.assertEqual(len(calls), 1)  # a 403 is an answer - no retry
+
+
+class SegmentDecryptTests(unittest.TestCase):
+    """A rough CDN hands over complete-but-corrupt segment bodies that only fall
+    over at decryption - _decrypt_segment refetches cleanly and tries again."""
+
+    def setUp(self):
+        saved = (rr._segment_samples, rr._cdm_decrypt)
+        self.addCleanup(setattr, rr, "_segment_samples", saved[0])
+        self.addCleanup(setattr, rr, "_cdm_decrypt", saved[1])
+
+    def test_refetches_and_retries_when_the_cdm_refuses_a_sample(self):
+        rr._segment_samples = lambda data, tid, ivs: [(5, 7, b"\x00" * 8, [(0, 7)])]
+        seen = []
+
+        def fake_cdm(cdm, host, kid, sample, iv, subs, seq=0):
+            seen.append(bytes(sample))
+            if sample == b"corrupt":
+                raise RuntimeError("the CDM refused to decrypt a sample (status 2)")
+            return b"decoded"
+
+        rr._cdm_decrypt = fake_cdm
+        refetches, lines = [], []
+        out = rr._decrypt_segment(b"head-corrupt!", 1, 8, b"k" * 16, None, None,
+                                  "video", 3,
+                                  lambda: (refetches.append(1), b"head-clear!!!")[1],
+                                  log=lines.append)
+        self.assertEqual(out, b"head-decoded!")
+        self.assertEqual(seen, [b"corrupt", b"clear!!"])
+        self.assertEqual(len(refetches), 1)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("segment 3 didn't decrypt", lines[0])
+
+    def test_raises_after_the_last_refetch_still_fails(self):
+        rr._segment_samples = lambda data, tid, ivs: [(0, 4, b"\x00" * 8, [(0, 4)])]
+
+        def boom(*a, **k):
+            raise RuntimeError("the CDM refused to decrypt a sample (status 2)")
+
+        rr._cdm_decrypt = boom
+        refetches = []
+        self.assertRaises(RuntimeError, rr._decrypt_segment, b"abcd", 1, 8,
+                          b"k" * 16, None, None, "video", 0,
+                          lambda: (refetches.append(1), b"abcd")[1])
+        self.assertEqual(len(refetches), 2)  # 3 tries -> 2 clean refetches
+
+    def test_a_body_that_wont_parse_gets_the_same_clean_refetch(self):
+        rr._segment_samples = lambda data, tid, ivs: \
+            [] if data == b"junk" else [(0, 1, b"\x00" * 8, [(0, 1)])]
+        rr._cdm_decrypt = lambda cdm, host, kid, sample, iv, subs, seq=0: b"x"
+        out = rr._decrypt_segment(b"junk", 1, 8, b"k" * 16, None, None,
+                                  "audio", 2, lambda: b"good!")
+        self.assertEqual(out, b"xood!")
 
 
 class HostedRouteTests(unittest.TestCase):
