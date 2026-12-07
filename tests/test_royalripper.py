@@ -2029,6 +2029,23 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(rr.proxy_for(rec["source"]["key_systems"]["com.widevine.alpha"]["license_url"]),
                          "http://nz:1")
 
+    def test_tvnz_manifest_url_drops_the_ad_stitching(self):
+        # the play service's address asks for the ad-stitched manifest: dropping its
+        # ads.* query params yields the clean episode as a single period
+        url = ("https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/h/index.mpd"
+               "?filter=video&ads.ad_rule=1&ads.output=xml_vmap1"
+               "&python_pipeline_config=ttml_removal")
+        clean = rr._tvnz_clean_manifest_url(url)
+        self.assertNotIn("ads.", clean)
+        self.assertIn("filter=video", clean)
+        self.assertIn("python_pipeline_config=ttml_removal", clean)
+
+    def test_tvnz_manifest_url_without_ads_params_is_untouched(self):
+        plain = "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/h/index.mpd?filter=video"
+        self.assertEqual(rr._tvnz_clean_manifest_url(plain), plain)
+        self.assertEqual(rr._tvnz_clean_manifest_url(""), "")
+        self.assertIsNone(rr._tvnz_clean_manifest_url(None))
+
 
 class TvnzMpdFetchRetryTests(unittest.TestCase):
     """TVNZ+'s manifest CDN sometimes hangs up mid-download (observed live: short reads
