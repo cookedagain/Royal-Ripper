@@ -907,11 +907,104 @@ class MpdTracksTests(unittest.TestCase):
         self.assertEqual(rr._dash_url(t, "v1", 5), "https://cdn.example.com/x/v1/seg0005.m4f")
 
     def test_timeline_and_missing_duration_fall_back_to_none(self):
+        # a SegmentTimeline that isn't $Time$-addressed isn't downloadable on this
+        # route: sets carrying one are skipped, and when none remain the route is out
         tl = MPD.replace('<Representation id="v720"', '<SegmentTimeline/><Representation id="v720"', 1)
+        tl = tl.replace('<Representation id="a128"', '<SegmentTimeline/><Representation id="a128"', 1)
         self.assertIsNone(rr._mpd_tracks(MPD_URL, tl))
         self.assertIsNone(rr._mpd_tracks(MPD_URL, re.sub(r' mediaPresentationDuration="[^"]*"', "", MPD)))
         self.assertIsNone(rr._mpd_tracks(MPD_URL, ""))
         self.assertIsNone(rr._mpd_tracks(MPD_URL, None))
+
+    # TVNZ+'s shape: $Time$ addressing off a SegmentTimeline, no duration attribute
+    TIMELINE_MPD = (
+        '<MPD mediaPresentationDuration="PT45M43.898333S" xmlns="urn:mpeg:dash:schema:mpd:2011">'
+        '<Period>'
+        '<AdaptationSet mimeType="video/mp4" contentType="video">'
+        '<SegmentTemplate initialization="1777-output_cenc_dash_dref-$RepresentationID$.dash" '
+        'media="1777-output_cenc_dash_dref-$RepresentationID$-$Time$.dash" timescale="600">'
+        '<SegmentTimeline><S d="600" r="2" t="0"/><S d="1200"/><S d="600"/></SegmentTimeline>'
+        '</SegmentTemplate>'
+        '<Representation bandwidth="4000000" codecs="avc1.640028" height="1080" '
+        'id="video=4000000" width="1920"/>'
+        '<Representation bandwidth="800000" codecs="avc1.4D401F" height="360" '
+        'id="video=800000" width="640"/>'
+        '</AdaptationSet>'
+        '<AdaptationSet mimeType="audio/mp4" contentType="audio">'
+        '<SegmentTemplate initialization="a-$RepresentationID$.dash" '
+        'media="a-$RepresentationID$-$Time$.dash" timescale="48000">'
+        '<SegmentTimeline><S d="287744" r="2" t="768"/><S d="288768"/></SegmentTimeline>'
+        '</SegmentTemplate>'
+        '<Representation bandwidth="128000" codecs="mp4a.40.2" id="audio_eng=128000"/>'
+        '</AdaptationSet>'
+        '</Period></MPD>')
+
+    def test_parses_segment_timeline_start_times(self):
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TIMELINE_MPD)
+        self.assertIsNotNone(t)
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        a = [x for x in t["tracks"] if x["kind"] == "audio"][0]
+        # r counts repeats after the first: d=600 r=2 is three segments, then d=1200, d=600
+        self.assertEqual(v["times"], [0, 600, 1200, 1800, 3000])
+        self.assertEqual(v["durs"], [600, 600, 600, 1200, 600])
+        self.assertEqual(v["segdur"], 0)  # no duration attribute on this shape
+        # the audio timeline re-anchors at t=768
+        self.assertEqual(a["times"], [768, 288512, 576256, 864000])
+        self.assertEqual(len(v["reps"]), 2)
+        self.assertEqual(("base" in v, "media_t" in v), (True, True))
+
+    def test_timeline_urls_substitute_time(self):
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TIMELINE_MPD)
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        init = rr._dash_url(v, "video=4000000")
+        self.assertEqual(init, "https://cdn.example.tvnz.co.nz/v1/dash/h/"
+                               "1777-output_cenc_dash_dref-video=4000000.dash")
+        seg = rr._dash_url(v, "video=4000000", time_val=1800)
+        self.assertEqual(seg, "https://cdn.example.tvnz.co.nz/v1/dash/h/"
+                              "1777-output_cenc_dash_dref-video=4000000-1800.dash")
+        self.assertNotIn("$", seg)
+
+    def test_time_width_directive(self):
+        t = {"base": "https://cdn.example.com/x/", "token": "",
+             "init_t": "$RepresentationID$/init.m4f",
+             "media_t": "$RepresentationID$/seg$Time%09d$.m4f",
+             "timescale": 1, "segdur": 0, "start": 1, "reps": []}
+        self.assertEqual(rr._dash_url(t, "v1", time_val=42),
+                         "https://cdn.example.com/x/v1/seg000000042.m4f")
+
+    def test_timeline_negative_repeat_runs_to_the_manifests_end(self):
+        mpd = self.TIMELINE_MPD.replace(
+            '<S d="600" r="2" t="0"/><S d="1200"/><S d="600"/>', '<S d="600" r="-1"/>')
+        mpd = mpd.replace('mediaPresentationDuration="PT45M43.898333S"',
+                          'mediaPresentationDuration="PT30S"')
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd)
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        # 30 s / 600 units at timescale 600 = 30 segments, the last starting at 17400
+        self.assertEqual(len(v["times"]), 30)
+        self.assertEqual(v["times"][-1], 17400)
+
+    def test_timeline_mid_list_time_anchors(self):
+        mpd = self.TIMELINE_MPD.replace(
+            '<S d="600" r="2" t="0"/><S d="1200"/><S d="600"/>', '<S d="600"/><S d="600" t="9999"/>')
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd)
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        self.assertEqual(v["times"], [0, 9999])
+
+    def test_audio_roles_are_recorded_for_main_vs_description(self):
+        mpd = self.TIMELINE_MPD.replace(
+            '<AdaptationSet mimeType="audio/mp4" contentType="audio">',
+            '<AdaptationSet mimeType="audio/mp4" contentType="audio">'
+            '<Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>', 1)
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd)
+        auds = [x for x in t["tracks"] if x["kind"] == "audio"]
+        self.assertEqual(auds[0]["role"], "description")
+        v = [x for x in t["tracks"] if x["kind"] == "video"][0]
+        self.assertEqual(v["role"], "")  # no Role element on the video set
+
+    def test_empty_timeline_with_time_media_still_falls_back_to_none(self):
+        mpd = self.TIMELINE_MPD.replace('<S d="600" r="2" t="0"/><S d="1200"/><S d="600"/>', "") \
+                               .replace('<S d="287744" r="2" t="768"/><S d="288768"/>', "")
+        self.assertIsNone(rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd))
 
 
 class Fmp4TrackTests(unittest.TestCase):
