@@ -1,12 +1,27 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-rem RoyalRipper-bat-version: 1.1.8
+rem RoyalRipper-bat-version: 1.2.0
 rem Royal Ripper launcher. The first run sets everything up by itself:
 rem  - uses this PC's Python if it has one with Tk, otherwise downloads a portable Python
 rem    into bin\python (nothing gets installed on the PC, so it travels on a USB stick)
 rem  - the app then downloads yt-dlp, ffmpeg and the other tools into bin
 rem "RoyalRipper.bat setup" only does the Python part (build_exe.bat uses that).
+
+rem ---- pinned downloads ---------------------------------------------------------
+rem When you update one of these, update the version in its URL, the tag and the hash
+rem together. They are env vars so the PowerShell below reads them without any quoting.
+rem   PYTHON_INSTALLER_SHA256 is the SHA-256 of the exact installer file at
+rem   PYTHON_INSTALLER_URL. Check it yourself after downloading that file by hand:
+rem   powershell -Command "Get-FileHash python-3.12.10-amd64.exe -Algorithm SHA256"
+rem   (the python.org release page for 3.12.10 also links a Sigstore signature and a
+rem   GPG signature for the installer).
+set "PYTHON_INSTALLER_URL=https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
+set "PYTHON_INSTALLER_SHA256=67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb"
+rem   PYBS_TAG pins the python-build-standalone release the portable Python comes from;
+rem   its SHA256SUMS file is fetched from the SAME tag, so the checksum can't be swapped
+rem   without changing this tag too.
+set "PYBS_TAG=20261201"
 
 if /i "%~1"=="setup" goto setup
 rem Old Tas Rip Pack scripts expect an "Extractors" folder: point it at bin (no admin needed).
@@ -73,8 +88,16 @@ exit /b 0
 :installpython
 echo.
 echo Downloading the Python installer from python.org ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $o=$env:TEMP+'\python-setup.exe'; Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $o -UseBasicParsing"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $o=$env:TEMP+'\python-setup.exe'; Invoke-WebRequest -Uri $env:PYTHON_INSTALLER_URL -OutFile $o -UseBasicParsing"
 if errorlevel 1 goto installpython_fail
+rem Only install the exact file the pin was made from: a changed installer is deleted.
+powershell -NoProfile -Command "$g=(Get-FileHash ($env:TEMP+'\python-setup.exe') -Algorithm SHA256).Hash.ToLower(); if ($g -ne $env:PYTHON_INSTALLER_SHA256) { Write-Host ('  the installer''s SHA-256 (' + $g + ') doesn''t match the pinned one - deleting it.'); exit 1 }"
+if errorlevel 1 (
+  del "%TEMP%\python-setup.exe" >nul 2>nul
+  echo The Python installer downloaded doesn't match the SHA-256 pinned in this script, so it
+  echo wasn't run. Get it by hand from https://www.python.org/downloads/ if you trust it.
+  goto installpython_fail
+)
 echo Installing Python for the current user (no admin needed, takes about a minute) ...
 start /wait "" "%TEMP%\python-setup.exe" /quiet InstallAllUsers=0 PrependPath=1 Include_test=0
 if errorlevel 1 goto installpython_fail
@@ -123,7 +146,7 @@ exit /b 0
 :getpython
 echo First run: downloading a portable Python into bin\python (about 30 MB) ...
 if not exist "bin" mkdir "bin"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $h=@{'User-Agent'='RoyalRipper'}; $r=Invoke-RestMethod -Uri 'https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest' -Headers $h; $a=$r.assets | Where-Object { $_.name -match '^cpython-3\.12\.\d+\+\d+-x86_64-pc-windows-msvc-install_only\.tar\.gz$' } | Select-Object -First 1; if (-not $a) { throw 'no Windows build in the latest release' }; Write-Host ('  ' + $a.name); Invoke-WebRequest -Uri $a.browser_download_url -OutFile 'bin\python.tar.gz' -UseBasicParsing -Headers $h; $sf=Join-Path $env:TEMP 'rr-py-SHA256SUMS'; Invoke-WebRequest -Uri ('https://github.com/astral-sh/python-build-standalone/releases/download/'+$r.tag_name+'/SHA256SUMS') -OutFile $sf -UseBasicParsing -Headers $h; $l=(Get-Content $sf) | Where-Object { $_ -like ('*'+$a.name) } | Select-Object -First 1; Remove-Item $sf -ErrorAction SilentlyContinue; if ($l) { $w=($l.Trim() -split '\s+')[0].ToLower() } elseif ($a.digest) { $w=($a.digest -split ':')[-1].ToLower() } else { throw 'the Python release lists no checksum for this file' }; $g=(Get-FileHash 'bin\python.tar.gz' -Algorithm SHA256).Hash.ToLower(); if ($g -ne $w) { throw 'the downloaded Python does not match the release checksum' }; Write-Host '  Python download SHA-256 verified.'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $h=@{'User-Agent'='RoyalRipper'}; $r=Invoke-RestMethod -Uri ('https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/' + $env:PYBS_TAG) -Headers $h; $a=$r.assets | Where-Object { $_.name -match '^cpython-3\.12\.\d+\+\d+-x86_64-pc-windows-msvc-install_only\.tar\.gz$' } | Select-Object -First 1; if (-not $a) { throw 'no Windows build for this pinned release' }; Write-Host ('  ' + $a.name); Invoke-WebRequest -Uri $a.browser_download_url -OutFile 'bin\python.tar.gz' -UseBasicParsing -Headers $h; $sf=Join-Path $env:TEMP 'rr-py-SHA256SUMS'; Invoke-WebRequest -Uri ('https://github.com/astral-sh/python-build-standalone/releases/download/'+$env:PYBS_TAG+'/SHA256SUMS') -OutFile $sf -UseBasicParsing -Headers $h; $l=(Get-Content $sf) | Where-Object { $_ -like ('*'+$a.name) } | Select-Object -First 1; Remove-Item $sf -ErrorAction SilentlyContinue; if ($l) { $w=($l.Trim() -split '\s+')[0].ToLower() } elseif ($a.digest) { $w=($a.digest -split ':')[-1].ToLower() } else { throw 'the Python release lists no checksum for this file' }; $g=(Get-FileHash 'bin\python.tar.gz' -Algorithm SHA256).Hash.ToLower(); if ($g -ne $w) { throw 'the downloaded Python does not match the release checksum' }; Write-Host '  Python download SHA-256 verified.'"
 if errorlevel 1 goto getpython_fail
 tar -xzf "bin\python.tar.gz" -C "bin"
 if errorlevel 1 goto getpython_fail

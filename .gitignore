@@ -27,6 +27,12 @@ RoyalRipper.exe
 TasRip.exe
 __pycache__/
 
+# Opaque site engine binaries are no longer committed - they're downloaded on
+# first run from the URLs pinned in ENGINE_DOWNLOADS (royalripper.py), SHA-256
+# checked. See bin/engines/README.txt.
+bin/engines/*.exe
+bin/engines/*.download
+
 # Mac leftovers
 ._*
 .DS_Store

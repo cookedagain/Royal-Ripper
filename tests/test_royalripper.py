@@ -5,15 +5,19 @@ Run from the repo root:   python tests\\test_royalripper.py
 or:                       python -m unittest discover -s tests -p "test_*.py"
 """
 import builtins
+import hashlib
 import json
 import os
+import platform
 import re
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
+from types import SimpleNamespace
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -305,7 +309,147 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.1.8")
+        self.assertEqual(rr.VERSION, "1.2.0")
+
+
+class EngineDownloadTests(unittest.TestCase):
+    """Engines are fetched into bin/engines on first run and SHA-256-checked strictly
+    (the opaque exes are no longer committed to the repo)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (rr.ENGINE_DIR, rr.ENGINE_DOWNLOADS, rr.fetch, rr.sha256_of)
+        rr.ENGINE_DIR = self.tmp
+        self.fetched = []
+        for name, val in zip(("ENGINE_DIR", "ENGINE_DOWNLOADS", "fetch", "sha256_of"), self.saved):
+            self.addCleanup(setattr, rr, name, val)
+
+    def fake_fetch(self, data):
+        def get(url, path, log):
+            self.fetched.append(url)
+            with open(path, "wb") as f:
+                f.write(data)
+        return get
+
+    def test_missing_engine_is_downloaded_and_verified(self):
+        data = b"MZ engine bytes"
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", hashlib.sha256(data).hexdigest())}
+        rr.fetch, rr.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
+        got = rr.ensure_engines(lambda t: None)
+        self.assertEqual(got, ["yt-dlp-modified.exe"])
+        self.assertEqual(self.fetched, ["https://x/e.exe"])
+        with open(os.path.join(self.tmp, "yt-dlp-modified.exe"), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe.download")))
+
+    def test_checksum_mismatch_deletes_the_file_and_fails(self):
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
+        rr.fetch, rr.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
+        with self.assertRaises(RuntimeError) as cm:
+            rr.ensure_engines(lambda t: None)
+        self.assertIn("doesn't match the pinned checksum", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe.download")))
+
+    def test_empty_url_means_supply_by_hand(self):
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
+        notes = []
+        got = rr.ensure_engines(notes.append)
+        self.assertEqual(got, [])
+        self.assertEqual(self.fetched, [])
+        self.assertTrue(any("by hand" in n for n in notes))
+
+    def test_an_engine_already_on_disk_is_not_downloaded_again(self):
+        with open(os.path.join(self.tmp, "yt-dlp-modified.exe"), "wb") as f:
+            f.write(b"already here")
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
+        got = rr.ensure_engines(lambda t: None)
+        self.assertEqual(got, [])
+        self.assertEqual(self.fetched, [])
+
+    def test_shipped_files_no_longer_include_the_engines(self):
+        self.assertFalse([f for f in rr.SHIPPED_FILES if "/engines/" in f])
+        self.assertIn("bin/engines/*.exe", open(os.path.join(BASE, ".gitignore"), encoding="utf-8").read())
+
+
+class AvFixBatTests(unittest.TestCase):
+    """The antivirus-fix launcher: file-only exceptions, quote-proof paths, a remove mode."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(BASE, "RoyalRipper-AV-fix.bat"), encoding="utf-8") as f:
+            cls.text = f.read()
+
+    def test_exceptions_name_the_exe_not_the_folder(self):
+        self.assertIn("Add-MpPreference -ExclusionPath $env:RR_EXE", self.text)
+        self.assertIn("Add-MpPreference -ExclusionProcess $env:RR_EXE", self.text)
+        self.assertNotIn("ExclusionPath '%~dp0'", self.text)
+
+    def test_paths_travel_as_environment_variables(self):
+        self.assertIn('set "RR_EXE=%EXE%"', self.text)
+        self.assertIn('set "RR_DIR=%~dp0"', self.text)
+
+    def test_powershell_catch_uses_exit_1(self):
+        self.assertIn("$_.Exception.Message); exit 1 }", self.text)
+        self.assertNotIn("exit /b 1 }", self.text)
+
+    def test_remove_mode_also_removes_the_old_folder_exclusion(self):
+        self.assertIn('"%~1"=="remove"', self.text)
+        self.assertIn("Remove-MpPreference -ExclusionPath $env:RR_EXE", self.text)
+        self.assertIn("Remove-MpPreference -ExclusionProcess $env:RR_EXE", self.text)
+        self.assertIn("Remove-MpPreference -ExclusionPath $env:RR_DIR", self.text)
+
+    def test_tells_users_where_to_report_the_false_positive(self):
+        self.assertIn("microsoft.com/wdsi/filesubmission", self.text)
+
+    def test_every_bat_marker_matches_the_app_version(self):
+        for name in os.listdir(BASE):
+            if name.lower().endswith(".bat"):
+                with open(os.path.join(BASE, name), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if "RoyalRipper-bat-version:" in text:
+                    self.assertIn("rem RoyalRipper-bat-version: %s" % rr.VERSION, text, name)
+
+
+class TenSeasonTests(unittest.TestCase):
+    """Opt-in: a pasted 10 episode link queues its whole season (ten_season_of)."""
+
+    def test_canonical_episode_link(self):
+        self.assertEqual(
+            rr.ten_season_of("https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog"),
+            "https://10.com.au/wonderland/episodes/season-2")
+
+    def test_share_link_junk_is_dropped(self):
+        for url in ("https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog?cmp=share",
+                    "https://10.com.au/wonderland/episodes/season-2/tpv260715msfog#top",
+                    "https://10.com.au/wonderland/episodes/season-2/extra/still/junk"):
+            self.assertEqual(rr.ten_season_of(url),
+                             "https://10.com.au/wonderland/episodes/season-2", url)
+
+    def test_uppercase_paths_are_normalised(self):
+        self.assertEqual(
+            rr.ten_season_of("https://10.com.au/Wonderland/Episodes/Season-2/Episode-6/Tpv260715MsFog"),
+            "https://10.com.au/wonderland/episodes/season-2")
+
+    def test_old_10play_host_maps_to_10(self):
+        self.assertEqual(
+            rr.ten_season_of("https://www.10play.com.au/wonderland/episodes/season-1/episode-1/tpv111111aaaaa"),
+            "https://10.com.au/wonderland/episodes/season-1")
+
+    def test_season_pages_and_shows_are_left_alone(self):
+        for url in ("https://10.com.au/wonderland/episodes/season-2",
+                    "https://10.com.au/wonderland/episodes/season-2/",
+                    "https://10.com.au/wonderland",
+                    "https://10.com.au/wonderland/episodes",
+                    "https://10.com.au/live",
+                    "https://10.com.au/wonderland/episodes/2024/episode-6/tpv260715msfog",
+                    "https://7plus.com.au/home-and-away/episodes/season-2/episode-6"):
+            self.assertIsNone(rr.ten_season_of(url), url)
+
+    def test_schemeless_and_www_forms(self):
+        self.assertEqual(
+            rr.ten_season_of("www.10.com.au/wonderland/episodes/season-3/episode-1/tpv260715kbidu"),
+            "https://10.com.au/wonderland/episodes/season-3")
 
 
 class ShowListingTests(unittest.TestCase):
@@ -912,30 +1056,417 @@ class InstallSelfCheckTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.path("RoyalRipper.bat.bak")))
         self.assertTrue(any("was from an older version" in n for n in notes))
 
-    def test_missing_engine_is_restored_from_the_release_zip(self):
+    def test_missing_engine_is_downloaded_by_the_install_check(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
-
-        def fake_gh_json(url):
-            self.assertIn("/releases/tags/v%s" % rr.VERSION, url)
-            return {"assets": [
-                {"name": "RoyalRipper-v%s.zip" % rr.VERSION,
-                 "browser_download_url": "https://example/RoyalRipper-v%s.zip" % rr.VERSION},
-                {"name": "SHA256SUMS.txt", "browser_download_url": "https://example/SHA256SUMS.txt"}]}
+        data = b"MZ-fixed"
 
         def fake_fetch(url, dest, log):
-            with zipfile.ZipFile(dest, "w") as z:
-                z.writestr("RoyalRipper/bin/engines/yt-dlp-modified.exe", "MZ-fixed")
+            with open(dest, "wb") as f:
+                f.write(data)
 
-        self.addCleanup(setattr, rr, "gh_json", rr.gh_json)
-        self.addCleanup(setattr, rr, "fetch", rr.fetch)
-        self.addCleanup(setattr, rr, "checksum_from_sumfile", rr.checksum_from_sumfile)
-        rr.gh_json, rr.fetch = fake_gh_json, fake_fetch
-        rr.checksum_from_sumfile = lambda *a, **k: None
+        saved = (rr.ENGINE_DOWNLOADS, rr.fetch)
+        for name, val in zip(("ENGINE_DOWNLOADS", "fetch"), saved):
+            self.addCleanup(setattr, rr, name, val)
+        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://example/modified.exe",
+                                                       hashlib.sha256(data).hexdigest())}
+        rr.fetch = fake_fetch
         notes = []
         rr.install_selfcheck(notes.append, base=self.base)
         with open(self.path("bin/engines/yt-dlp-modified.exe"), "rb") as f:
-            self.assertEqual(f.read(), b"MZ-fixed")
-        self.assertTrue(any("restored bin/engines/yt-dlp-modified.exe" in n for n in notes))
+            self.assertEqual(f.read(), data)
+        self.assertTrue(any("downloaded and SHA-256 verified" in n for n in notes))
+
+    def test_missing_engine_without_a_url_only_gets_a_note(self):
+        os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
+        notes = []
+        rr.install_selfcheck(notes.append, base=self.base)  # ENGINE_DOWNLOADS URLs are empty
+        self.assertFalse(os.path.exists(self.path("bin/engines/yt-dlp-modified.exe")))
+        self.assertTrue(any("by hand" in n for n in notes))
+
+
+class PluginSafetyTests(unittest.TestCase):
+    """Plugin installs pin a commit, ask first (default No), and extract with the updater's
+    zip-safety checks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (rr.PLUGIN_DIR, rr.gh_json, rr.fetch)
+        rr.PLUGIN_DIR = self.tmp
+        for name, val in zip(("PLUGIN_DIR", "gh_json", "fetch"), self.saved):
+            self.addCleanup(setattr, rr, name, val)
+
+    def _zip(self, path, members):
+        with zipfile.ZipFile(path, "w") as z:
+            for n, data in members:
+                z.writestr(n, data)
+
+    def test_install_pins_the_branch_commit_and_records_it(self):
+        commits, urls = [], []
+
+        def gh_json(url):
+            commits.append(url)
+            if "/commits/" in url:
+                return {"sha": "a" * 40}
+            return {"default_branch": "main"}
+
+        def fetch(url, dest, log):
+            urls.append(url)
+            self._zip(dest, [("repo-a" + "a" * 7 + "/yt_dlp_plugins/extractor/x.py", "x = 1")])
+
+        rr.gh_json, rr.fetch = gh_json, fetch
+        notes = []
+        rr.install_plugin("owner/repo", "main", notes.append)
+        self.assertIn("%s/repos/owner/repo/commits/main" % rr.GITHUB_API, commits)
+        self.assertEqual(urls, ["https://github.com/owner/repo/archive/%s.zip" % ("a" * 40)])
+        with open(os.path.join(self.tmp, "owner.repo", "source.json"), encoding="utf-8") as f:
+            src = json.load(f)
+        self.assertEqual(src["commit"], "a" * 40)
+        self.assertEqual(src["branch"], "main")
+        self.assertEqual(len(src["zip_sha256"]), 64)
+
+    def test_install_falls_back_to_the_branch_when_the_commit_lookup_fails(self):
+        def gh_json(url):
+            if "/commits/" in url:
+                raise RuntimeError("rate limited")
+            return {"default_branch": "main"}
+
+        urls = []
+        rr.gh_json = gh_json
+
+        def fetch(url, dest, log):
+            urls.append(url)
+            self._zip(dest, [("r/yt_dlp_plugins/a.py", "x = 1")])
+
+        rr.fetch = fetch
+        notes = []
+        rr.install_plugin("owner/repo", None, notes.append)
+        self.assertEqual(urls, ["https://github.com/owner/repo/archive/refs/heads/main.zip"])
+        self.assertTrue(any("branch head" in n for n in notes))
+
+    def test_extract_plugin_refuses_traversal_drive_letters_and_bombs(self):
+        zpath = os.path.join(self.tmp, "p.zip")
+        out = os.path.join(self.tmp, "out")
+        self._zip(zpath, [("r/yt_dlp_plugins/../evil.py", "x"), ("r/yt_dlp_plugins/ok.py", "x")])
+        with self.assertRaises(RuntimeError):
+            rr.extract_plugin(zpath, out)
+        self.assertFalse(os.path.exists(os.path.join(out, "ok.py")))
+        self._zip(zpath, [("r/yt_dlp_plugins/C:/evil.py", "x")])
+        with self.assertRaises(RuntimeError):
+            rr.extract_plugin(zpath, out)
+        self._zip(zpath, [("r/yt_dlp_plugins/ok.py", "A" * 16)])
+        with self.assertRaises(RuntimeError):
+            rr.extract_plugin(zpath, out, max_total=8)
+
+    def test_extract_plugin_installs_a_good_plugin(self):
+        zpath = os.path.join(self.tmp, "p.zip")
+        self._zip(zpath, [("repo-main/yt_dlp_plugins/extractor/x.py", "x = 1"),
+                          ("repo-main/README.md", "readme")])
+        out = os.path.join(self.tmp, "out")
+        self.assertEqual(rr.extract_plugin(zpath, out), 1)
+        self.assertTrue(os.path.isfile(os.path.join(out, "yt_dlp_plugins", "extractor", "x.py")))
+        self.assertFalse(os.path.exists(os.path.join(out, "README.md")))
+
+    def test_install_prompt_names_the_owner_and_defaults_to_no(self):
+        asks, started = [], []
+
+        class FakeMB:
+            @staticmethod
+            def askyesno(*a, **k):
+                asks.append((a, k))
+                return False
+
+            showinfo = staticmethod(lambda *a, **k: None)
+
+        saved = getattr(rr, "messagebox", None)
+        rr.messagebox = FakeMB
+        self.addCleanup(setattr, rr, "messagebox", saved)
+        app = SimpleNamespace(running=False, p_status=None,
+                              _bg=lambda fn, tag: started.append(1), log=lambda t: None)
+        rr.App._plugin_install(app, "evil/repo", "main")
+        self.assertEqual(len(asks), 1)
+        msg, kwargs = asks[0][0], asks[0][1]
+        self.assertIn("runs code written by evil", " ".join(str(x) for x in msg))
+        self.assertIn("hasn't checked it", " ".join(str(x) for x in msg))
+        self.assertEqual(kwargs.get("default"), "no")
+        self.assertEqual(started, [])
+
+
+class UpdateChecksumTests(unittest.TestCase):
+    """App updates refuse to install without a checksum; third-party tools only WARN."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (rr.APP_UPDATE_DIR, rr.fetch, rr.checksum_from_sumfile)
+        rr.APP_UPDATE_DIR = self.tmp
+        for name, val in zip(("APP_UPDATE_DIR", "fetch", "checksum_from_sumfile"), self.saved):
+            self.addCleanup(setattr, rr, name, val)
+
+    @staticmethod
+    def _zip(path, version="9.9.9"):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("RoyalRipper/royalripper.py", 'VERSION = "%s"\n' % version)
+
+    def test_update_without_a_checksum_refuses_to_install(self):
+        def fetch(url, dest, log):
+            self._zip(dest)
+
+        rr.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        with self.assertRaises(RuntimeError) as cm:
+            rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
+                                  lambda t: None)
+        self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
+        self.assertIn("Download it by hand", str(cm.exception))
+
+    def test_update_with_a_good_checksum_installs(self):
+        def fetch(url, dest, log):
+            self._zip(dest)
+
+        rr.fetch = fetch
+        rr.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
+            open(os.path.join(self.tmp, "release.zip"), "rb").read()).hexdigest()
+        notes = []
+        script = rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
+                                       notes.append)
+        self.assertTrue(os.path.isfile(script))
+        self.assertTrue(any("SHA-256 verified" in n for n in notes))
+
+    def test_verify_download_warns_when_no_checksum_is_published(self):
+        rr.checksum_from_sumfile = lambda *a, **k: None
+        path = os.path.join(self.tmp, "tool.exe")
+        with open(path, "wb") as f:
+            f.write(b"tool")
+        notes = []
+        rr.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", notes.append, "yt-dlp")
+        self.assertTrue(any("WARNING" in n and "no checksum file" in n for n in notes))
+
+    def test_verify_download_fails_on_a_mismatch(self):
+        rr.checksum_from_sumfile = lambda *a, **k: "f" * 64
+        path = os.path.join(self.tmp, "tool.exe")
+        with open(path, "wb") as f:
+            f.write(b"tool")
+        with self.assertRaises(RuntimeError):
+            rr.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", lambda t: None, "yt-dlp")
+
+
+class LauncherPinTests(unittest.TestCase):
+    """RoyalRipper.bat pins exactly which Python artifacts it will run, and refuses others."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(BASE, "RoyalRipper.bat"), encoding="utf-8") as f:
+            cls.text = f.read()
+
+    def test_the_installer_hash_is_a_full_sha256(self):
+        m = re.search(r'^set "PYTHON_INSTALLER_SHA256=([0-9a-f]{64})"', self.text, re.M)
+        self.assertTrue(m, "PYTHON_INSTALLER_SHA256 must be pinned as 64 hex chars")
+        self.assertNotIn("PLACEHOLDER", self.text)
+
+    def test_the_installer_is_hash_checked_before_it_runs(self):
+        self.assertIn("Get-FileHash ($env:TEMP+'\\python-setup.exe') -Algorithm SHA256", self.text)
+        self.assertIn("$g -ne $env:PYTHON_INSTALLER_SHA256", self.text)
+        # a mismatched installer is deleted, not executed
+        self.assertRegex(self.text, r"if errorlevel 1 \(\r?\n  del \"%TEMP%\\python-setup\.exe\"")
+
+    def test_the_installer_url_comes_from_the_pin(self):
+        self.assertIn("set \"PYTHON_INSTALLER_URL=https://www.python.org/ftp/python/", self.text)
+        self.assertNotIn("Invoke-WebRequest -Uri 'https://www.python.org", self.text)
+
+    def test_the_portable_python_release_is_pinned_not_latest(self):
+        self.assertRegex(self.text, r'(?m)^set "PYBS_TAG=\d{8}"')
+        self.assertNotIn("releases/latest", self.text)
+        self.assertIn("releases/tags/' + $env:PYBS_TAG", self.text)
+        self.assertIn("releases/download/'+$env:PYBS_TAG+'/SHA256SUMS", self.text)
+
+    def test_the_pinned_downloads_come_from_https(self):
+        self.assertIn("https://www.python.org/ftp/python/", self.text)
+        self.assertIn("https://api.github.com/repos/astral-sh/python-build-standalone", self.text)
+
+
+class LoginConfigLifetimeTests(unittest.TestCase):
+    """Sign-in configs in temp are deleted as soon as the yt-dlp run is over - not a day later."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved_gtd = tempfile.gettempdir
+        tempfile.gettempdir = lambda: self.tmp
+        self.addCleanup(setattr, tempfile, "gettempdir", self.saved_gtd)
+
+    def test_the_config_is_deleted_when_the_run_ends(self):
+        args = rr.login_args("user@example.com", "secret-pw")
+        path = args[1]
+        self.assertTrue(os.path.isfile(path))
+        rr.drop_login_configs()
+        self.assertFalse(os.path.exists(path))
+        rr.drop_login_configs()  # a second call must not raise
+
+    def test_the_run_deletes_its_login_config_even_when_yt_dlp_crashes(self):
+        class FakeProc:
+            stdout = iter(["[download] Downloading item 1 of 2", ""])
+            def wait(self):
+                return 0
+
+        app = SimpleNamespace(items={}, q=SimpleNamespace(put=lambda *a: None),
+                              log=lambda t: None, proc=None,
+                              _set_proc=lambda p: setattr(app, "proc", p))
+        args = rr.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
+        saved_popen = rr.popen
+        rr.popen = lambda a, **k: FakeProc()
+        self.addCleanup(setattr, rr, "popen", saved_popen)
+        code, errors = rr.App._run_ytdlp(app, args, "i1", {"mode": "Video", "quality": "Best"})
+        self.assertEqual((code, errors), (0, 0))
+        self.assertFalse(os.path.exists(args[1]))
+
+    def test_the_startup_sweep_leaves_fresh_files_alone(self):
+        old = os.path.join(self.tmp, "RoyalRipper-login-1-old.conf")
+        fresh = os.path.join(self.tmp, "RoyalRipper-login-2-new.conf")
+        for p in (old, fresh):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("--username=x\n")
+        two_hours_ago = time.time() - 2 * 3600
+        os.utime(old, (two_hours_ago, two_hours_ago))
+        rr._sweep_login_configs()
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.isfile(fresh))
+
+    def test_the_exit_sweep_removes_everything_registered(self):
+        paths = [rr.login_args("u", "p")[1] for _ in range(2)]
+        rr._sweep_login_configs(own=True)
+        for p in paths:
+            self.assertFalse(os.path.exists(p))
+        self.assertEqual(rr._LOGIN_CONFIGS, [])
+
+
+class SavedLoginTests(unittest.TestCase):
+    """A login remembered on one PC is unreadable on another (DPAPI is per-machine): that
+    case must never leak a stray string into the download path."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (rr.LOGINS_FILE, rr.IS_WIN, rr._dpapi)
+        rr.LOGINS_FILE = os.path.join(self.tmp, "logins.dat")
+        for name, val in zip(("LOGINS_FILE", "IS_WIN", "_dpapi"), self.saved):
+            self.addCleanup(setattr, rr, name, val)
+        rr.IS_WIN = True
+        rr._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
+
+    def test_a_readable_login_comes_back_as_user_password(self):
+        rr.save_login("10.com.au", "me@example.com", "Secret")
+        self.assertEqual(rr.saved_login("10.com.au"), ("me@example.com", "secret"))
+
+    def test_an_undecryptable_login_reports_other_pc(self):
+        rr.save_login("10.com.au", "me@example.com", "Secret")
+
+        def broken_dpapi(data, protect):
+            raise OSError("Windows couldn't decrypt the password")
+
+        rr._dpapi = broken_dpapi
+        self.assertEqual(rr.saved_login("10.com.au"), "other-pc")
+
+    def test_save_login_records_which_pc_it_was_saved_on(self):
+        rr.save_login("10.com.au", "me@example.com", "Secret")
+        with open(rr.LOGINS_FILE, encoding="utf-8") as f:
+            entry = json.load(f)["10.com.au"]
+        self.assertEqual(entry["pc"], platform.node())
+        self.assertEqual(entry["saved"], time.strftime("%Y-%m-%d"))
+
+    def test_usable_login_turns_other_pc_into_none_with_a_message(self):
+        rr.save_login("10.com.au", "me@example.com", "Secret")
+
+        def broken_dpapi(data, protect):
+            raise OSError("Windows couldn't decrypt the password")
+
+        rr._dpapi = broken_dpapi
+        notes = []
+        self.assertIsNone(rr.saved_login_usable("10.com.au", notes.append))
+        self.assertTrue(any("saved on a different PC" in n and "please sign in again" in n
+                            for n in notes))
+        self.assertTrue(any("10 login" in n for n in notes))  # the site's short label
+        self.assertTrue(any(platform.node() in n for n in notes))  # ...and which PC saved it
+        # a site that's still readable passes straight through
+        rr._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
+        self.assertEqual(rr.saved_login_usable("10.com.au", notes.append),
+                         ("me@example.com", "secret"))
+
+    def test_no_login_at_all_is_none_without_noise(self):
+        notes = []
+        self.assertIsNone(rr.saved_login_usable("10.com.au", notes.append))
+        self.assertEqual(notes, [])
+
+
+class ScrubTests(unittest.TestCase):
+    """Problem reports are public on GitHub: every credential-shaped value comes out redacted."""
+
+    def test_query_parameters_with_credential_names_anywhere_in_the_name(self):
+        url = ("https://edge.7plus.com.au/manifest.m3u8?fastly_token=SECRET123"
+               "&hdnea=exp%3D1~acl%3D%2F~hmac%3Ddeadbeef&season=2")
+        out = rr.scrub(url)
+        self.assertIn("fastly_token=[removed]", out)
+        self.assertIn("hdnea=[removed]", out)
+        self.assertIn("season=2", out)
+        self.assertNotIn("SECRET123", out)
+        self.assertNotIn("hmac", out)
+
+    def test_a_long_hex_or_base64_value_after_equals_is_a_secret(self):
+        url = "https://example.com/api?cid=0123456789abcdef0123456789abcdef&ok=1"
+        out = rr.scrub(url)
+        self.assertIn("cid=[removed]", out)
+        self.assertIn("ok=1", out)
+
+    def test_header_values_are_redacted(self):
+        self.assertEqual(rr.scrub("Authorization: Bearer abc.def.ghi"), "Authorization: [removed]")
+        self.assertEqual(rr.scrub("X-Common-Auth: ovat-token-123"), "X-Common-Auth: [removed]")
+        self.assertEqual(rr.scrub("X-N10-SIG: aabbccdd99887766"), "X-N10-SIG: [removed]")
+        out = rr.scrub("Cookie: a=b; c=d")
+        self.assertIn("[removed]", out)
+        self.assertNotIn("c=d", out)
+
+    def test_kid_and_key_colon_secrets_are_redacted(self):
+        self.assertEqual(rr.scrub("key: 0123456789abcdef0123456789abcdef"), "key: [removed]")
+        self.assertEqual(rr.scrub('"kid":"0123456789abcdef0123456789abcdef"'),
+                         '"kid":"[removed]"')
+
+    def test_a_normal_url_without_secrets_is_unchanged(self):
+        for url in ("https://www.7plus.com.au/shows/home-and-away?season=2",
+                    "https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog",
+                    "https://iview.abc.net.au/video/RF2024-A01"):
+            self.assertEqual(rr.scrub(url), url)
+
+    def test_titles_keep_their_words_but_lose_their_secrets(self):
+        title = "Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as me@mail.com\""
+        out = rr.scrub(title)
+        self.assertIn("Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as", out)
+        self.assertNotIn("me@mail.com", out)
+
+
+class NotifyInjectionTests(unittest.TestCase):
+    """notify() passes title/message via environment variables, never inside the script text."""
+
+    def test_special_characters_reach_env_and_stay_out_of_the_script(self):
+        calls = []
+
+        def fake_popen(args, **kw):
+            calls.append((args, kw))
+            return None
+
+        saved = (rr.IS_WIN, rr.subprocess)
+        rr.IS_WIN = True
+        rr.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
+        for name, val in zip(("IS_WIN", "subprocess"), saved):
+            self.addCleanup(setattr, rr, name, val)
+        title = "Don't ; rm $(x) `a ‘ ’ ‚ ‛ \" | &"
+        message = "a 'quote' and a `backtick` and $(i) too"
+        rr.notify(title, message, sound=False)
+        self.assertEqual(len(calls), 1)
+        args, kw = calls[0]
+        env = kw["env"]
+        self.assertEqual(env["RR_TITLE"], title)  # unchanged through the whole gauntlet
+        self.assertEqual(env["RR_MSG"], message)
+        self.assertTrue(set(os.environ) <= set(env))
+        script = args[-1]
+        self.assertIn("$env:RR_TITLE", script)
+        self.assertIn("$env:RR_MSG", script)
+        self.assertNotIn(title, script)
+        self.assertNotIn(message, script)
 
 
 class RetryAndVerifyTests(unittest.TestCase):
@@ -993,6 +1524,421 @@ class LogNoiseTests(unittest.TestCase):
                      "Note: the site thinks this connection is outside Australia.",
                      "Ignoring subtitle tracks found in the DASH manifest"):
             self.assertFalse(rr.is_noisy_warning(kept))
+
+
+class NZSiteTests(unittest.TestCase):
+    """TVNZ+ and ThreeNow: URL routing, the NZ connection, and the play-data plumbing."""
+
+    def setUp(self):
+        rr.set_nz_proxy("")
+        self.addCleanup(rr.set_nz_proxy, "")
+        rr._NZ_STREAM_HOSTS.clear()
+        self.addCleanup(rr._NZ_STREAM_HOSTS.clear)
+
+    # -- the NZ connection ----------------------------------------------------
+    def test_no_nz_proxy_means_direct(self):
+        self.assertIsNone(rr.nz_proxy_for("https://www.tvnz.co.nz/player/tvepisode/x"))
+        self.assertIsNone(rr.proxy_for("https://www.tvnz.co.nz/x"))
+
+    def test_nz_proxy_covers_the_whole_tvnz_chain(self):
+        rr.set_nz_proxy("socks5://nz:1080")
+        for url in ("https://www.tvnz.co.nz/player/tvepisode/x",
+                    "https://edge-api.tvnz.co.nz/media/content/authorize",
+                    "https://rest-prod-tvnz.evergentpd.com/tvnz/getEntitlements",
+                    "https://data-store-cdn.cms-api.tvnz.co.nz/content/x"):
+            self.assertEqual(rr.proxy_for(url), "socks5://nz:1080", url)
+
+    def test_nz_proxy_leaves_other_sites_alone(self):
+        rr.set_nz_proxy("socks5://nz:1080")
+        for url in ("https://www.threenow.co.nz/shows/x/mac_sh_1/mac_2",
+                    "https://7plus.com.au/x", "https://evergent.example/x"):
+            self.assertIsNone(rr.proxy_for(url), url)
+
+    def test_nz_proxy_covers_stream_hosts_learned_from_authorize(self):
+        rr.set_nz_proxy("socks5://nz:1080")
+        rr._NZ_STREAM_HOSTS.append("vod.example-cdn.net")
+        self.assertEqual(rr.proxy_for("https://vod.example-cdn.net/a/b.mpd"), "socks5://nz:1080")
+        self.assertIsNone(rr.proxy_for("https://other.example-cdn.net/a.mpd"))
+
+    def test_nz_proxy_beats_the_per_site_table(self):
+        rr.set_proxies("tvnz.co.nz http://table:1")
+        self.addCleanup(rr.set_proxies, "")
+        rr.set_nz_proxy("http://nz:2")
+        self.assertEqual(rr.proxy_for("https://www.tvnz.co.nz/x"), "http://nz:2")
+        self.assertEqual(rr.proxy_for("https://threenow.co.nz/x"), None)
+        rr.set_nz_proxy("")
+        self.assertEqual(rr.proxy_for("https://www.tvnz.co.nz/x"), "http://table:1")
+
+    def test_nz_proxy_validation(self):
+        self.assertTrue(rr.set_nz_proxy("127.0.0.1:8080"))
+        self.assertFalse(rr.set_nz_proxy("socks5://127.0.0.1:1080"))
+        self.assertFalse(rr.set_nz_proxy(""))
+        self.assertEqual(rr._NZ_PROXY[0], "")
+
+    def test_nz_connection_test_words_an_unset_connection(self):
+        self.assertIn("No NZ connection", rr.nz_connection_test(""))
+        self.assertIn("No NZ connection", rr.nz_connection_test(None))
+
+    # -- URL routing ----------------------------------------------------------
+    def test_tvnz_urls_route(self):
+        for url in ("https://www.tvnz.co.nz/player/tvepisode/colin-from-accounts-s1-e1-flash",
+                    "https://www.tvnz.co.nz/player/tvepisode/shortland-street-s2026-e49-shortland-street"):
+            self.assertRegex(url, rr.TVNZ_EPISODE, url)
+        for url in ("https://www.tvnz.co.nz/tvseries/colin-from-accounts",
+                    "https://www.tvnz.co.nz/tvseries/shortland-street/"):
+            self.assertRegex(url, rr.TVNZ_SHOW, url)
+        self.assertIsNone(rr.TVNZ_EPISODE.search("https://www.tvnz.co.nz/tvseries/colin-from-accounts"))
+
+    def test_threenow_urls_route(self):
+        ep = "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314"
+        m = rr.THREENOW_EPISODE.search(ep)
+        self.assertEqual(m.groups(), ("the-blame", "179659", "11890314"))
+        m = rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_9")
+        self.assertEqual(m.groups(), ("the-blame", "179659", "9"))
+        show = rr.THREENOW_SHOW.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659")
+        self.assertEqual(show.groups(), ("the-blame", "179659"))
+        self.assertIsNone(rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659"))
+
+    def test_threenow_movies_say_so(self):
+        with self.assertRaises(rr.NZError) as ctx:
+            rr.threenow_resolve("https://www.threenow.co.nz/movies/a-film/mac_123")
+        self.assertIn("movies aren't in yet", str(ctx.exception))
+        with self.assertRaises(rr.NZError) as ctx:
+            rr.threenow_resolve("https://www.threenow.co.nz/")
+        self.assertIn("not a ThreeNow episode address", str(ctx.exception))
+
+    # -- the device token -----------------------------------------------------
+    def test_device_token_signs_the_decoded_secret(self):
+        import base64
+        import hmac
+        secret = "Gb0OxSNe9LwUVsg/4uFdMA28+Nw5qAWt3NAjMgpiHpY="  # a captured register reply
+        jwt = rr._tvnz_device_jwt("6d532dfe-1019-491e-bf61-74b990ddc142", secret)
+        head, body, sig = jwt.split(".")
+        decode = lambda s: json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+        self.assertEqual(decode(head), {"alg": "HS256", "typ": "JWT"})
+        claims = decode(body)
+        self.assertEqual(claims["deviceId"], "6d532dfe-1019-491e-bf61-74b990ddc142")
+        self.assertEqual(claims["aud"], "playback-auth-service")
+        self.assertEqual(round(claims["exp"] - claims["iat"]), 30)
+        msg = ("%s.%s" % (head, body)).encode()
+        raw = base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4))
+        self.assertTrue(hmac.compare_digest(hmac.new(base64.b64decode(secret), msg,
+                                                     rr.hashlib.sha256).digest(), raw))
+        self.assertFalse(hmac.compare_digest(hmac.new(secret.encode(), msg,
+                                                      rr.hashlib.sha256).digest(), raw))
+
+    # -- caption shapes -------------------------------------------------------
+    def test_text_tracks_from_every_shape(self):
+        one = [{"src": "https://cdn/en.vtt", "srclang": "en", "label": "English", "kind": "captions"}]
+        self.assertEqual(rr._nz_text_tracks("https://cdn/sub.vtt"),
+                         [{"src": "https://cdn/sub.vtt", "srclang": "en", "label": "subtitles",
+                           "kind": "captions"}])
+        self.assertEqual(rr._nz_text_tracks(["https://cdn/mi.vtt"]),
+                         [{"src": "https://cdn/mi.vtt", "srclang": "en", "label": "subtitles",
+                           "kind": "captions"}])
+        self.assertEqual(rr._nz_text_tracks({"mi": "https://cdn/mi.vtt"}),
+                         [{"src": "https://cdn/mi.vtt", "srclang": "mi", "label": "mi",
+                           "kind": "captions"}])
+        self.assertEqual(rr._nz_text_tracks([{"url": "https://cdn/en.vtt", "language": "en-NZ",
+                                              "name": "English"}]), one)
+        self.assertEqual(rr._nz_text_tracks([{"src": "https://cdn/en.vtt", "srclang": "en-NZ",
+                                              "label": "English"}]), one)
+        self.assertEqual(rr._nz_text_tracks(None), [])
+        self.assertEqual(rr._nz_text_tracks(["ftp://nope"]), [])
+
+    # -- the sign-in state ----------------------------------------------------
+    def test_signin_state_needs_an_unexpired_token(self):
+        saved = rr._load_json
+        self.addCleanup(setattr, rr, "_load_json", saved)
+        rr._load_json = lambda path, default: {}
+        self.assertEqual(rr.tvnz_signin_state(), "no")
+        rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() - 10}
+        self.assertEqual(rr.tvnz_signin_state(), "no")
+        rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() + 3600}
+        self.assertEqual(rr.tvnz_signin_state(), "ready")
+
+    def test_harvest_reads_firefox_localstorage(self):
+        import sqlite3
+        saved_profiles, saved_load, saved_save = rr.firefox_profiles, rr._load_json, rr._save_json
+        self.addCleanup(setattr, rr, "firefox_profiles", saved_profiles)
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "_save_json", saved_save)
+        at = ("eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE3OTcyMzI1NDh9.SIGNATURE")
+        written = {}
+
+        def fake_save(path, data):
+            written[path] = data
+        rr._save_json = fake_save
+        rr._load_json = lambda path, default: {}
+        with tempfile.TemporaryDirectory() as prof:
+            db = os.path.join(prof, "webappsstore.sqlite")
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE webappsstore2 (originAttributes, originKey, scope, key, value)")
+            con.execute("INSERT INTO webappsstore2 VALUES ('', '', ?, ?, ?)",
+                        ("nz.co.tvnz.www.:https:443", "accessToken", at))
+            con.execute("INSERT INTO webappsstore2 VALUES ('', '', ?, ?, ?)",
+                        ("nz.co.tvnz.www.:https:443", "contactID", "contact-123"))
+            con.commit()
+            con.close()
+            rr.firefox_profiles = lambda root=None: [prof]
+            self.assertTrue(rr.tvnz_harvest_firefox())
+        path = written.get(rr.TVNZ_TOKEN_FILE) or {}
+        self.assertEqual(path.get("accessToken"), at)
+        self.assertEqual(path.get("contactID"), "contact-123")
+        self.assertEqual(path.get("expiresAt"), 1797232548.0)
+        # no tvnz rows -> nothing saved
+        with tempfile.TemporaryDirectory() as prof:
+            db = os.path.join(prof, "webappsstore.sqlite")
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE webappsstore2 (originAttributes, originKey, scope, key, value)")
+            con.commit()
+            con.close()
+            rr.firefox_profiles = lambda root=None: [prof]
+            self.assertFalse(rr.tvnz_harvest_firefox())
+
+    # -- the ThreeNow play data ----------------------------------------------
+    def fullscreen_fixture(self):
+        return {"name": "The Blame", "seasons": [{"seasonNumber": 1, "episodes": [
+            {"videoId": "mac_11890314", "externalMediaId": "6407856818112", "name": "Episode 1",
+             "episode": 1, "showTitle": "The Blame", "expiryDate": "2029-01-01T00:00:00Z"}]}]}
+
+    def brightcove_fixture(self):
+        return {"sources": [
+            {"src": "https://manifest.prod.boltdns.net/x/playlist.m3u8", "type": "application/x-mpegURL"},
+            {"src": "https://manifest.prod.boltdns.net/x/manifest.mpd", "type": "application/dash+xml",
+             "key_systems": {"com.widevine.alpha": {"license_url": "https://manifest.prod.boltd.net/lic"}}}],
+            "text_tracks": [{"src": "https://manifest.prod.boltdns.net/en.vtt", "srclang": "en",
+                             "kind": "captions"}]}
+
+    def test_threenow_resolve_builds_the_protected_route(self):
+        saved_api, saved_open = rr._api_json, rr.open_site
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        self.addCleanup(setattr, rr, "open_site", saved_open)
+        calls = []
+
+        def fake_api(url, headers=None, timeout=15):
+            calls.append(url)
+            if "fullscreen.nz" in url:
+                return self.fullscreen_fixture()
+            return self.brightcove_fixture()
+        rr._api_json = fake_api
+
+        class FakeRead:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        mpd = ('<MPD><ContentComponent/><ContentProtection value="cenc"/>'
+               '<cenc:pssh>AAAA</cenc:pssh>'
+               ' bc:licenseAcquisitionUrl="http://manifest.prod.boltdns.net/fresh?token=2&amp;x=1"/>'
+               '</MPD>')
+        rr.open_site = lambda req, timeout, *a, **kw: FakeRead(mpd.encode())
+        out = rr.threenow_resolve(
+            "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("/shows/mac_sh_179659", calls[0])
+        self.assertIn("/videos/6407856818112", calls[1])
+        self.assertEqual(out["source"]["src"], "https://manifest.prod.boltdns.net/x/manifest.mpd")
+        # the manifest's fresher licence address wins over the catalogue reply's
+        self.assertEqual(out["source"]["key_systems"]["com.widevine.alpha"]["license_url"],
+                         "http://manifest.prod.boltdns.net/fresh?token=2&x=1")
+        self.assertEqual(out["info"]["series"], "The Blame")
+        self.assertEqual(out["info"]["season_number"], 1)
+        self.assertEqual(out["info"]["episode_number"], 1)
+        self.assertIn("S01E01 - Episode 1", out["info"]["title"])
+        self.assertEqual(out["text_tracks"][0]["src"], "https://manifest.prod.boltdns.net/en.vtt")
+
+    def test_threenow_resolve_words_a_gone_episode(self):
+        saved_api = rr._api_json
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        rr._api_json = lambda url, headers=None, timeout=15: {"seasons": []}
+        with self.assertRaises(rr.NZError) as ctx:
+            rr.threenow_resolve(
+                "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
+        self.assertIn("left the service", str(ctx.exception))
+
+    # -- the TVNZ+ play chain -------------------------------------------------
+    def fake_tvnz_chain(self, authorize_body=None):
+        """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
+        saved_post, saved_open, saved_api = rr._tvnz_post, rr.open_site, rr._api_json
+        self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
+        self.addCleanup(setattr, rr, "open_site", saved_open)
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        state = {"authorize": None, "register": None}
+
+        def fake_post(url, body, headers=None):
+            if url.endswith("/getEntitlements"):
+                return {"GetEntitlementsResponseMessage": {"responseCode": "1",
+                                                           "ovatToken": "JWE- ovat"}}
+            if url.endswith("/oauth2/token"):
+                raise AssertionError("oauth2 goes through open_site")
+            if url.endswith("/device/app/register"):
+                state["register"] = (body, headers)
+                return {"header": {"code": 0}, "data": {"secret": "Gb0OxSNe9LwUVsg/4uFdMA28+Nw5qAWt3NAjMgpiHpY=",
+                                                        "expiry": 30, "deviceId": "reg-dev"}}
+            if url.endswith("/media/content/authorize"):
+                state["authorize"] = (body, headers)
+                return authorize_body or {"header": {"code": 0}, "data": {
+                    "contentUrl": "https://vod.tvnz-cdn.example/manifest.mpd",
+                    "licenseUrl": "https://vod.tvnz-cdn.example/licence",
+                    "licenseToken": "cat-token",
+                    "subtitle": ["https://subs.tvnz-cdn.example/en.vtt"]}}
+            raise AssertionError(url)
+        rr._tvnz_post = fake_post
+        rr.open_site = lambda req, timeout, *a, **kw: FakeJsonRead(json.dumps(
+            {"access_token": "edge-token"}).encode())
+        rr._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        return state
+
+    def test_tvnz_authorize_runs_the_whole_chain(self):
+        saved_load, saved_save = rr._load_json, rr._save_json
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "_save_json", saved_save)
+        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
+        devices = {}
+        rr._save_json = lambda path, data: devices.__setitem__(path, data)
+        state = self.fake_tvnz_chain()
+        play = rr.tvnz_authorize("colin-from-accounts-s1-e1-flash")
+        self.assertEqual(play["contentUrl"], "https://vod.tvnz-cdn.example/manifest.mpd")
+        body, headers = state["authorize"]
+        self.assertEqual(body["contentId"], "colin-from-accounts-s1-e1-flash")
+        self.assertEqual(body["drm"], "widevine")
+        self.assertEqual(headers["x-authorization"], "JWE- ovat")
+        self.assertEqual(headers["x-device-id"].count("."), 2)  # the device token is a JWT
+        self.assertEqual(headers["x-device-id"], body["deviceToken"])
+        # the device was persisted for next time, and the stream host joined the NZ set
+        self.assertEqual(devices[rr.TVNZ_DEVICE_FILE]["deviceId"], "reg-dev")
+        self.assertIn("vod.tvnz-cdn.example", rr._NZ_STREAM_HOSTS)
+
+    def test_tvnz_registers_the_signin_device_not_a_made_up_one(self):
+        # TVNZ's register refuses a fresh uuid ("Invalid or missing device identifier"):
+        # the device id must be the one the sign-in minted (the browser's 'deviceref').
+        saved_load, saved_save = rr._load_json, rr._save_json
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "_save_json", saved_save)
+        rr._load_json = lambda path, default: (
+            {"accessToken": "at", "contactID": "c-1", "deviceId": "dev-from-signin"}
+            if path == rr.TVNZ_TOKEN_FILE else default)
+        rr._save_json = lambda path, data: None
+        state = self.fake_tvnz_chain()
+        rr.tvnz_authorize("x")
+        self.assertEqual(state["register"][0]["uniqueId"], "dev-from-signin")
+
+    def test_tvnz_geo_error_is_worded_for_people(self):
+        saved_load, saved_save = rr._load_json, rr._save_json
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "_save_json", saved_save)
+        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
+        rr._save_json = lambda path, data: None
+        self.fake_tvnz_chain(authorize_body={
+            "header": {"code": -1, "errors": [{"code": "40050151", "description": "Not entitled to play"}]}})
+        with self.assertRaises(rr.TVNZGeoError) as ctx:
+            rr.tvnz_authorize("x")
+        self.assertIn("only plays in New Zealand", str(ctx.exception))
+        self.assertIn("NZ connection", str(ctx.exception))
+
+    def test_tvnz_signin_error_when_the_token_has_run_out(self):
+        saved_post, saved_load = rr._tvnz_post, rr._load_json
+        self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
+        rr._tvnz_post = lambda url, body, headers=None: {
+            "GetEntitlementsResponseMessage": {"responseCode": "0",
+                                               "failureMessage": [{"errorCode": "111111111"}]}}
+        with self.assertRaises(rr.TVNZSigninError) as ctx:
+            rr.tvnz_authorize("x")
+        self.assertIn("run out", str(ctx.exception))
+
+    def test_tvnz_resolve_uses_the_catalogue_for_names(self):
+        saved_api, saved_auth = rr._api_json, rr.tvnz_authorize
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        self.addCleanup(setattr, rr, "tvnz_authorize", saved_auth)
+        rr._api_json = lambda url, headers=None, timeout=15: {"data": {
+            "lon": [{"n": "Flash"}], "lostl": [{"n": "Colin from Accounts"}],
+            "snum": 1, "epnum": 1, "ed_dt": "2029-07-31T11:59:59Z"}}
+        rr.tvnz_authorize = lambda cid, log=None: {
+            "contentUrl": "https://vod.example/m.mpd", "licenseUrl": "https://vod.example/lic",
+            "licenseToken": "cat", "subtitle": ["https://subs.example/en.vtt"]}
+        out = rr.tvnz_resolve("https://www.tvnz.co.nz/player/tvepisode/colin-from-accounts-s1-e1-flash")
+        self.assertEqual(out["info"]["title"], "Flash")
+        self.assertEqual(out["info"]["series"], "Colin from Accounts")
+        self.assertEqual(out["info"]["season_number"], 1)
+        self.assertEqual(out["info"]["episode_number"], 1)
+        self.assertIn("S01E01", out["fname"])
+        self.assertEqual(out["licence_headers"], {"common-access-token": "cat"})
+        self.assertEqual(out["text_tracks"][0]["src"], "https://subs.example/en.vtt")
+
+    # -- the show listings ----------------------------------------------------
+    def test_tvnz_show_listing_pages_through_and_skips_expired(self):
+        saved_api = rr._api_json
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+
+        def fake_api(url, headers=None, timeout=15):
+            if "/tvseries/" in url:
+                return {"data": {"id": "SERIES", "lon": [{"n": "Colin from Accounts"}]}}
+            if "/seasons?" in url:
+                return {"data": [{"id": "SEASON", "snum": 1}]}
+            if "pageNumber=1" in url:
+                return {"data": [
+                    {"nu": "ep-1", "lon": [{"n": "One"}], "snum": 1, "epnum": 1,
+                     "ed_dt": "2029-01-01T00:00:00Z"},
+                    {"nu": "ep-old", "lon": [{"n": "Old"}], "snum": 1, "epnum": 2,
+                     "ed_dt": "2020-01-01T00:00:00Z"}]}
+            return {"data": []}
+        rr._api_json = fake_api
+        entries = rr.tvnz_show_episodes("colin-from-accounts")
+        self.assertEqual(entries, [
+            ("S01E01 - One", "https://www.tvnz.co.nz/player/tvepisode/ep-1", "1", "1")])
+
+    def test_threenow_show_listing(self):
+        saved_api = rr._api_json
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        rr._api_json = lambda url, headers=None, timeout=15: self.fullscreen_fixture()
+        entries = rr.threenow_show_episodes("179659", "the-blame")
+        self.assertEqual(entries, [(
+            "S01E01 - Episode 1",
+            "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314",
+            "1", "1")])
+
+    def test_list_entries_routes_the_nz_shows(self):
+        saved = (rr.tvnz_show_episodes, rr.threenow_show_episodes)
+        self.addCleanup(setattr, rr, "tvnz_show_episodes", saved[0])
+        self.addCleanup(setattr, rr, "threenow_show_episodes", saved[1])
+        hits = []
+        rr.tvnz_show_episodes = lambda slug, log=None: hits.append("tvnz") or [
+            ("S01E01 - X", "https://www.tvnz.co.nz/player/tvepisode/x", "1", "1")]
+        rr.threenow_show_episodes = lambda sid, slug="", log=None: hits.append("three") or [
+            ("S01E01 - Y", "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2", "1", "1")]
+        self.assertEqual(rr.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
+                                         {}, log=None)[0]["url"],
+                         "https://www.tvnz.co.nz/player/tvepisode/x")
+        self.assertEqual(rr.list_entries("yt-dlp", "https://www.threenow.co.nz/shows/the-blame/mac_sh_9",
+                                         {}, log=None)[0]["url"],
+                         "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
+        self.assertEqual(hits, ["tvnz", "three"])
+
+
+class FakeJsonRead:
+    """A tiny stand-in for open_site()'s reply: read() returns the bytes."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 if __name__ == "__main__":

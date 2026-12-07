@@ -6,9 +6,10 @@ A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS
 Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
 from 1.1.4 the window fits any screen and Windows scaling, from 1.1.5 protected 7plus needs no device
-file, from 1.1.7 downloads follow the Container setting - MP4 by default - and from 1.1.8 a finished
-download is checked over and retried by itself when it fails for a passing reason -
-see [New in 1.1.8](#new-in-118).
+file, from 1.1.7 downloads follow the Container setting - MP4 by default -, from 1.1.8 a finished
+download is checked over and retried by itself when it fails for a passing reason, and from 1.2.0
+TVNZ+ and ThreeNow work too (NZ sites) -
+see [New in 1.2.0](#new-in-120).
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -20,6 +21,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.2.0](#new-in-120) ·
 [New in 1.1.8](#new-in-118) ·
 [New in 1.1.7](#new-in-117) ·
 [New in 1.1.4](#new-in-114) ·
@@ -44,6 +46,52 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.2.0
+
+- **TVNZ+ and ThreeNow now work.** Sign in once from the Services tab and both NZ
+  players download like the Australian ones. TVNZ+ blocks non-NZ addresses on some
+  shows; if that affects you, set a New Zealand proxy in Settings > Advanced
+  (`nz_proxy`). (Tor doesn't work for TVNZ+ - their firewall blocks it - a normal
+  NZ proxy or VPN does.)
+- **Queue a whole 10 season in one go - opt-in.** Settings > General > "Queue a whole
+  season when a season link is pasted" (off by default). Paste an episode link from a
+  10 show and the rest of that season is queued behind it.
+- **The site engines are no longer inside the zip.** The two custom yt-dlp builds
+  (10 and ABC iView) are downloaded into `bin\engines` on first run and checked against
+  a pinned SHA-256; a mismatched file is deleted, not run. If an engine's download isn't
+  set up yet you can drop the .exe in that folder yourself - see `bin\engines\README.txt`.
+- **The antivirus fix script is narrower and reversible.** `RoyalRipper-AV-fix.bat` now
+  exempts only `RoyalRipper.exe` (the file, not your whole folder), works with any
+  folder name (apostrophes included), and `RoyalRipper-AV-fix.bat remove` undoes it.
+  It also shows the file's SHA-256 fingerprint and links to Microsoft's
+  [false-positive submission page](https://www.microsoft.com/wdsi/filesubmission).
+- **Plugins are installed more carefully.** A plugin install pins the exact GitHub
+  commit it came from (recorded in its `source.json`), the install prompt says who wrote
+  it and defaults to **No**, updating shows old and new commits with a
+  compare-them link before it asks, and plugin zips get the same safety checks as app
+  updates (no `..\` escapes, drive letters, or oversized unpacks).
+- **An update with no checksum is not installed.** If a Royal Ripper release ever ships
+  without its checksum file, the app refuses and tells you to fetch it by hand instead
+  of silently skipping verification.
+- **Notifications can't be broken by a show's name.** Balloon-tip text travels through
+  environment variables, so a title with quotes, apostrophes or `$()` in it displays
+  as-is instead of being run as a command.
+- **Problem reports redact more.** Any URL parameter whose *name* looks like a credential
+  (token, sig, auth, key, hdn, policy, session, jwt), long hex/base64 values, and
+  `Authorization` / `Cookie` / `X-*-Auth` header values are all `[removed]` now, whatever
+  site they came from.
+- **Sign-ins don't linger in temp.** The private config file that holds a download's
+  password is deleted as soon as that download finishes (and anything older than an
+  hour is swept at startup and when a queue ends) - it used to wait until the app was
+  closed.
+- **A saved 10 sign-in from another PC is detected.** Windows encrypts saved passwords
+  per machine; if yours was remembered on a different PC the app now says so and asks
+  you to sign in again instead of quietly failing.
+- **The launcher pins its downloads.** `RoyalRipper.bat` now checks the Python
+  installer against a pinned SHA-256 before running it (a mismatched installer is
+  deleted), and the portable Python comes from a pinned python-build-standalone release
+  instead of "whatever is latest right now".
 
 ## New in 1.1.8
 
