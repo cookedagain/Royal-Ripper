@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -831,6 +832,109 @@ class Fmp4TrackTests(unittest.TestCase):
         self.assertEqual(rr._segment_samples(seg, 555, 0), [])
         self.assertIsNone(rr._segment_samples(_mk_seg(1, samples, shorten_mdat=3), 1, 0))
         self.assertFalse(rr._segment_samples(b"", 1, 0))  # no moofs at all
+
+
+class InstallSelfCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = self.tmp.name
+        for attr in ("INSTALL_CHECK_FILE", "APP_UPDATE_DIR"):
+            self.addCleanup(setattr, rr, attr, getattr(rr, attr))
+        rr.INSTALL_CHECK_FILE = os.path.join(self.base, "bin", ".install-check.json")
+        rr.APP_UPDATE_DIR = os.path.join(self.base, "bin", ".app-update")
+        marker = "rem RoyalRipper-bat-version: %s\r\n" % rr.VERSION
+        self.ship("RoyalRipper.bat", "@echo off\r\n" + marker)
+        self.ship("Update RoyalRipper.bat", "@echo off\r\n" + marker)
+        self.ship("RoyalRipper-AV-fix.bat", "@echo off\r\n")
+        self.ship("bin/engines/yt-dlp-iView-beta.exe", "MZ-iView")
+        self.ship("bin/engines/yt-dlp-modified.exe", "MZ-mod")
+        self.ship("bin/yt-dlp-plugins/sbsfix2026/source.json", "{}")
+        self.ship("bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py", "x = 1")
+        self.engines_file = os.path.join(self.base, "engines.json")
+        with open(self.engines_file, "w", encoding="utf-8") as f:
+            json.dump(rr.DEFAULT_ENGINES, f)
+
+    def ship(self, rel, text):
+        p = os.path.join(self.base, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def path(self, rel):
+        return os.path.join(self.base, *rel.split("/"))
+
+    def test_healthy_install_passes_offline_and_marks_itself_checked(self):
+        self.assertTrue(rr._install_check_due())
+        notes = []
+        rr.install_selfcheck(notes.append, base=self.base)
+        self.assertEqual(notes, ["The installation looks complete (v%s)." % rr.VERSION])
+        self.assertFalse(rr._install_check_due())
+
+    def test_corrupt_state_files_are_kept_as_broken_and_reset(self):
+        self.ship("settings.json", "{ not json")
+        self.ship("queue.json", "[")
+        self.ship("engines.json", "}}}")
+        notes = rr.install_selfcheck(lambda t: None, base=self.base)
+        self.assertTrue(os.path.exists(self.path("settings.json.broken")))
+        self.assertTrue(os.path.exists(self.path("queue.json.broken")))
+        self.assertFalse(os.path.exists(self.path("settings.json")))
+        with open(self.engines_file, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), rr.DEFAULT_ENGINES)
+        self.assertEqual(sum("didn't parse" in n for n in notes), 3)
+
+    def test_zero_byte_tool_stub_is_deleted(self):
+        os.makedirs(self.path("bin"), exist_ok=True)
+        stub = self.path("bin/yt-dlp" + rr.EXE)
+        open(stub, "wb").close()
+        notes = rr.install_selfcheck(lambda t: None, base=self.base)
+        self.assertFalse(os.path.exists(stub))
+        self.assertTrue(any("0-byte" in n and "yt-dlp" in n for n in notes))
+
+    def test_old_launcher_is_replaced_from_the_release_tag(self):
+        self.ship("RoyalRipper.bat", "@echo off\r\nrem RoyalRipper-bat-version: 1.1.0\r\n")
+        fetched = []
+
+        def fake_fetch(url, dest, log):
+            fetched.append(url)
+            with open(dest, "w", encoding="utf-8", newline="") as f:
+                f.write("@echo off\r\nrem RoyalRipper-bat-version: %s\r\n" % rr.VERSION)
+
+        self.addCleanup(setattr, rr, "fetch", rr.fetch)
+        rr.fetch = fake_fetch
+        notes = []
+        rr.install_selfcheck(notes.append, base=self.base)
+        self.assertEqual(len(fetched), 1)
+        self.assertIn("/v%s/RoyalRipper.bat" % rr.VERSION, fetched[0])
+        with open(self.path("RoyalRipper.bat"), encoding="utf-8") as f:
+            self.assertIn("rem RoyalRipper-bat-version: %s" % rr.VERSION, f.read())
+        self.assertTrue(os.path.exists(self.path("RoyalRipper.bat.bak")))
+        self.assertTrue(any("was from an older version" in n for n in notes))
+
+    def test_missing_engine_is_restored_from_the_release_zip(self):
+        os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
+
+        def fake_gh_json(url):
+            self.assertIn("/releases/tags/v%s" % rr.VERSION, url)
+            return {"assets": [
+                {"name": "RoyalRipper-v%s.zip" % rr.VERSION,
+                 "browser_download_url": "https://example/RoyalRipper-v%s.zip" % rr.VERSION},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://example/SHA256SUMS.txt"}]}
+
+        def fake_fetch(url, dest, log):
+            with zipfile.ZipFile(dest, "w") as z:
+                z.writestr("RoyalRipper/bin/engines/yt-dlp-modified.exe", "MZ-fixed")
+
+        self.addCleanup(setattr, rr, "gh_json", rr.gh_json)
+        self.addCleanup(setattr, rr, "fetch", rr.fetch)
+        self.addCleanup(setattr, rr, "checksum_from_sumfile", rr.checksum_from_sumfile)
+        rr.gh_json, rr.fetch = fake_gh_json, fake_fetch
+        rr.checksum_from_sumfile = lambda *a, **k: None
+        notes = []
+        rr.install_selfcheck(notes.append, base=self.base)
+        with open(self.path("bin/engines/yt-dlp-modified.exe"), "rb") as f:
+            self.assertEqual(f.read(), b"MZ-fixed")
+        self.assertTrue(any("restored bin/engines/yt-dlp-modified.exe" in n for n in notes))
 
 
 if __name__ == "__main__":

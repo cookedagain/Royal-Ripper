@@ -65,6 +65,14 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **32 fragments at once.** The Fragments setting - how many pieces of a stream download
   simultaneously - offered 1, 4, 8 and 16; 32 is now on the list for fast connections.
   It applies to every kind of download, the protected (DRM) route included.
+- **The install checks itself.** On the first start of every new version - and any time
+  from Tools > Check the installation - Royal Ripper looks the installation over and
+  fixes what a botched unzip, an over-eager antivirus or an old launcher leaves behind:
+  settings, queue and engine files that no longer parse are kept as `.broken` and started
+  fresh, 0-byte tool stubs are downloaded again, the site engines and launchers are
+  restored from this version's own release (checksum-verified like an update), and a
+  launcher older than the app is replaced from the release tag. Updating by hand runs the
+  same check.
 - Housekeeping: three unused imports are gone; the offline suite still passes 72 tests.
 
 ## New in 1.1.5

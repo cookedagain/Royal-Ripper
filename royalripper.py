@@ -4601,6 +4601,12 @@ def headless_update(full=False, log=print):
     os.makedirs(BIN_DIR, exist_ok=True)
     remove_retired_tools(log)
     migrate_old_install(log)
+    if _install_check_due():
+        log("Checking the installation (first run of v%s) ..." % VERSION)
+        try:
+            install_selfcheck(log)
+        except Exception as e:
+            log("The install check couldn't finish: %s" % e)
     s = load_settings()
     USE_NIGHTLY, USE_SYSTEM_CERTS = bool(s.get("nightly")), bool(s.get("syscerts"))
     for label, name, fn in SETUP_TOOLS:
@@ -4638,6 +4644,193 @@ def headless_update(full=False, log=print):
                 log("Couldn't get %s: %s" % (label, e))
     for label, name, _ in SETUP_TOOLS + EXTRA_TOOLS:
         log("  %-12s %s" % (label, "ok" if tool_path(name) else "MISSING"))
+
+
+# ------------------------------------------------------------ 1.1.7: install self-check
+# A botched unzip, an over-eager antivirus or a launcher left over from an older version can
+# leave an install that starts but misbehaves. On the first start of every new version (and
+# any time from Tools > Check the installation) the app looks the install over and repairs
+# what it can, so an update that went sideways fixes itself instead of misbehaving.
+
+INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
+BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
+APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
+# Files the release zip puts on disk; a missing or empty one means the install is broken.
+SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat", "RoyalRipper-AV-fix.bat",
+                 "bin/engines/yt-dlp-iView-beta.exe", "bin/engines/yt-dlp-modified.exe",
+                 "bin/yt-dlp-plugins/sbsfix2026/source.json",
+                 "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
+DEFAULT_ENGINES = {"10.com.au": "yt-dlp-modified.exe", "abc.net.au": "yt-dlp-iView-beta.exe"}
+
+
+def _install_check_due():
+    return _load_json(INSTALL_CHECK_FILE, {}).get("last") != VERSION
+
+
+def _restore_bat(name, log, base):
+    """Replace a launcher that's older than the app (or gone) with this version's own,
+    downloaded from this release's tag. -> True if the launcher is now current."""
+    url = "https://raw.githubusercontent.com/%s/v%s/%s" % (APP_REPO, VERSION,
+                                                           name.replace(" ", "%20"))
+    tmp = os.path.join(base, name + ".new")
+    try:
+        fetch(url, tmp, log)
+        with open(tmp, encoding="utf-8", errors="replace") as f:
+            m = BAT_MARKER_RE.search(f.read())
+        if not m or version_tuple(m.group(1)) != version_tuple(VERSION):
+            raise RuntimeError("it isn't the v%s launcher" % VERSION)
+        try:
+            os.replace(os.path.join(base, name), os.path.join(base, name + ".bak"))
+            log("  %s was from an older version - replaced it (the old one is %s)."
+                % (name, name + ".bak"))
+        except OSError:
+            log("  %s was missing - restored it from the release." % name)
+        os.replace(tmp, os.path.join(base, name))
+        return True
+    except Exception as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        log("  couldn't replace %s: %s" % (name, e))
+        return False
+
+
+def _restore_shipped(missing, log, base):
+    """Re-fetch files that ship in the release zip (site engines, the SBS plugin, launchers)
+    from this version's own release, SHA-verified the same way an update is."""
+    try:
+        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/tags/v" + VERSION)
+        assets = {a.get("name") or "": a.get("browser_download_url") or ""
+                  for a in rel.get("assets") or []}
+        zip_url = next((u for n, u in assets.items() if re.match(APP_ASSET, n, re.I)), "")
+    except Exception as e:
+        log("  couldn't reach the v%s release to restore them: %s" % (VERSION, e))
+        return
+    if not zip_url:
+        log("  the v%s release has no zip attached, so they can't be restored automatically."
+            % VERSION)
+        return
+    work = os.path.join(APP_UPDATE_DIR, "selfcheck")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    zpath = os.path.join(work, "release.zip")
+    try:
+        log("  fetching the v%s release zip to restore them ..." % VERSION)
+        fetch(zip_url, zpath, log)
+        want = checksum_from_sumfile(assets.get("SHA256SUMS.txt", ""), os.path.basename(zip_url))
+        if want:
+            _sha_check(sha256_of(zpath), want, "the release zip")
+        with zipfile.ZipFile(zpath) as z:
+            names = z.namelist()
+            for rel_path in missing:
+                member = "RoyalRipper/" + rel_path
+                if member not in names:
+                    cand = [n for n in names if n.replace("\\", "/").endswith("/" + rel_path)]
+                    if not cand:
+                        log("  %s isn't in the release zip - skipping it." % rel_path)
+                        continue
+                    member = cand[0]
+                dest = os.path.join(base, *rel_path.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(member) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                log("  restored %s from the release zip." % rel_path)
+    except Exception as e:
+        log("  couldn't restore the missing files: %s" % e)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def install_selfcheck(log=lambda t: None, base=None):
+    """Look the installation over and fix what a botched unzip, an antivirus or an old
+    launcher leaves behind. -> the list of things it found and did."""
+    base = base or BASE_DIR
+    found = []
+
+    def note(t):
+        found.append(t)
+        log(t)
+
+    if not IS_WIN:
+        return found
+
+    # state files a half-finished save left unparseable: keep the old bytes, start fresh
+    for fname, label in (("settings.json", "Settings"), ("queue.json", "The queue"),
+                         ("engines.json", "The engine list")):
+        path = os.path.join(base, fname)
+        try:
+            with open(path, encoding="utf-8") as f:
+                json.load(f)
+            continue
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            pass
+        try:
+            os.replace(path, path + ".broken")
+            note("%s didn't parse any more - kept it as %s and starting a fresh one."
+                 % (label, fname + ".broken"))
+        except OSError:
+            note("%s didn't parse any more, but the file couldn't be moved aside." % label)
+
+    # 0-byte tool stubs: an empty file makes every later check believe the tool is there
+    for _label, name, _fn in SETUP_TOOLS + EXTRA_TOOLS:
+        stub = os.path.join(base, "bin", name + EXE)
+        try:
+            if os.path.isfile(stub) and os.path.getsize(stub) == 0:
+                os.remove(stub)
+                note("%s was a 0-byte stub - deleted, so it gets downloaded again." % name)
+        except OSError:
+            pass
+
+    def shipped_ok(rel):
+        p = os.path.join(base, *rel.split("/"))
+        try:
+            return os.path.isfile(p) and os.path.getsize(p) > 0
+        except OSError:
+            return False
+
+    stale, missing = [], []
+    for bat in APP_BATS:
+        if not shipped_ok(bat):
+            missing.append(bat)
+            continue
+        with open(os.path.join(base, bat), encoding="utf-8", errors="replace") as f:
+            m = BAT_MARKER_RE.search(f.read())
+        v = m.group(1) if m else ""
+        if not v or version_tuple(v) < version_tuple(VERSION):
+            stale.append(bat)
+    missing += [f for f in SHIPPED_FILES if f not in APP_BATS and not shipped_ok(f)]
+
+    if stale or missing:
+        note("The installation needed attention:")
+        for bat in sorted(set(stale) | {b for b in missing if b in APP_BATS}):
+            if _restore_bat(bat, log, base):
+                missing = [f for f in missing if f != bat]
+        if missing:
+            _restore_shipped(missing, log, base)
+        still = [f for f in SHIPPED_FILES if not shipped_ok(f)]
+        if still:
+            note("  still missing: %s - unzip the release zip over the folder to replace them."
+                 % ", ".join(still))
+    if not found:
+        log("The installation looks complete (v%s)." % VERSION)
+
+    # the engine list is gone (fresh install or just reset): put the shipped pair back
+    if not os.path.isfile(os.path.join(base, "engines.json")):
+        have = {site: exe for site, exe in DEFAULT_ENGINES.items()
+                if shipped_ok("bin/engines/" + exe)}
+        if have:
+            try:
+                with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
+                    json.dump(have, f, indent=2, sort_keys=True)
+                log("Restored the default engine list (%s)." % ", ".join(sorted(have.values())))
+            except OSError:
+                pass
+
+    _save_json(INSTALL_CHECK_FILE, {"last": VERSION})
+    return found
 
 
 SETUP_TOOLS = (("yt-dlp", "yt-dlp", "install_ytdlp"), ("ffmpeg", "ffmpeg", "install_ffmpeg"),
@@ -5996,6 +6189,7 @@ class App:
         tools.add_command(label="Per-site proxies ...", command=self.proxies_dialog)
         tools.add_command(label="Make a problem report", command=self.report_problem)
         tools.add_command(label="Test all channels ...", command=self.selftest_dialog)
+        tools.add_command(label="Check the installation", command=self.install_check)
         tools.add_command(label="Sign-in status ...", command=self.signin_status_dialog)
         tools.add_command(label="Antivirus helper ...", command=lambda: self.antivirus_dialog())
         tools.add_separator()
@@ -8154,8 +8348,34 @@ class App:
     # ---- tools (yt-dlp / ffmpeg)
     SETUP_TOOLS = SETUP_TOOLS
 
+    def install_check(self):
+        """Tools > Check the installation: look the install over and repair what's broken."""
+        if getattr(self, "_install_checking", False):
+            return
+        self._install_checking = True
+        self.log("Checking the installation ...")
+
+        def job():
+            try:
+                install_selfcheck(lambda t: self.q.put(("log", t)))
+            except Exception as e:
+                self.q.put(("log", "The install check couldn't finish: %s" % e))
+            self.q.put(("call", self._install_check_done))
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _install_check_done(self):
+        self._install_checking = False
+        self.log("Install check finished.")
+
     def _check_tools(self):
         """Fetch any missing tool (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c) by itself, no questions."""
+        if IS_WIN and _install_check_due():
+            self.log("First start of v%s - checking the installation ..." % VERSION)
+            try:
+                install_selfcheck(self.log)
+            except Exception as e:
+                self.log("The install check couldn't finish: %s" % e)
         gone = vanished_tools()
         if gone and IS_WIN:
             self.log("These tools were here before but have disappeared: %s - usually an antivirus "
