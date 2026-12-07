@@ -5478,18 +5478,17 @@ def install_selfcheck(log=lambda t: None, base=None):
     if not found:
         log("The installation looks complete (v%s)." % VERSION)
 
-    # the engine list is gone (fresh install or just reset): put the default pair back -
-    # an engine counts if it's on disk or has a download URL to fetch it from
+    # the engine list is gone (fresh install or just reset): put the default site->engine
+    # mapping back. The map is just names - whether each engine file actually exists is
+    # checked when it's used, so this must happen even when nothing is downloaded yet
+    # (a later download or a hand-supplied exe then gets picked up).
     if not os.path.isfile(os.path.join(base, "engines.json")):
-        have = {site: exe for site, exe in DEFAULT_ENGINES.items()
-                if shipped_ok("bin/engines/" + exe) or ENGINE_DOWNLOADS.get(exe, ("", ""))[0]}
-        if have:
-            try:
-                with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
-                    json.dump(have, f, indent=2, sort_keys=True)
-                log("Restored the default engine list (%s)." % ", ".join(sorted(have.values())))
-            except OSError:
-                pass
+        try:
+            with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
+                json.dump(DEFAULT_ENGINES, f, indent=2, sort_keys=True)
+            log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
+        except OSError:
+            pass
 
     try:
         ensure_engines(log, engines_dir=os.path.join(base, "bin", "engines"))
@@ -5940,7 +5939,7 @@ def ensure_engines(log, engines_dir=None):
         if os.path.isfile(dest) and os.path.getsize(dest) > 0:
             continue
         if not url:
-            log("Site engine %s is missing - download it by hand into bin%sg%s "
+            log("Site engine %s is missing - download it by hand into bin%sengines%s "
                 "(its download URL isn't set yet)." % (name, os.sep, os.sep))
             continue
         log("Downloading site engine %s ..." % name)
