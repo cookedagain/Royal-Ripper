@@ -55,7 +55,7 @@ yourself if you wish.
 ## Python dependencies
 
 Where Royal Ripper builds Python tooling (the PyInstaller build environment and
-the pywidevine DRM environment), every package is installed with
+the pywidevine environment), every package is installed with
 `pip --require-hashes` against a pinned requirements list embedded in the source
 (`_PYINSTALLER_PINS`, `_PYWIDEVINE_PINS`). A swapped or tampered copy of any
 dependency fails the install instead of silently being used. On systems where a
@@ -64,7 +64,7 @@ pinned wheel can't be used, the plain (unverified) install is used and logged.
 ## Keys and credentials
 
 - Site sign-ins (7plus) are read from Firefox's cookie file, read-only.
-- DRM keys fetched during a download are written to `widevine-keys.txt` inside
+- The keys fetched during a download are written to `widevine-keys.txt` inside
   that download's working folder (`.tasrip-work\<title>\` in your download
   directory) **in plain text** so the download can be resumed with the same
   keys. Delete the file any time; it is only a convenience cache and holds keys

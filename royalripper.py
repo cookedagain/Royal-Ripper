@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""Royal Ripper (formerly TasRip, and before that MediaRipper) - a Windows GUI for yt-dlp, successor to the Tas Rip Pack.
+﻿#!/usr/bin/env python3
+"""Royal Ripper (formerly the Rip Pack, and before that MediaRipper) - a Windows GUI for yt-dlp, successor to the Rip Pack.
 
 Everything lives next to this file (or the built app):
     bin/            yt-dlp, ffmpeg, ffprobe, aria2c, N_m3u8DL-RE (fetched on demand)
@@ -74,7 +74,7 @@ ENGINE_DIR = os.path.join(BIN_DIR, "engines")
 ENGINES_FILE = os.path.join(BASE_DIR, "engines.json")
 # Suggested site for a custom build, from a word in its file name.
 ENGINE_HINTS = (("9now", "9now.com.au"), ("iview", "abc.net.au"), ("abc", "abc.net.au"),
-                ("modified", "10.com.au"),  # the Tas Rip Pack's yt-dlp-modified.exe was its 10 Play build
+                ("modified", "10.com.au"),  # the Rip Pack's yt-dlp-modified.exe was its 10 Play build
                 ("7plus", "7plus.com.au"), ("10play", "10.com.au"), ("tenplay", "10.com.au"),
                 ("sbs", "sbs.com.au"), ("tubi", "tubitv.com"))
 FRAGMENTS = ["1", "4", "8", "16", "32"]
@@ -82,7 +82,7 @@ GITHUB_API = "https://api.github.com"
 PLUGIN_CACHE = os.path.join(BASE_DIR, "plugins_cache.json")
 PLUGIN_QUERIES = ("topic:yt-dlp-plugins", "topic:yt-dlp-plugin", "topic:ytdlp-plugin",
                   "yt-dlp plugin in:name", "ytdlp plugin in:name")
-# The catalogue leaves out DRM-decryption tooling.
+# The catalogue leaves out decryption tooling.
 PLUGIN_SKIP = ("drm", "decrypt", "widevine", "playready", "cdm")
 CACHE_MAX_AGE = 24 * 3600
 
@@ -183,7 +183,7 @@ AUTO_UPDATE_EVERY = 24 * 3600
 def tool_path(name):
     """Prefer the copy in bin/, fall back to the system PATH (brew/apt installs). None if missing."""
     local = os.path.join(BIN_DIR, name + EXE)
-    if name == "SubtitleEdit":  # bin\SubEdit, the same place the Tas Rip Pack kept it
+    if name == "SubtitleEdit":  # bin\SubEdit, the same place the Rip Pack kept it
         found = glob.glob(os.path.join(BIN_DIR, "SubEdit", "SubtitleEdit" + EXE)) + \
             glob.glob(os.path.join(BIN_DIR, "SubEdit", "**", "SubtitleEdit" + EXE), recursive=True)
         found = [f for f in found if not os.path.basename(f).startswith(".")]
@@ -333,7 +333,7 @@ def build_args(ytdlp, url, o, login=None):
     return a + ["--", url]
 
 
-AUDIO_WORK = ".tasrip-audio-tmp"  # kept from the TasRip days so unfinished downloads still resume
+AUDIO_WORK = ".tasrip-audio-tmp"  # kept from the the Rip Pack days so unfinished downloads still resume
 # What each finished download reports back (its final path, and the details Plex naming needs).
 SAVED_FIELDS = ("%(.{filepath,id,title,series,season_number,episode_number,episode,release_year,"
                 "release_date,upload_date,playlist_title,uploader,channel,description,duration,extractor_key,"
@@ -511,7 +511,7 @@ def suggest_site(exe_name):
 
 
 def aria2_args(o):
-    """Hand stream fragments to aria2c, as the old Tas Rip Pack did.
+    """Hand stream fragments to aria2c, as the old Rip Pack did.
 
     Only builds of yt-dlp from 2025 and earlier still do this (e.g. the custom site engines);
     current yt-dlp quietly keeps using its own fragment downloader, so it's always safe to pass.
@@ -521,7 +521,7 @@ def aria2_args(o):
 
 
 # ------------------------------------------------------------- site recipes
-# Ported from the Tas Rip Pack scripts. A recipe site is downloaded as: read the page with
+# Ported from the Rip Pack scripts. A recipe site is downloaded as: read the page with
 # yt-dlp, try a higher-quality stream address first (falling back to the standard one), fetch
 # subtitles separately, then mux everything into one file with tidy track languages/flags.
 RECIPES = {
@@ -530,10 +530,10 @@ RECIPES = {
     "sbs.com.au": {"name": "SBS On Demand"},
     "7plus.com.au": {"name": "7plus", "nm3u8": True},
     "9now.com.au": {"name": "9Now"},
-    "tvnz.co.nz": {"name": "TVNZ+", "nm3u8": True},      # New Zealand; DRM + one geo-checked call
-    "threenow.co.nz": {"name": "ThreeNow", "nm3u8": True},  # New Zealand; DRM but no geo wall in its APIs
+    "tvnz.co.nz": {"name": "TVNZ+", "nm3u8": True},      # New Zealand; protected + one geo-checked call
+    "threenow.co.nz": {"name": "ThreeNow", "nm3u8": True},  # New Zealand; protected but no geo wall in its APIs
 }
-WORK_DIR = ".tasrip-work"  # kept from the TasRip days so unfinished downloads still resume
+WORK_DIR = ".tasrip-work"  # kept from the the Rip Pack days so unfinished downloads still resume
 LANG3 = {"en": "eng", "fr": "fre", "de": "ger", "es": "spa", "it": "ita", "ja": "jpn", "ko": "kor",
          "zh": "chi", "ar": "ara", "hi": "hin", "vi": "vie", "el": "gre", "pt": "por", "ru": "rus",
          "nl": "dut", "tr": "tur", "th": "tha", "id": "ind", "pl": "pol", "sv": "swe", "da": "dan",
@@ -935,7 +935,7 @@ def verify_media(files, log=lambda t: None):
 
 
 def mux_pack(ffmpeg, media, subs, out, meta):
-    """Mux like the Tas Rip Pack: video + audio (English), subtitles tagged and titled, forced
+    """Mux like the Rip Pack: video + audio (English), subtitles tagged and titled, forced
     subtitles flagged forced, none switched on by default. Streams are copied, never re-encoded.
     media[0] is the main file; any further media files are extra audio tracks."""
     mp4 = out.lower().endswith(".mp4")
@@ -1245,7 +1245,7 @@ def seven_renditions(manifest, page_url):
 
 
 def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
-    """A DASH manifest's DRM init data (PSSH), the picture sizes it really offers,
+    """A DASH manifest's protection init data (PSSH), the picture sizes it really offers,
     and its text (the hosted-CDM route works the stream's segments out from it).
     |mpd_text| reuses a copy the NZ recipes already fetched."""
     text = mpd_text
@@ -1301,7 +1301,7 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
     try:
         pssh = PSSH(_b64.b64decode(pssh_b64))
     except Exception as e:
-        log("Couldn't read the stream's DRM init data: %s" % e)
+        log("Couldn't read the stream's protection init data: %s" % e)
         return None
     for dev_path in devices:
         name = os.path.basename(dev_path)
@@ -1342,7 +1342,7 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
     return None
 
 
-# ---- Per-user DRM with no key files: the user's own installed browser CDM ----
+# ---- Per-user protection with no key files: the user's own installed browser CDM ----
 # A static .wvd device can't sign for 7plus (the licence service checks the
 # challenge against the certified key, and a dumped device isn't it - see
 # docs/sign-time-integration.md), but the widevinecdm.dll that Chrome / Edge /
@@ -2213,7 +2213,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
         vfrag = afrag = merged = None
         ok = False
         try:
-            log("Trying your installed browser's DRM (%s widevinecdm): it signs the "
+            log("Trying your installed browser's Widevine (%s widevinecdm): it signs the "
                 "licence and decrypts the stream itself ..." % label)
             storage = tempfile.mkdtemp(prefix="rr-cdm-")
             import base64
@@ -2248,7 +2248,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                 host.event.wait(0.5)
                 host.event.clear()
             if host.initialized is not True:
-                done("The browser's Widevine CDM didn't initialise (its own DRM may be busy).")
+                done("The browser's Widevine CDM didn't initialise (it may be busy).")
                 return None
 
             # service certificate first: the CDM signs against the server's certificate
@@ -2293,7 +2293,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                     won = why
                     break
             if not won:
-                done("The browser's Widevine CDM wouldn't take the stream's DRM init data.")
+                done("The browser's Widevine CDM wouldn't take the stream's protection init data.")
                 trace_tail()
                 return None
 
@@ -2313,7 +2313,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                     else:
                         body = _post(licence_url, msg, headers)
                     if not body:
-                        done("The licence server didn't answer the browser's DRM request.")
+                        done("The licence server didn't answer the browser's request.")
                         return None
                     resp = (c_ubyte * len(body)).from_buffer_copy(body)
                     promise += 1  # fresh promise: the previous one is already resolved
@@ -2422,7 +2422,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             return [merged]
         except Exception as e:
             try:
-                done("The browser-DRM route didn't work: %s" % e)
+                done("The browser route didn't work: %s" % e)
                 if host:
                     trace_tail()
             except Exception:
@@ -2559,7 +2559,7 @@ FRIENDLY_ERRORS = (
     (r"only available for registered users|login required|account credentials|needs a signed-in|"
      r"you need to log in|please log in|sign in to",
      "Needs you to be signed in - use 'Sign in to a site', then Retry"),
-    (r"\bdrm\b|widevine|playready", "This one is DRM-protected, so it can't be downloaded"),
+    (r"\bdrm\b|widevine|playready", "This one is protected, so it can't be downloaded"),
     (r"tvnz.*only plays in new zealand|tvnz.*wouldn't start this episode|40050151|20106",
      "TVNZ+ only plays in New Zealand - set up the NZ connection in Tools > 'Per-site proxies ...'"),
     (r"tvnz\+ needs a one-time sign-in|tvnz\+'s sign-in has run out|tvnz.*sign in again",
@@ -2569,7 +2569,7 @@ FRIENDLY_ERRORS = (
     (r"not available from your location|geo.?restrict", "The site thinks you're overseas - see the log"),
     (r"http error 410", "The site has switched that address off (SBS: the SBS fix isn't loaded)"),
     (r"plutotv", "Pluto TV support in yt-dlp is broken right now - check the Plugins tab for a Pluto plugin"),
-    (r"known to use drm", "This site uses DRM on everything, so it can't be downloaded"),
+    (r"known to use drm", "This site protects everything, so it can't be downloaded"),
     (r"unsupported url", "That link isn't a downloadable page - paste an episode or season link"),
     (r"requested format is not available", "That quality isn't available - try Quality: Best"),
     (r"ffmpeg not found|ffprobe and ffmpeg not found|ffmpeg is not installed|ffmpeg is needed",
@@ -3219,7 +3219,7 @@ def web_search(q, channel):
         if link.rstrip("/").rsplit("/", 1)[-1] in NOT_SHOWS or any(link == f[1] for f in found):
             return
         title = html.unescape(re.sub(r"<[^>]+>", "", title))
-        title = re.split(r"\s+[|–—-]\s+|\s*:\s*Watch\b", title)[0].strip() or link.rsplit("/", 1)[-1]
+        title = re.split(r"\s+[|â€“â€”-]\s+|\s*:\s*Watch\b", title)[0].strip() or link.rsplit("/", 1)[-1]
         found.append((title, link))
     query = "site:%s %s" % (domain, q)
     try:
@@ -3500,7 +3500,7 @@ def save_thumbnail(url, dest, log=lambda t: None):
             os.remove(tmp)
 
 
-# ------------------------------------------------------------ the Tas Rip Pack's other tools
+# ------------------------------------------------------------ the Rip Pack's other tools
 # mkvmerge (MKVToolNix) and SubtitleEdit, laid out the way the pack's Extractors folder
 # was (mkvmerge.exe in bin, SubtitleEdit in bin\SubEdit), plus 7zr to unpack MKVToolNix.
 def _need_windows(name):
@@ -3604,7 +3604,7 @@ def install_subtitleedit(log):
 EXTRA_TOOLS = (("mkvmerge", "mkvmerge", "install_mkvmerge"), ("SubtitleEdit", "SubtitleEdit", "install_subtitleedit"),
                ("7zr", "7zr", "install_7zr"))
 # 1.1.0: wget and jq are no longer downloaded - nothing in Royal Ripper uses them (they were only for old
-# Tas Rip Pack bats), and wget's download site was flagged by Malwarebytes. Copies older versions left in
+# Rip Pack bats), and wget's download site was flagged by Malwarebytes. Copies older versions left in
 # bin are deleted (RETIRED_TOOLS); one on the PATH is still found by old bats.
 EXTRA_RETRY_FILE = os.path.join(BIN_DIR, ".extras-tried")
 
@@ -3649,7 +3649,7 @@ def _mkv_tags(meta):
 
 
 def mux_mkvmerge(mkvmerge, media, subs, out, meta):
-    """The Tas Rip Pack's mkvmerge mux: video (und) + English audio, subtitles tagged and titled,
+    """The Rip Pack's mkvmerge mux: video (und) + English audio, subtitles tagged and titled,
     forced ones flagged forced, none on by default, HD video tagged BT.709. Raises RuntimeError."""
     tmp = out[:-4] + ".mrtmp.mkv"
     a = [mkvmerge, "--priority", "lower", "-o", tmp]
@@ -3698,7 +3698,7 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta):
 
 def convert_subs_subtitleedit(folder, log=lambda t: None):
     """Convert subtitle files ffmpeg/yt-dlp couldn't (DFXP/TTML/odd WebVTT) to SRT with SubtitleEdit,
-    the way the Tas Rip Pack did. Only touches subs.* files that have no .srt yet. -> files made"""
+    the way the Rip Pack did. Only touches subs.* files that have no .srt yet. -> files made"""
     se = tool_path("SubtitleEdit")
     if not se:
         return []
@@ -5167,7 +5167,7 @@ def list_entries(exe, url, o, log=lambda t: None):
 # ------------------------------------------------------------ 1.0.8: Royal Ripper updates and bug reports on GitHub
 APP_REPO = "cookedagain/Royal-Ripper"
 APP_REPO_URL = "https://github.com/" + APP_REPO
-APP_ASSET = r"^(RoyalRipper|TasRip)-v[\d.]+\.zip$"  # the zip attached to each release
+APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to each release
 LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
 APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
 
@@ -5276,11 +5276,11 @@ def issue_url(report_path, item=None):
 
 
 # ------------------------------------------------------------ app updates and migration
-OLD_NAMES = ("TasRip", "MediaRipper")
+OLD_NAMES = ("the Rip Pack", "MediaRipper")
 
 
 def migrate_old_install(log=print):
-    """First start: copy settings, archive, engines and tools from an old TasRip or MediaRipper folder
+    """First start: copy settings, archive, engines and tools from an old the Rip Pack or MediaRipper folder
     next to this one, so nothing has to be set up or downloaded again. -> list of what was copied"""
     if os.path.isfile(SETTINGS_FILE):
         return []
@@ -5656,7 +5656,7 @@ def scrub(text):
 
 
 def diagnose(ytdlp, url, o, login, log):
-    """List what a URL offers (formats, DRM flags, subtitles) without downloading. Saves a report."""
+    """List what a URL offers (formats, protection flags, subtitles) without downloading. Saves a report."""
     eng = engine_for(url)
     if eng:
         ytdlp = eng[1]
@@ -6533,11 +6533,11 @@ def build_exe(log):
                            "window. " + TK_HINT)
     check = subprocess.run([py, "-c", "import pywidevine"], capture_output=True,
                            creationflags=NO_WINDOW)
-    if check.returncode != 0:  # the DRM-protected route (7plus) needs it bundled
+    if check.returncode != 0:  # the protected route (7plus) needs it bundled
         try:
             _pip_step(py, [], "pywidevine", _PYWIDEVINE_PINS, log)
         except (RuntimeError, OSError):
-            log("  Couldn't install pywidevine, so DRM-protected streams won't download in this build.")
+            log("  Couldn't install pywidevine, so protected streams won't download in this build.")
     work = tempfile.mkdtemp(prefix="royalripper_build_")
     try:
         extras = []
@@ -7440,7 +7440,7 @@ class App:
             self.root.configure(bg=base)
             self.urls.configure(bg=c["field"] if dark else "white", fg=c["fg"] if dark else "black",
                                 insertbackground=c["fg"] if dark else "black")
-            self.menubar.entryconfig(self.dark_index, label="☀ Light mode" if dark else "☾ Dark mode")
+            self.menubar.entryconfig(self.dark_index, label="â˜€ Light mode" if dark else "â˜¾ Dark mode")
         except (tk.TclError, AttributeError):
             pass
         for w in [self.root] + [x for x in self.root.winfo_children() if isinstance(x, tk.Toplevel)]:
@@ -7657,17 +7657,17 @@ class App:
         login = None
         if domain == "10.com.au":
             login = self.login or saved_login_usable(domain) or self.site_logins.get(domain)
-            res["signin"] = "email + password set ✓" if login else "not signed in ✗ (needed)"
+            res["signin"] = "email + password set âœ“" if login else "not signed in âœ— (needed)"
         else:
             _FF_CACHE.pop(domain, None)
             state = firefox_state(domain)
-            res["signin"] = {"ready": "Firefox ✓", "close_firefox": "Firefox (close it) !",
-                             "visited": "not signed in ✗", "no": "not signed in ✗",
+            res["signin"] = {"ready": "Firefox âœ“", "close_firefox": "Firefox (close it) !",
+                             "visited": "not signed in âœ—", "no": "not signed in âœ—",
                              "noprofile": "no Firefox"}.get(state, state)
             if domain == "9now.com.au" and state in ("visited", "no"):
                 # 9Now keeps its sign-in inside the browser session - it never lands in the
                 # cookie file Royal Ripper reads, and yt-dlp's 9Now downloads don't use it.
-                res["signin"] = "sign-in not needed ✓"
+                res["signin"] = "sign-in not needed âœ“"
             if state == "ready" and o.get("cookies", "None") == "None":
                 o = dict(o, cookies="firefox")
         std = tool_path("yt-dlp")
@@ -7694,10 +7694,10 @@ class App:
             info = next((json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")), None)
             if not info:
                 errs = [l for l in r.stderr.splitlines() if l.startswith("ERROR")]
-                res["result"] = "✗ " + (friendly_error(errs) or (errs[-1][7:] if errs else "couldn't read the episode"))
+                res["result"] = "âœ— " + (friendly_error(errs) or (errs[-1][7:] if errs else "couldn't read the episode"))
                 return res
         except Exception as e:
-            res["result"] = "✗ %s" % e
+            res["result"] = "âœ— %s" % e
             return res
         heights = stream_heights(info)
         best = heights[0] if heights else 0
@@ -7715,10 +7715,10 @@ class App:
         res["quality"] = ("1080p (via the 1080p stream)" if hd else "%dp" % best if best else "not listed")
         seven = seven_stream_state(info) if domain == "7plus.com.au" else None
         if seven == "anonymous" or (domain == "7plus.com.au" and best and best < 720):
-            res["result"] = "✗ anonymous stream - sign in to 7plus in Firefox, close Firefox"
+            res["result"] = "âœ— anonymous stream - sign in to 7plus in Firefox, close Firefox"
         else:
             res["ok"] = True
-            res["result"] = "✓ works" + (" (signed-in stream)" if seven == "signed" else "") + \
+            res["result"] = "âœ“ works" + (" (signed-in stream)" if seven == "signed" else "") + \
                 (" - no 1080p for this episode" if hd is False else "")
         return res
 
@@ -7886,16 +7886,16 @@ class App:
                     if domain == "10.com.au":
                         how = ("saved on this PC" if saved_login_usable(domain) else "for this session"
                                if (self.login or self.site_logins.get(domain)) else None)
-                        text = "✓ email + password %s" % how if how else \
-                            "✗ not signed in - 10 needs your email + password (double-click)"
+                        text = "âœ“ email + password %s" % how if how else \
+                            "âœ— not signed in - 10 needs your email + password (double-click)"
                     else:
                         _FF_CACHE.pop(domain, None)
                         st = firefox_state(domain)
-                        text = {"ready": "✓ signed in (Firefox)",
+                        text = {"ready": "âœ“ signed in (Firefox)",
                                 "close_firefox": "! signed in, but close Firefox so it can be read",
-                                "visited": ("✗ missing 7plus's login cookie - sign out and in again in Firefox (max 504p until then)"
-                                            if domain == "7plus.com.au" else "✗ not signed in (Firefox has visited)"),
-                                "no": "✗ not signed in", "noprofile": "✗ Firefox not found"}.get(st, st)
+                                "visited": ("âœ— missing 7plus's login cookie - sign out and in again in Firefox (max 504p until then)"
+                                            if domain == "7plus.com.au" else "âœ— not signed in (Firefox has visited)"),
+                                "no": "âœ— not signed in", "noprofile": "âœ— Firefox not found"}.get(st, st)
                     self.q.put(("call", lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None))
             threading.Thread(target=work, daemon=True).start()
         tv.bind("<Double-1>", lambda e: self.signin_dialog(preset=tv.identify_row(e.y) or None))
@@ -8025,7 +8025,7 @@ class App:
                 row[0].configure(value=pct)
             if text is not None:
                 row[1].set(text)
-            if all(r[1].get().startswith(("✓", "✗")) for r in self._setup_rows.values()):
+            if all(r[1].get().startswith(("âœ“", "âœ—")) for r in self._setup_rows.values()):
                 self.root.after(4000, lambda: self._setup_win.destroy())
         except tk.TclError:
             pass
@@ -8164,7 +8164,7 @@ class App:
         pad = {"padx": 12, "pady": 4}
         ttk.Label(win, wraplength=480, justify="left", text=(
             "Paste a channel's live page or a stream address (.m3u8). Royal Ripper finds the stream with yt-dlp, "
-            "and falls back to Streamlink if yt-dlp can't. DRM-protected channels can't be recorded."
+            "and falls back to Streamlink if yt-dlp can't. Protected channels can't be recorded."
             ).replace("Royal Ripper", APP_NAME)).pack(anchor="w", padx=12, pady=(12, 6))
         url = tk.StringVar()
         r = ttk.Frame(win); r.pack(fill="x", **pad)
@@ -8255,7 +8255,7 @@ class App:
                                     stopped=lambda: iid in self.live_stop)
                 stopped = iid in self.live_stop
                 item["status"], item["files"] = ("Stopped" if stopped else "Done"), [final]
-                shown = "Stopped (kept what was recorded)" if stopped else "Done ✓"
+                shown = "Stopped (kept what was recorded)" if stopped else "Done âœ“"
                 self.log("Recording saved: %s" % final)
                 item["infos"] = [{"filepath": final, "title": live["name"], "webpage_url": item["url"],
                                   "upload_date": time.strftime("%Y%m%d")}]
@@ -8611,7 +8611,7 @@ class App:
         ttk.Checkbutton(t, text="Check for a newer yt-dlp once a day", variable=self.v["autoupdate"]).pack(anchor="w", **pad)
         ttk.Checkbutton(t, text="Keep the other tools up to date too (checked weekly, ffmpeg monthly; old version "
                                "kept until the new one works)", variable=self.v["tools_autoupdate"]).pack(anchor="w", padx=10, pady=1)
-        ttk.Checkbutton(t, text="Build MKV files with mkvmerge, like the Tas Rip Pack (ffmpeg if it isn't installed)",
+        ttk.Checkbutton(t, text="Build MKV files with mkvmerge, like the Rip Pack (ffmpeg if it isn't installed)",
                         variable=self.v["use_mkvmerge"]).pack(anchor="w", padx=10, pady=1)
         tv = ttk.Treeview(t, columns=("tool", "state"), show="headings", height=10, selectmode="browse")
         tv.heading("tool", text="Helper tool")
@@ -10121,7 +10121,7 @@ class App:
         return {"fname": fname, "info": info, "source": source, "text_tracks": text_tracks or []}
 
     def _run_recipe(self, exe, iid, item, rec, login):
-        """Tas Rip Pack-style download for an Australian service. Raises RecipeFallback if the
+        """Rip Pack-style download for an Australian service. Raises RecipeFallback if the
         page can't be read the recipe way (the caller then downloads normally)."""
         site, r = rec
         o, url = item["opts"], item["url"]
@@ -10413,7 +10413,7 @@ class App:
         if o["subs"]:
             status("Getting subs", pct="")
             # From the episode page first; 7plus (and sometimes others) keep captions inside the
-            # stream instead, which is where the Tas Rip Pack fetched them from.
+            # stream instead, which is where the Rip Pack fetched them from.
             fetched = None
             if prot and prot.get("text_tracks") and tool_path("ffmpeg"):
                 fetched = fetch_text_tracks(prot["text_tracks"], work, tool_path("ffmpeg"),

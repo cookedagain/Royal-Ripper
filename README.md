@@ -1,9 +1,9 @@
-# Royal Ripper
+﻿# Royal Ripper
 
 **VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.2.0.zip, 1/64 engines (Rising's generic WDBypass heuristic, all other vendors clean)](https://www.virustotal.com/gui/file/22b61057d1d0cbadada94fdcf68453723759a7ec28e9679f07c2ad2b9befdaad).
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
-Successor to the Tas Rip Pack (formerly TasRip, and before that MediaRipper). From 1.1.2, DRM-protected
+Successor to the Rip Pack (formerly the Rip Pack, and before that MediaRipper). From 1.1.2, protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
 from 1.1.4 the window fits any screen and Windows scaling, from 1.1.5 protected 7plus needs no device
 file, from 1.1.7 downloads follow the Container setting - MP4 by default -, from 1.1.8 a finished
@@ -18,33 +18,33 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 **Something not working?** Press "Report a problem" in the app - it makes a report zip and opens a new [issue](../../issues) here for it.
 
-**Coming from TasRip?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
+**Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
-[New in 1.2.0](#new-in-120) ·
-[New in 1.1.8](#new-in-118) ·
-[New in 1.1.7](#new-in-117) ·
-[New in 1.1.4](#new-in-114) ·
-[New in 1.1.3](#new-in-113) ·
-[New in 1.1.2](#new-in-112) ·
-[New in 1.1.0](#new-in-110) ·
-[New in 1.0.8](#new-in-108) ·
-[First run](#first-run) ·
-[Updating](#updating-to-a-new-version) ·
-[Search shows](#search-shows) ·
-[Downloading](#downloading) ·
-[The options](#the-options) ·
-[Signing in](#signing-in-sbs-and-10-need-it) ·
-[Services](#services) ·
-[Australian sites](#australian-sites-au-site-recipes-on-by-default) ·
-[Record live TV](#record-live-tv) ·
-[Watch list](#watch-list) ·
-[History](#history) ·
-[Dark mode](#dark-mode) ·
-[Settings](#settings) ·
-[Site engines](#site-engines) ·
-[Plugins](#plugins-tab) ·
-[Test channels](#test-channels) ·
+[New in 1.2.0](#new-in-120) Â·
+[New in 1.1.8](#new-in-118) Â·
+[New in 1.1.7](#new-in-117) Â·
+[New in 1.1.4](#new-in-114) Â·
+[New in 1.1.3](#new-in-113) Â·
+[New in 1.1.2](#new-in-112) Â·
+[New in 1.1.0](#new-in-110) Â·
+[New in 1.0.8](#new-in-108) Â·
+[First run](#first-run) Â·
+[Updating](#updating-to-a-new-version) Â·
+[Search shows](#search-shows) Â·
+[Downloading](#downloading) Â·
+[The options](#the-options) Â·
+[Signing in](#signing-in-sbs-and-10-need-it) Â·
+[Services](#services) Â·
+[Australian sites](#australian-sites-au-site-recipes-on-by-default) Â·
+[Record live TV](#record-live-tv) Â·
+[Watch list](#watch-list) Â·
+[History](#history) Â·
+[Dark mode](#dark-mode) Â·
+[Settings](#settings) Â·
+[Site engines](#site-engines) Â·
+[Plugins](#plugins-tab) Â·
+[Test channels](#test-channels) Â·
 [Problems](#problems)
 
 ## New in 1.2.0
@@ -93,7 +93,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   deleted), and the portable Python comes from a pinned python-build-standalone release
   instead of "whatever is latest right now".
 - **A protected download that dies mid-way now retries itself.** N_m3u8DL-RE - the tool
-  that fetches protected (DRM) streams - can be killed part-way by a file it is writing
+  that fetches protected streams - can be killed part-way by a file it is writing
   being locked for a moment (usually the antivirus scanning a big file). That now waits
   and resumes (up to three tries) instead of failing the download.
 - **Quieter log for protected downloads.** N_m3u8DL-RE's live progress updates no longer
@@ -141,11 +141,11 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   instead of advice: try the download again, install Python on this PC straight from
   python.org (silent, for the current user, no admin needed), or quit.
 - **Quieter log.** yt-dlp's two-line "You have asked for UNPLAYABLE formats" developer
-  warning no longer prints on every DRM download (the protected route asks for those
+  warning no longer prints on every protected download (the protected route asks for those
   formats on purpose).
 - **32 fragments at once.** The Fragments setting - how many pieces of a stream download
   simultaneously - offered 1, 4, 8 and 16; 32 is now on the list for fast connections.
-  It applies to every kind of download, the protected (DRM) route included.
+  It applies to every kind of download, the protected route included.
 - **The install checks itself.** On the first start of every new version - and any time
   from Tools > Check the installation - Royal Ripper looks the installation over and
   fixes what a botched unzip, an over-eager antivirus or an old launcher leaves behind:
@@ -158,7 +158,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 ## New in 1.1.5
 
-- **7plus DRM with zero setup.** Protected 7plus episodes used to need a Widevine device
+- **7plus protected streams with zero setup.** Protected 7plus episodes used to need a Widevine device
   file (`.wvd`) dropped into `bin\widevine` - extra tools, extra steps. Now Royal Ripper
   borrows the Widevine module your own browser already installed (Chrome, Edge, Brave,
   Opera, Vivaldi or Firefox), lets it sign the licence with the browser's own certified
@@ -169,7 +169,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Protected downloads follow your quality setting** the same way as everything else
   (the browser route picks the rendition to match, downloads the top audio track, and
   keeps your subtitles through the same mux as every other download).
-- Housekeeping: the DRM plumbing has its own unit tests - 72 in the offline suite now.
+- Housekeeping: the protected-stream plumbing has its own unit tests - 72 in the offline suite now.
 
 ## New in 1.1.4
 
@@ -224,7 +224,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 ## New in 1.1.2
 
-- **DRM-protected streams download: 7plus, 9Now and 10.** Episodes that only offer
+- **Protected streams download: 7plus, 9Now and 10.** Episodes that only offer
   protected streams used to fail. Royal Ripper now spots them, fetches the licence with a
   Widevine device and lets N_m3u8DL-RE decrypt as it downloads - same quality the browser
   plays, no re-encoding.
@@ -249,27 +249,27 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 - **.nfo files are now off by default** for new installs. If you already use them, nothing changes - your setting is kept. To turn them on, pick *Scene (text)* or *Kodi / Jellyfin (XML)* next to **.nfo** on the main screen.
 - **Less to download, less on disk:** tools Royal Ripper never actually used are gone.
-  - **wget** - only there for old Tas Rip Pack .bat scripts, and the site it came from (eternallybored.org) was being flagged by Malwarebytes.
-  - **jq** - also only for old Tas Rip Pack .bat scripts.
+  - **wget** - only there for old Rip Pack .bat scripts, and the site it came from (eternallybored.org) was being flagged by Malwarebytes.
+  - **jq** - also only for old Rip Pack .bat scripts.
   - **mkvextract, mkvinfo and mkvpropedit** - came along with mkvmerge but were never used.
 
-  Copies of these left in `bin` by older versions are deleted automatically when you update. If you still run an old Tas Rip Pack .bat that needs wget or jq, put `wget.exe` / `jq.exe` somewhere on your PATH instead.
+  Copies of these left in `bin` by older versions are deleted automatically when you update. If you still run an old Rip Pack .bat that needs wget or jq, put `wget.exe` / `jq.exe` somewhere on your PATH instead.
 
 ## New in 1.0.8
 
-- **TasRip is now Royal Ripper.** The files are renamed too: `RoyalRipper.bat`,
-  `Update RoyalRipper.bat`, `royalripper.py` and `RoyalRipper.exe`. Coming from TasRip,
+- **the Rip Pack is now Royal Ripper.** The files are renamed too: `RoyalRipper.bat`,
+  `Update RoyalRipper.bat`, `royalripper.py` and `RoyalRipper.exe`. Coming from the Rip Pack,
   either way works:
-  - **Fresh install (cleanest):** unzip Royal Ripper into a new folder next to your TasRip
+  - **Fresh install (cleanest):** unzip Royal Ripper into a new folder next to your the Rip Pack
     folder and double-click `RoyalRipper.bat`. On the first start it copies your settings,
     archive, watch list, history, queue, saved 10 sign-in, site engines and tools across
-    from the TasRip folder. Once you're happy, delete the TasRip folder.
-  - **Or just overwrite:** close TasRip, unzip over your TasRip folder, then double-click
-    `Update RoyalRipper.bat` (not the old `Update TasRip.bat`). It removes `TasRip.bat`,
-    `Update TasRip.bat`, `tasrip.py` and `TasRip.exe`, and rebuilds the exe as
+    from the the Rip Pack folder. Once you're happy, delete the the Rip Pack folder.
+  - **Or just overwrite:** close the Rip Pack, unzip over your the Rip Pack folder, then double-click
+    `Update RoyalRipper.bat` (not the old `Update the Rip Pack.bat`). It removes `the Rip Pack.bat`,
+    `Update the Rip Pack.bat`, `tasrip.py` and `the Rip Pack.exe`, and rebuilds the exe as
     `RoyalRipper.exe` if you used one.
 
-  Either way, point any shortcuts at `RoyalRipper.bat` instead of `TasRip.bat`.
+  Either way, point any shortcuts at `RoyalRipper.bat` instead of `the Rip Pack.bat`.
 - **Royal Ripper updates itself from GitHub:** once a day it checks the
   [releases](../../releases) for a newer version. When there is one it shows what's new, and
   Update now downloads it, closes Royal Ripper, puts the new files in the folder (settings,
@@ -317,7 +317,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
    - no usable Python on the PC? it downloads a portable one into `bin\python`
      (nothing is installed on the PC, so it travels with the folder)
    - Royal Ripper then downloads every tool it uses into `bin`: yt-dlp, ffmpeg, N_m3u8DL-RE,
-     aria2c and Streamlink, plus the Tas Rip Pack's other tools in the background:
+     aria2c and Streamlink, plus the Rip Pack's other tools in the background:
      mkvmerge (MKVToolNix), SubtitleEdit (needs .NET Framework 4.8 - built into
      Windows 10/11) and 7zr (7-Zip's unpacker, used for MKVToolNix)
 
@@ -325,7 +325,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 Everything comes from the official sources; nothing large is bundled.
 
-**Coming from TasRip or MediaRipper?** Unzip Royal Ripper next to your old TasRip or MediaRipper
+**Coming from the Rip Pack or MediaRipper?** Unzip Royal Ripper next to your old the Rip Pack or MediaRipper
 folder and its settings, archive.txt, site engines and tools are copied across on the first
 start. Or unzip Royal Ripper over the old folder and run `Update RoyalRipper.bat`.
 
@@ -333,7 +333,7 @@ start. Or unzip Royal Ripper over the old folder and run `Update RoyalRipper.bat
 After an update, `RoyalRipper.bat` notices the exe is older than `royalripper.py` and rebuilds it by
 itself (once, a few minutes) - so nobody gets stuck on an old version.
 
-**Old Tas Rip Pack scripts:** `RoyalRipper.bat` makes an `Extractors` folder that points at `bin`, and
+**Old Rip Pack scripts:** `RoyalRipper.bat` makes an `Extractors` folder that points at `bin`, and
 the tools sit where the scripts expect them (yt-dlp.exe, aria2c.exe, ffmpeg.exe,
 mkvmerge.exe, N_m3u8DL-RE.exe, `SubEdit\SubtitleEdit.exe`). Drop the old .bat files
 into the Royal Ripper folder and they run as before - including the iView and 10 bats that use
@@ -366,7 +366,7 @@ uses a web search for iView show pages, which is also the backup if a channel's 
 1. Paste links (one per line) - episodes, seasons, show pages, playlists, podcasts.
 2. Pick options, then "Add to queue". Each item keeps the options it was added with.
 3. Start. The Status column says what's happening in plain English. When a row says
-   "Done ✓", double-click it to see the file. If one fails, it says why and what to do.
+   "Done âœ“", double-click it to see the file. If one fails, it says why and what to do.
 
 Right-click a row: play the file, show it in its folder, retry, remove, copy link.
 
@@ -426,15 +426,15 @@ Press "Sign in to a site" and pick the site.
 | Tubi | movies and whole series |
 | ABC Listen, SBS Audio, podcasts | saved as audio from the show's podcast feed - paste the program page; Royal Ripper finds the feed by itself |
 | Pluto TV | yt-dlp's Pluto support is currently broken (and Pluto now wants an account) - if a Pluto plugin appears, install it from the Plugins tab |
-| NZ: TVNZ+ / ThreeNow | TVNZ+ is DRM-only; NZ services need an NZ connection - Tools > Per-site proxies ... |
+| NZ: TVNZ+ / ThreeNow | TVNZ+ is protected-only; NZ services need an NZ connection - Tools > Per-site proxies ... |
 
-Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). DRM-protected titles on
+Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). protected titles on
 7plus, 9Now and 10 download too (New in 1.1.2) - and from 1.1.5 7plus needs no device
-file at all: your browser's own Widevine does the work. Other DRM sites still can't.
+file at all: your browser's own Widevine does the work. Other protected sites still can't.
 
 ## Australian sites ("AU site recipes", on by default)
 
-iView, 10, SBS, 7plus and 9Now are handled the way the Tas Rip Pack did it:
+iView, 10, SBS, 7plus and 9Now are handled the way the Rip Pack did it:
 
 - iView and 10 try the 1080p stream first, falling back to the standard one
 - subtitles are fetched separately and muxed in, tagged English; SBS forced subtitles
@@ -493,7 +493,7 @@ Click "Dark mode" on the menu bar (or Settings > General). It's remembered.
 
 *The pack's custom yt-dlp builds - included.*
 
-`bin\engines` comes with two of the Tas Rip Pack's builds, used automatically:
+`bin\engines` comes with two of the Rip Pack's builds, used automatically:
 
 | Engine | Used for | |
 | --- | --- | --- |
@@ -534,4 +534,4 @@ on the clipboard to paste to whoever is helping you.
   builds by default, which get site fixes first).
 - 10 "Not available from your location": if it won't play in the browser either, an
   Australian connection is the fix - a VPN server, or Tools > Per-site proxies ...
-- Tools > Diagnose a URL lists what a site offers (qualities, DRM, subtitles).
+- Tools > Diagnose a URL lists what a site offers (qualities, protection, subtitles).
