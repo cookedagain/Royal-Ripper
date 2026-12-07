@@ -1200,7 +1200,7 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None):
 
 import ctypes
 from ctypes import CFUNCTYPE, POINTER, addressof, c_bool, c_char_p, c_double, c_int, \
-    c_int64, c_size_t, c_uint, c_uint32, c_ubyte, c_void_p, c_wchar_p, cast
+    c_int64, c_uint, c_ubyte, c_void_p, cast
 
 _CDM_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\*\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll",
