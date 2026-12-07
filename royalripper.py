@@ -1330,9 +1330,8 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
             headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
                        "Origin": origin, "Referer": referer}
             headers.update(extra_headers or {})
-            req = urllib.request.Request(licence_url, data=challenge, method="POST", headers=headers)
-            with open_site(req, timeout=30) as r:
-                reply, ctype = r.read(), (r.headers.get("Content-Type") or "").lower()
+            reply, ctype = _post_licence(licence_url, challenge, headers)
+            ctype = ctype.lower()
             keys = {}
             if "json" in ctype or reply[:1] in (b"{", b"["):
                 for k in json.loads(reply.decode("utf-8", "replace")).get("keys", []):
@@ -1807,6 +1806,26 @@ def _post(url, data, headers, timeout=30):
         return None
 
 
+def _post_licence(url, data, headers, timeout=30, tries=3):
+    """POST a licence request, riding out the 502/503 bursts TVNZ+'s licence edge
+    throws (a single bad gateway otherwise burns a whole device attempt). Returns
+    (body, content_type); raises the last error when it still won't answer."""
+    last = None
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers)
+            with open_site(req, timeout=timeout) as r:
+                return r.read(), (r.headers.get("Content-Type") or "")
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt == tries - 1:
+                raise
+            last = e
+        except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
+            last = e
+        time.sleep(1.5)
+    raise last if last is not None else RuntimeError("the licence server never answered")
+
+
 class _Box:
     __slots__ = ("type", "start", "body", "end")
 
@@ -1995,21 +2014,45 @@ def _dash_url(track, rid, number=None, time_val=None):
 
 
 def _fetch_bytes(url, referer, timeout=60):
-    """GET the whole body, retrying the mid-connection cuts CDNs hand out (TVNZ+'s
-    origin truncates roughly every third response - IncompleteRead, SSL EOF)."""
+    """GET the whole body, surviving the mid-connection cuts CDNs hand out (TVNZ+'s
+    origin truncates roughly every third response - IncompleteRead, SSL EOF). A cut
+    body resumes with a Range request from where it stopped, so a rough patch costs
+    a few tail fetches instead of full restarts that invite more throttling."""
+    base = {"User-Agent": BROWSER_UA, "Referer": referer}
+    buf = bytearray()
     last = None
     for attempt in range(8):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA,
-                                                       "Referer": referer})
+            h = dict(base)
+            if buf:
+                h["Range"] = "bytes=%d-" % len(buf)
+            req = urllib.request.Request(url, headers=h)
             with open_site(req, timeout=timeout) as r:
-                return r.read()
-        except urllib.error.HTTPError:
+                status = getattr(r, "status", None) or 200
+                if status != 206:  # a fresh 200 replaces whatever partial data sat here
+                    buf = bytearray()
+                cl = r.headers.get("Content-Length") if r.headers else None
+                expected = len(buf) + int(cl) if cl and cl.isdigit() else None
+                while True:
+                    try:
+                        piece = r.read(65536)
+                    except http.client.IncompleteRead as e:
+                        buf += e.partial or b""
+                        raise
+                    if not piece:
+                        break
+                    buf += piece
+            if expected is None or len(buf) >= expected:
+                return bytes(buf)
+            last = http.client.IncompleteRead(bytes(buf), expected - len(buf))
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and buf:  # "range past the end": we hold the whole body
+                return bytes(buf)
             raise  # real answers (403/404) aren't truncations - let the caller see them
         except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
             last = e
-            if attempt < 7:
-                time.sleep(1.0 + attempt)
+        if attempt < 7:
+            time.sleep(1.0 + attempt)
     raise last
 
 
@@ -2336,7 +2379,10 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
 
             # service certificate first: the CDM signs against the server's certificate
             promise = 1
-            cert_body = _post(licence_url, b"\x08\x04", headers)
+            try:
+                cert_body = _post_licence(licence_url, b"\x08\x04", headers)[0]
+            except Exception:
+                cert_body = None  # the route can proceed without the server cert
             cert = _signedmsg_cert(cert_body) if cert_body else None
             if cert:
                 promise += 1
@@ -2388,13 +2434,18 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                 with host.lock:
                     msgs, host.messages = host.messages, []
                 for sid, mtype, msg in msgs:
-                    if mtype == host.MSG_INDIVIDUALIZATION:
-                        body = _post(_CDM_PROVISION_URL, msg,
-                                     {"Content-Type": "application/octet-stream",
-                                      "User-Agent": BROWSER_UA}) \
-                            or _post(licence_url, msg, headers)
-                    else:
-                        body = _post(licence_url, msg, headers)
+                    try:
+                        if mtype == host.MSG_INDIVIDUALIZATION:
+                            body = _post(_CDM_PROVISION_URL, msg,
+                                         {"Content-Type": "application/octet-stream",
+                                          "User-Agent": BROWSER_UA})
+                            if not body:
+                                body = _post_licence(licence_url, msg, headers)[0]
+                        else:
+                            body = _post_licence(licence_url, msg, headers)[0]
+                    except Exception as e:
+                        done("The licence server didn't answer the browser's request (%s)." % e)
+                        return None
                     if not body:
                         done("The licence server didn't answer the browser's request.")
                         return None

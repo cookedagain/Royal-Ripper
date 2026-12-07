@@ -5,7 +5,9 @@ Run from the repo root:   python tests\\test_royalripper.py
 or:                       python -m unittest discover -s tests -p "test_*.py"
 """
 import builtins
+import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import zipfile
 from types import SimpleNamespace
 
@@ -1005,6 +1008,94 @@ class MpdTracksTests(unittest.TestCase):
         mpd = self.TIMELINE_MPD.replace('<S d="600" r="2" t="0"/><S d="1200"/><S d="600"/>', "") \
                                .replace('<S d="287744" r="2" t="768"/><S d="288768"/>', "")
         self.assertIsNone(rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd))
+
+
+class FetchResilienceTests(unittest.TestCase):
+    """_fetch_bytes survives the CDN's mid-connection cuts by resuming with Range,
+    and _post_licence rides out the licence edge's 502 bursts."""
+
+    class FakeResp:
+        def __init__(self, status, chunks, headers=None):
+            self.status = status
+            self._chunks = list(chunks)
+            self.headers = dict(headers or {})
+
+        def read(self, n=-1):
+            return self._chunks.pop(0) if self._chunks else b""
+
+    def patch_open(self, fake):
+        saved = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", saved)
+        rr.open_site = fake
+
+    def test_fetch_bytes_resumes_a_truncated_body_with_range(self):
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) == 1:  # a 200 that stops 6 bytes into a 10-byte body
+                return contextlib.nullcontext(self.FakeResp(
+                    200, [b"hello-"], {"Content-Length": "10"}))
+            return contextlib.nullcontext(self.FakeResp(
+                206, [b"world!"], {"Content-Length": "6"}))
+
+        self.patch_open(fake)
+        self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/"), b"hello-world!")
+        self.assertEqual(calls[1].headers.get("Range"), "bytes=6-")
+
+    def test_fetch_bytes_takes_416_as_we_already_have_it(self):
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) == 1:
+                return contextlib.nullcontext(self.FakeResp(
+                    200, [b"abc"], {"Content-Length": "9"}))
+            raise urllib.error.HTTPError("https://c/seg", 416, "range not satisfiable",
+                                         {}, io.BytesIO(b""))
+
+        self.patch_open(fake)
+        self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/"), b"abc")
+
+    def test_fetch_bytes_http_errors_pass_through_unretried(self):
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            raise urllib.error.HTTPError("https://c/seg", 403, "forbidden", {}, None)
+
+        self.patch_open(fake)
+        self.assertRaises(urllib.error.HTTPError, rr._fetch_bytes,
+                          "https://c/seg", "https://p/")
+        self.assertEqual(len(calls), 1)
+
+    def test_post_licence_retries_5xx_but_not_4xx(self):
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError("https://l", 502, "bad gateway", {},
+                                             io.BytesIO(b""))
+            return contextlib.nullcontext(self.FakeResp(
+                200, [b"LICENCE"], {"Content-Type": "application/octet-stream"}))
+
+        self.patch_open(fake)
+        body, ctype = rr._post_licence("https://l", b"challenge", {})
+        self.assertEqual(body, b"LICENCE")
+        self.assertEqual(ctype, "application/octet-stream")
+        self.assertEqual(len(calls), 3)
+
+        calls.clear()
+
+        def fake4xx(req, timeout=15):
+            calls.append(req)
+            raise urllib.error.HTTPError("https://l", 403, "forbidden", {}, None)
+
+        self.patch_open(fake4xx)
+        self.assertRaises(urllib.error.HTTPError, rr._post_licence,
+                          "https://l", b"challenge", {})
+        self.assertEqual(len(calls), 1)  # a 403 is an answer - no retry
 
 
 class HostedRouteTests(unittest.TestCase):
