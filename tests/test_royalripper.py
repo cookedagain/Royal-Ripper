@@ -1007,6 +1007,21 @@ class MpdTracksTests(unittest.TestCase):
         self.assertIsNone(rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd))
 
 
+class HostedRouteTests(unittest.TestCase):
+    def test_licence_headers_must_be_named_not_positional(self):
+        # the GUI once passed the licence headers into |limit| by position, which
+        # surfaced as min(count, dict) - '<' not supported between dict and int -
+        # the moment a site actually had licence headers (TVNZ+). Keyword-only
+        # arguments turn that mistake into a loud TypeError at the call.
+        self.assertRaises(TypeError, rr.hosted_download, None, None, None, None,
+                          None, None, 0, None, None, None, {"a": "b"})
+        # and the working shape: 10 positionals, headers by name, returns fast on
+        # a missing pssh
+        self.assertIsNone(rr.hosted_download(None, "https://l", "https://m.mpd", "<MPD/>",
+                                             "https://p", "C:\\w", 0, None, None, None,
+                                             extra_headers={"a": "b"}))
+
+
 class Fmp4TrackTests(unittest.TestCase):
     def setUp(self):
         self.init = _mk_init(track_id=1, iv_size=8)

@@ -2219,7 +2219,7 @@ def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
 
 
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
-                    best=0, log=None, status=None, should_stop=None, limit=0,
+                    best=0, log=None, status=None, should_stop=None, *, limit=0,
                     extra_headers=None):
     """Download + decrypt a protected DASH title with the user's own browser Widevine.
 
@@ -10691,7 +10691,7 @@ class App:
                     status("Downloading (browser DRM)", pct="")
                     if hosted_download(pssh, licence, protected_src, mpd_text, url, work,
                                        best, self.log, status, lambda: self.stop_flag,
-                                       prot.get("licence_headers")):
+                                       extra_headers=prot.get("licence_headers")):
                         code = 0
                     else:
                         status("Getting keys", pct="")
