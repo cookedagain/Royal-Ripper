@@ -2442,14 +2442,19 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                             n = pend.get()
                             if n is None:
                                 break
-                            try:
-                                if trk.get("times"):
-                                    url = _dash_url(trk, r_id, time_val=trk["times"][n])
-                                else:
-                                    url = _dash_url(trk, r_id, trk["start"] + n)
-                                b = _fetch_bytes(url, origin + "/", timeout=90)
-                            except Exception as e:
-                                b = e
+                            b = None
+                            for try2 in range(3):  # the tunnel cuts long bodies often
+                                try:                # enough that one more whole-fetch
+                                    if trk.get("times"):  # spin is worth it
+                                        url = _dash_url(trk, r_id, time_val=trk["times"][n])
+                                    else:
+                                        url = _dash_url(trk, r_id, trk["start"] + n)
+                                    b = _fetch_bytes(url, origin + "/", timeout=90)
+                                    break
+                                except Exception as e:
+                                    b = e
+                                    if try2 < 2:
+                                        time.sleep(3.0)
                             with cond:
                                 results[n] = b
                                 cond.notify_all()
