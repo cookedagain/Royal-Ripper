@@ -52,8 +52,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **TVNZ+ and ThreeNow now work.** Sign in once from the Services tab and both NZ
   players download like the Australian ones. TVNZ+ blocks non-NZ addresses on some
   shows; if that affects you, set a New Zealand proxy in Settings > Advanced
-  (`nz_proxy`). (Tor doesn't work for TVNZ+ - their firewall blocks it - a normal
-  NZ proxy or VPN does.)
+  (`nz_proxy`).
 - **Protected downloads run on your browser's own Widevine, no extra tools.** TVNZ+'s
   manifests are SegmentTimeline-addressed (and the play service serves an
   ad-stitched manifest by default), a shape N_m3u8DL-RE never converges on; Royal
@@ -117,7 +116,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Quieter log for protected downloads.** N_m3u8DL-RE's live progress updates no longer
   pour into the log as one huge line; the log keeps its real entries (and the crash
   reason, if there is one) while the progress bar still moves in the app.
-- Housekeeping: the offline suite still passes, now 209 tests.
+- Housekeeping: the offline suite still passes, now 200 tests.
 
 ## New in 1.1.8
 
