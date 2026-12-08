@@ -1405,6 +1405,12 @@ class SevenTitleNumberingTests(unittest.TestCase):
         self.assertNotIn("--parse-metadata", rr.build_args(
             "yt-dlp", "https://www.sbs.com.au/ondemand/tv-series/some-show", dict(rr.DEFAULTS)))
 
+    def test_the_helper_gates_on_7plus_only(self):
+        # the read phases (read_the_page / _protected_resolve) ride the helper too -
+        # the final saved name comes from the read phase's --print filename
+        self.assertEqual(len(rr.seven_title_args("https://7plus.com.au/x?episode-id=FATP02-005")), 2)
+        self.assertEqual(rr.seven_title_args("https://www.9now.com.au/some-show"), [])
+
 
 class Fmp4TrackTests(unittest.TestCase):
     def setUp(self):

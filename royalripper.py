@@ -275,6 +275,19 @@ def split_extra(text):
     return out
 
 
+def seven_title_args(url):
+    """7plus titles many episodes "Season 2 Episode 5" - not the "S2 E5" shape
+    yt-dlp reads season/episode numbers from, so those downloads landed in
+    folders as S01E00. This --parse-metadata reads the numbers straight out of
+    the title; it runs pre-process, so the printed file name, the download and
+    the saved details all get them. [] for every other site."""
+    if host_matches(url_host(url), "7plus.com.au"):
+        return ["--parse-metadata",
+                r"title:(?i)\s*Season\s*(?P<season_number>\d+)\s*,?\s*Episode\s*"
+                r"(?P<episode_number>\d+)(?:\s*[-:]\s*(?P<episode>.+))?\s*$"]
+    return []
+
+
 def build_args(ytdlp, url, o, login=None):
     """Build the full yt-dlp command line for one URL from an options dict.
 
@@ -331,14 +344,7 @@ def build_args(ytdlp, url, o, login=None):
         a += ["--match-filters", "title~='(?i)%s'" % re.escape(o["match"]).replace("'", "\\'")]
     if login and login[0]:
         a += login_args(login[0], login[1])
-    if host_matches(url_host(url), "7plus.com.au"):
-        # 7plus titles many episodes "Season 2 Episode 5" - not the "S2 E5" shape
-        # yt-dlp reads season/episode from, so those episodes landed in folders as
-        # S01E00. Read the numbers straight out of the title (this runs pre-process,
-        # so the file name and the saved details both get them).
-        a += ["--parse-metadata",
-              r"title:(?i)\s*Season\s*(?P<season_number>\d+)\s*,?\s*Episode\s*"
-              r"(?P<episode_number>\d+)(?:\s*[-:]\s*(?P<episode>.+))?\s*$"]
+    a += seven_title_args(url)
     return a + ["--", url]
 
 
@@ -9802,7 +9808,7 @@ class App:
              "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
              "--print", "filename", "--print", "%()j",
              "--allow-unplayable-formats", "--ignore-no-formats-error", "--write-pages"] \
-            + auth + extra + ["--", url]
+            + seven_title_args(url) + auth + extra + ["--", url]
         code, out, err = self._capture(args, cwd=tmp)
         found, fname = [], None
         for line in out.splitlines():
@@ -9848,7 +9854,7 @@ class App:
                 [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
                  "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
                  "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
-                 "--print", "filename", "--print", "%()j"] + auth + extra + ["--", u])
+                 "--print", "filename", "--print", "%()j"] + seven_title_args(u) + auth + extra + ["--", u])
             found, fname = [], None
             for line in out.splitlines():
                 line = line.strip()
