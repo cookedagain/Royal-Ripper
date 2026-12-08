@@ -54,6 +54,24 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   shows; if that affects you, set a New Zealand proxy in Settings > Advanced
   (`nz_proxy`). (Tor doesn't work for TVNZ+ - their firewall blocks it - a normal
   NZ proxy or VPN does.)
+- **Protected downloads run on your browser's own Widevine, no extra tools.** TVNZ+'s
+  manifests are SegmentTimeline-addressed (and the play service serves an
+  ad-stitched manifest by default), a shape N_m3u8DL-RE never converges on; Royal
+  Ripper now asks for the clean single-period manifest, reads it itself, fetches
+  the segments and decrypts every sample through the hosted browser CDM - the
+  content key never leaves the process.
+- **Protected downloads shrug off flaky CDNs.** A segment body cut mid-download
+  resumes from where it stopped instead of starting over, the licence server's
+  502 bursts are ridden out, a segment whose samples the CDM refuses is refetched
+  cleanly, a cut that kills the whole fetch gets three more spins, and the log
+  announces every retry so a rough patch never looks like a hang.
+- **The "dies at a random segment" TVNZ+ failure is fixed.** The browser's Widevine
+  refused some perfectly good video samples with a "no key" error - every sample
+  whose first NAL is 256-511 bytes starts its clear lead with an Annex-B start
+  code (00 00 01), which the CDM won't parse - so full TVNZ+ titles always died
+  part-way while short downloads sailed through. The clear bytes of a sample now
+  stay put and only the encrypted part is decrypted, spliced back afterwards:
+  byte-identical output, zero refusals.
 - **Queue a whole 10 season in one go - opt-in.** Settings > General > "Queue a whole
   season when a season link is pasted" (off by default). Paste an episode link from a
   10 show and the rest of that season is queued behind it.
@@ -99,7 +117,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Quieter log for protected downloads.** N_m3u8DL-RE's live progress updates no longer
   pour into the log as one huge line; the log keeps its real entries (and the crash
   reason, if there is one) while the progress bar still moves in the app.
-- Housekeeping: the offline suite still passes, now 164 tests.
+- Housekeeping: the offline suite still passes, now 209 tests.
 
 ## New in 1.1.8
 
