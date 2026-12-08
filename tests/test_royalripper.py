@@ -1181,6 +1181,64 @@ class SegmentDecryptTests(unittest.TestCase):
         self.assertEqual(out, b"xood!")
 
 
+class HostedCdmSpliceTests(unittest.TestCase):
+    """TVNZ+ killed every full title at a seemingly random segment: the hosted
+    browser CDM refuses (kNoKey) any single-entry subsample whose clear lead
+    starts with an Annex-B start code (00 00 01 xx / 00 00 00 01 - every video
+    sample whose first NAL is 256-511 bytes) and refuses every multi-entry
+    subsample list outright. The cure: the clear lead stays untouched, only the
+    encrypted run goes to the CDM as a standalone (0, enc) call - a shape it
+    never refuses - and the pieces are spliced back together."""
+
+    def setUp(self):
+        saved = rr._cdm_decrypt_raw
+        self.addCleanup(setattr, rr, "_cdm_decrypt_raw", saved)
+
+    def test_a_clear_lead_sample_decrypts_only_the_encrypted_run(self):
+        calls = []
+
+        def raw(cdm, host, kid, sample, iv, ranges, seq=0):
+            calls.append((bytes(sample), bytes(iv), list(ranges), seq))
+            return bytes(reversed(sample))
+
+        rr._cdm_decrypt_raw = raw
+        out = rr._cdm_decrypt(None, None, b"k" * 16, b"HEAD" + b"CIPHERTEXT",
+                              b"\x11" * 8, [(4, 10)], 7)
+        self.assertEqual(out, b"HEAD" + bytes(reversed(b"CIPHERTEXT")))
+        # exactly one CDM call: the encrypted run alone, full-encrypted shape,
+        # same iv and timestamp as the natural call would have had
+        self.assertEqual(calls, [(b"CIPHERTEXT", b"\x11" * 8, [(0, 10)], 7)])
+
+    def test_every_other_shape_keeps_the_natural_path(self):
+        calls = []
+
+        def raw(cdm, host, kid, sample, iv, ranges, seq=0):
+            calls.append((bytes(sample), list(ranges)))
+            return bytes(reversed(sample))
+
+        rr._cdm_decrypt_raw = raw
+        # no subsample table at all (audio's fully-encrypted samples)
+        self.assertEqual(rr._cdm_decrypt(None, None, b"k" * 16, b"CIPHERTEXT",
+                                         b"\x11" * 8, None),
+                         bytes(reversed(b"CIPHERTEXT")))
+        # a single entry without a clear lead
+        self.assertEqual(rr._cdm_decrypt(None, None, b"k" * 16, b"CIPHERTEXT",
+                                         b"\x11" * 8, [(0, 10)]),
+                         bytes(reversed(b"CIPHERTEXT")))
+        # multi-entry lists (TVNZ never emits them, other sites might)
+        self.assertEqual(rr._cdm_decrypt(None, None, b"k" * 16, b"CIPHERTEXT",
+                                         b"\x11" * 8, [(2, 4), (0, 4)]),
+                         bytes(reversed(b"CIPHERTEXT")))
+        # an entry with nothing encrypted has nothing to splice
+        self.assertEqual(rr._cdm_decrypt(None, None, b"k" * 16, b"CIPHERTEXT",
+                                         b"\x11" * 8, [(4, 0)]),
+                         bytes(reversed(b"CIPHERTEXT")))
+        self.assertEqual(calls, [(b"CIPHERTEXT", [(0, 10)]),
+                                 (b"CIPHERTEXT", [(0, 10)]),
+                                 (b"CIPHERTEXT", [(2, 4), (0, 4)]),
+                                 (b"CIPHERTEXT", [(4, 0)])])
+
+
 class HostedRouteTests(unittest.TestCase):
     def test_licence_headers_must_be_named_not_positional(self):
         # the GUI once passed the licence headers into |limit| by position, which
