@@ -1254,6 +1254,76 @@ class HostedRouteTests(unittest.TestCase):
                                              extra_headers={"a": "b"}))
 
 
+class HostedRetryTests(unittest.TestCase):
+    """One long CDN stall used to kill the whole browser-DRM download after the
+    per-segment nets were spent - and for installs without a .wvd device that meant
+    the episode was lost. The whole download now gets more spins."""
+
+    def setUp(self):
+        self.real = rr.hosted_download
+        self.addCleanup(setattr, rr, "hosted_download", self.real)
+        self.calls, self.cleared, self.logs = [], [], []
+
+    def fake(self, results):
+        seq = list(results)
+
+        def h(*args, **kw):
+            self.calls.append((args, kw))
+            r = seq.pop(0) if len(seq) > 1 else seq[0]
+            if isinstance(r, Exception):
+                raise r
+            return r
+        rr.hosted_download = h
+
+    def test_a_rough_patch_gets_more_whole_download_spins(self):
+        self.fake([None, None, ["video.mp4"]])
+        got = rr.hosted_download_retry((1, 2, 3), {"limit": 5}, attempts=3, wait=0,
+                                       log=self.logs.append,
+                                       clear=lambda: self.cleared.append(1))
+        self.assertEqual(got, ["video.mp4"])
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.calls[0][0], (1, 2, 3))
+        self.assertEqual(self.calls[0][1], {"limit": 5})
+        self.assertEqual(self.cleared, [1, 1])  # the work dir is cleaned before a retry
+        self.assertEqual(len(self.logs), 2)
+        self.assertIn("attempt 2 of 3", self.logs[0])
+        self.assertIn("attempt 3 of 3", self.logs[1])
+
+    def test_a_first_try_success_spins_nothing(self):
+        self.fake([["video.mp4"]])
+        got = rr.hosted_download_retry((1,), attempts=3, wait=0,
+                                       log=self.logs.append,
+                                       clear=lambda: self.cleared.append(1))
+        self.assertEqual(got, ["video.mp4"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.cleared, [])
+        self.assertEqual(self.logs, [])
+
+    def test_a_dead_cdn_still_returns_none_quietly(self):
+        self.fake([None])
+        got = rr.hosted_download_retry((1,), attempts=3, wait=0, log=self.logs.append)
+        self.assertIsNone(got)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_stop_ends_the_spins(self):
+        flag = [True]
+        self.fake([None])
+        got = rr.hosted_download_retry((1,), attempts=3, wait=0, stop=lambda: flag[0])
+        self.assertIsNone(got)
+        self.assertEqual(self.calls, [])  # never even started
+        # and a stop that comes mid-retries ends them
+        flag[0] = False
+
+        def h(*args, **kw):
+            self.calls.append((args, kw))
+            flag[0] = True  # the user presses stop during the first attempt
+            return None
+        rr.hosted_download = h
+        got = rr.hosted_download_retry((1,), attempts=3, wait=0, stop=lambda: flag[0])
+        self.assertIsNone(got)
+        self.assertEqual(len(self.calls), 1)
+
+
 class Fmp4TrackTests(unittest.TestCase):
     def setUp(self):
         self.init = _mk_init(track_id=1, iv_size=8)

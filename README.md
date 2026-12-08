@@ -51,6 +51,11 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 ## New in 1.2.1
 
+- **One slow moment no longer loses a 7plus download.** Protected downloads
+  already retry a cut segment many times over, but one long enough stall still
+  killed the whole episode (a full season of *Fat Pizza: Back in Business*
+  showed it: half the episodes died at a late segment). The whole browser-DRM
+  download now gets three spins before the app gives up on it.
 - **TVNZ+ and ThreeNow have been retired.** Their shows only play from inside
   New Zealand, which needed an extra connection set up on the PC - more fuss
   than it was worth for most people. All the Australian channels (ABC iView,
