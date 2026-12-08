@@ -46,7 +46,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -5177,27 +5177,17 @@ INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
 BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
 APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
 # Files the release zip puts on disk; a missing or empty one means the install is broken.
-# (The site engines aren't shipped any more - they're fetched per ENGINE_DOWNLOADS. The
-# AV-fix script ships beside the zip as a release asset: its Defender commands tripped
+# (The AV-fix script ships beside the zip as a release asset: its Defender commands tripped
 # one antivirus's own heuristic when it rode inside the archive.)
 SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat",
                  "bin/yt-dlp-plugins/sbsfix2026/source.json",
                  "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
-DEFAULT_ENGINES = {"10.com.au": "yt-dlp-modified.exe", "abc.net.au": "yt-dlp-iView-beta.exe"}
-# The engines are no longer kept in the repo/zip (opaque exes are bad for trust): they're
-# downloaded into bin\engines on first run (and on --update) from the URL pinned here and
-# checked against its SHA-256 STRICTLY - a mismatch deletes the file and fails with a clear
-# message. Fill in a URL for each engine by hand; an empty URL means "skip - the user
-# supplies this engine by hand" (it just gets a note).
-# Reference hashes (2026-12):
-#   yt-dlp-modified.exe   6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71
-#   yt-dlp-iView-beta.exe 11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb
-ENGINE_DOWNLOADS = {
-    "yt-dlp-modified.exe": ("https://github.com/cookedagain/Royal-Ripper/releases/download/v1.2.0/yt-dlp-modified.exe",
-                            "6746521647e14582514b48b444fcfcf7d879582394e1dc7193cefcb02d8bfb71"),
-    "yt-dlp-iView-beta.exe": ("https://github.com/cookedagain/Royal-Ripper/releases/download/v1.2.0/yt-dlp-iView-beta.exe",
-                              "11075732702304d7697b4e374e624fa4003286bf8207b1bb0e9f3fb3cb1273cb"),
-}
+DEFAULT_ENGINES = {}
+# The engines are retired as of 1.2.2 - stock yt-dlp now handles 10 and ABC iView itself
+# (the patches the exes carried landed upstream and moved on). bin\engines is still read:
+# engines.json maps a site to a custom yt-dlp build you drop in there by hand, and that
+# build is used for that site's downloads.
+ENGINE_DOWNLOADS = {}
 
 
 def _install_check_due():
@@ -5234,7 +5224,7 @@ def _restore_bat(name, log, base):
 
 
 def _restore_shipped(missing, log, base):
-    """Re-fetch files that ship in the release zip (site engines, the SBS plugin, launchers)
+    """Re-fetch files that ship in the release zip (the SBS plugin, launchers)
     from this version's own release, SHA-verified the same way an update is."""
     try:
         rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/tags/v" + VERSION)
@@ -5362,7 +5352,8 @@ def install_selfcheck(log=lambda t: None, base=None):
         try:
             with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
                 json.dump(DEFAULT_ENGINES, f, indent=2, sort_keys=True)
-            log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
+            if DEFAULT_ENGINES:
+                log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
         except OSError:
             pass
 

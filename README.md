@@ -49,6 +49,18 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Test channels](#test-channels) Â·
 [Problems](#problems)
 
+## New in 1.2.2
+
+- **The custom yt-dlp engines are retired.** The two 28 MB builds (`yt-dlp-modified.exe`
+  for 10, `yt-dlp-iView-beta.exe` for ABC iView) carried extractor patches that have since
+  landed in yt-dlp itself and moved on - today's yt-dlp signs in to 10 and reads iView
+  just as well, so the exes only added 56 MB to every install and two more things that
+  could go stale. Both sites now download with the standard yt-dlp, which updates itself.
+  If you had your own engine in `bin\engines`, it still works: the Settings > Tools &
+  engines > Site engines mapping is unchanged, and hand-supplied builds stay welcome.
+- **The zip carries no exes at all now**, so it stays small and passes every antivirus
+  scan clean.
+
 ## New in 1.2.1
 
 - **A show's episode list no longer stops at the first season.** The catalogue
@@ -538,14 +550,17 @@ Click "Dark mode" on the menu bar (or Settings > General). It's remembered.
 
 ## Site engines
 
-*The pack's custom yt-dlp builds - included.*
+*Optional custom yt-dlp builds for specific sites.*
 
-`bin\engines` comes with two of the Rip Pack's builds, used automatically:
+Since 1.2.2 no engine ships with the app: standard yt-dlp handles 10 and ABC iView itself
+(it picked up the patches those builds carried). You can still drop your own builds into
+`bin\engines` and map them to a site in Settings > Tools & engines > Site engines
+(the site-to-engine list lives in `engines.json` next to royalripper.py):
 
 | Engine | Used for | |
 | --- | --- | --- |
-| yt-dlp-iView-beta.exe | ABC iView | reads iView's current API; plain yt-dlp still uses the old one |
-| yt-dlp-modified.exe | 10 | the pack's 10 build; signs in with your 10 email + password like the 10playV4 bat |
+| yt-dlp-iView-beta.exe | ABC iView | an older build that reads iView's API itself |
+| yt-dlp-modified.exe | 10 | an older build; signs in with your 10 email + password |
 
 If an engine won't start (blocked or damaged by antivirus, or a "._" file left by a Mac),
 Royal Ripper says so in the log and uses the normal yt-dlp for that download instead.
