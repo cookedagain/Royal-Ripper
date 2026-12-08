@@ -2668,6 +2668,35 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                 shutil.rmtree(storage, ignore_errors=True)
 
 
+def hosted_download_retry(args, kw=None, attempts=3, wait=8, log=None, stop=None,
+                          clear=None):
+    """hosted_download with one more net around the whole download.
+
+    The browser-CDM route is the only DRM route an install without a .wvd device
+    file has, and its per-segment nets, generous as they are, were still spent by
+    one long CDN stall (7plus: segment 769 of a full title died with "The read
+    operation timed out" after every retry - and then no route could finish the
+    episode at all). So the whole download gets more spins: a rough patch costs
+    minutes, not the episode. |args|/|kw| are hosted_download's arguments;
+    -> its result."""
+    kw = dict(kw or {})
+    for n in range(attempts):
+        if stop and stop():
+            return None
+        if n:
+            if clear:
+                clear()
+            if log:
+                log("Trying the whole browser-DRM download again (attempt %d of %d)."
+                    % (n + 1, attempts))
+        got = hosted_download(*args, **kw)
+        if got:
+            return got
+        if n < attempts - 1 and wait:
+            time.sleep(wait)
+    return None
+
+
 def fetch_text_tracks(tracks, work, ffmpeg, log, page_url=None):
     """Save a playback response's captions as subs.<lang>.srt files the mux can embed."""
     saved = []
@@ -9962,9 +9991,13 @@ class App:
                     # the licence and decrypts every sample itself - no device files
                     # needed. Device files (bin\widevine) stay as the fallback.
                     status("Downloading (browser DRM)", pct="")
-                    if hosted_download(pssh, licence, protected_src, mpd_text, url, work,
-                                       best, self.log, status, lambda: self.stop_flag,
-                                       extra_headers=prot.get("licence_headers")):
+                    got = hosted_download_retry(
+                        (pssh, licence, protected_src, mpd_text, url, work, best,
+                         self.log, status, lambda: self.stop_flag),
+                        extra_headers=prot.get("licence_headers"),
+                        log=self.log, stop=lambda: self.stop_flag,
+                        clear=lambda: self._clear_work_video(work))
+                    if got:
                         code = 0
                     else:
                         status("Getting keys", pct="")
