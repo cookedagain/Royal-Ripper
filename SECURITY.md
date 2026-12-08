@@ -12,7 +12,7 @@ can be opened and inspected.
 - Your Firefox profile, **read-only**, to reuse your site cookies for sign-in
   (never modified, never uploaded anywhere).
 - Nothing else: no Windows services, no scheduled tasks, no firewall rules, no
-  Defen­der exclusions, and no registry changes (a few keys are only ever *read*).
+  Defender exclusions, and no registry changes (a few keys are only ever *read*).
 
 ## Network traffic
 
