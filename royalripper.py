@@ -5177,8 +5177,10 @@ INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
 BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
 APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
 # Files the release zip puts on disk; a missing or empty one means the install is broken.
-# (The site engines aren't shipped any more - they're fetched per ENGINE_DOWNLOADS.)
-SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat", "RoyalRipper-AV-fix.bat",
+# (The site engines aren't shipped any more - they're fetched per ENGINE_DOWNLOADS. The
+# AV-fix script ships beside the zip as a release asset: its Defender commands tripped
+# one antivirus's own heuristic when it rode inside the archive.)
+SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat",
                  "bin/yt-dlp-plugins/sbsfix2026/source.json",
                  "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
 DEFAULT_ENGINES = {"10.com.au": "yt-dlp-modified.exe", "abc.net.au": "yt-dlp-iView-beta.exe"}
@@ -5569,7 +5571,7 @@ def system_download(url, dest, headers=None, timeout=600):
         a += ["-o", dest, url]
     elif IS_WIN:
         hdr = "; ".join("'%s'='%s'" % (k.replace("'", "''"), str(v).replace("'", "''")) for k, v in headers.items())
-        a = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+        a = ["powershell", "-NoProfile", "-Command",
              "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
              "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
              "Invoke-WebRequest -UseBasicParsing -Headers @{%s} -Uri '%s' -OutFile '%s'"
