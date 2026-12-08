@@ -331,6 +331,14 @@ def build_args(ytdlp, url, o, login=None):
         a += ["--match-filters", "title~='(?i)%s'" % re.escape(o["match"]).replace("'", "\\'")]
     if login and login[0]:
         a += login_args(login[0], login[1])
+    if host_matches(url_host(url), "7plus.com.au"):
+        # 7plus titles many episodes "Season 2 Episode 5" - not the "S2 E5" shape
+        # yt-dlp reads season/episode from, so those episodes landed in folders as
+        # S01E00. Read the numbers straight out of the title (this runs pre-process,
+        # so the file name and the saved details both get them).
+        a += ["--parse-metadata",
+              r"title:(?i)\s*Season\s*(?P<season_number>\d+)\s*,?\s*Episode\s*"
+              r"(?P<episode_number>\d+)(?:\s*[-:]\s*(?P<episode>.+))?\s*$"]
     return a + ["--", url]
 
 
@@ -4455,10 +4463,12 @@ def sevenplus_episodes(slug, log=lambda t: None):
     the one form yt-dlp's 7plus reader accepts. The show's page data is on the CDN that
     7plus.com.au itself reads, and every episode card on it carries an episode-id."""
     try:
+        # market-id alone, like yt-dlp's own read of this CDN: with the old
+        # api-version=4.11 request the CDN answered with a legacy payload that
+        # carried only the first season (Fat Pizza: Back in Business listed 4 of
+        # its 11 episodes; Home and Away 225 of 453).
         data = _api_json("https://component-cdn.swm.digital/content/%s?%s" % (
-            slug, urllib.parse.urlencode({"platform-id": "web", "market-id": "4",
-                                          "platform-version": "1.0.122852", "api-version": "4.11",
-                                          "signedup": "true"})), timeout=30)
+            slug, urllib.parse.urlencode({"market-id": "4"})), timeout=30)
     except Exception as e:
         log("  (couldn't read 7plus's show data: %s)" % e)
         return []
@@ -5813,7 +5823,7 @@ def ensure_engines(log, engines_dir=None):
             finally:
                 if os.path.exists(tmp):
                     os.remove(tmp)
-        except Exception as e:
+        except Exception:
             try:
                 if os.path.exists(tmp):
                     os.remove(tmp)
@@ -9223,7 +9233,7 @@ class App:
         o, login = self.opts(), self.login
         site = login_site(url.strip())
         if site and not login:
-            login = saved_login_usable(site, log) or self.site_logins.get(site)
+            login = saved_login_usable(site, self.log) or self.site_logins.get(site)
         self.log("\nDiagnosing %s ..." % url.strip())
 
         def work():

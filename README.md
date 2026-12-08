@@ -51,6 +51,15 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 
 ## New in 1.2.1
 
+- **A show's episode list no longer stops at the first season.** The catalogue
+  request 7plus answered carried a legacy flag that made it return only season 1
+  (*Fat Pizza: Back in Business* listed 4 of its 11 episodes; *Home and Away* 225
+  of 453). The listing now asks the same plain request the site itself does, and
+  every season comes back.
+- **"Season 2 Episode 5" titles get their numbers.** 7plus names many episodes
+  that way, which yt-dlp can't read season and episode numbers from - those
+  downloads landed in folders as `S01E00`. The app now reads the numbers straight
+  out of the title, so the file lands as `S02E05` where it belongs.
 - **One slow moment no longer loses a 7plus download.** Protected downloads
   already retry a cut segment many times over, but one long enough stall still
   killed the whole episode (a full season of *Fat Pizza: Back in Business*

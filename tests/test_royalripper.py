@@ -7,7 +7,6 @@ or:                       python -m unittest discover -s tests -p "test_*.py"
 import builtins
 import contextlib
 import hashlib
-import http.client
 import io
 import json
 import os
@@ -1322,6 +1321,89 @@ class HostedRetryTests(unittest.TestCase):
         got = rr.hosted_download_retry((1,), attempts=3, wait=0, stop=lambda: flag[0])
         self.assertIsNone(got)
         self.assertEqual(len(self.calls), 1)
+
+
+class DiagnoseLoginTests(unittest.TestCase):
+    def test_diagnose_resolves_a_saved_login_without_a_nameerror(self):
+        """1.2.0 shipped `saved_login_usable(site, log)` in diagnose_clicked - a bare
+        NameError the moment someone diagnosed a 10 URL with no sign-in active. Tk
+        swallows callback errors, so the Diagnose button silently did nothing."""
+        import types
+        calls = []
+        for attr in ("saved_login_usable", "tool_path", "diagnose"):
+            self.addCleanup(setattr, rr, attr, getattr(rr, attr))
+        self.addCleanup(setattr, rr.simpledialog, "askstring", rr.simpledialog.askstring)
+        rr.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
+        rr.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
+        rr.simpledialog.askstring = lambda *a, **kw: "https://10.com.au/tv-shows/x"
+        rr.diagnose = lambda *a, **kw: "C:\\report.zip"
+        logged = []
+        app_log = logged.append
+        fake = types.SimpleNamespace(
+            busy_tools=False, running=False, items={},
+            tree=types.SimpleNamespace(selection=lambda: []),
+            opts=lambda: {}, login=None, site_logins={},
+            log=app_log,
+            tabs=types.SimpleNamespace(select=lambda *a: None),
+            q=types.SimpleNamespace(put=lambda *a: None),
+            root=None)
+        rr.App.diagnose_clicked(fake)  # must not raise NameError
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "10.com.au")
+        self.assertIs(calls[0][1], app_log)  # the app's log, not an undefined name
+        self.assertIn("Report saved", logged[-1])
+
+
+class SevenListingTests(unittest.TestCase):
+    def test_show_listing_asks_for_the_full_catalogue(self):
+        """The CDN's api-version=4.11 payload answered with only the first season
+        (Fat Pizza: Back in Business: 4 of its 11 episodes; Home and Away 225 of 453).
+        The plain market-id request the engine itself uses returns every season."""
+        seen = []
+
+        def fake_api(url, headers=None, timeout=15):
+            seen.append(url)
+            return {"items": [{"contentLink": {"url": "/x?episode-id=ABC01-001"}, "title": "Episode 1"},
+                              {"contentLink": {"url": "/x?episode-id=ABC01-002"}, "title": "Episode 2"}]}
+
+        self.addCleanup(setattr, rr, "_api_json", rr._api_json)
+        rr._api_json = fake_api
+        eps = rr.sevenplus_episodes("some-show")
+        self.assertEqual(eps, [("Episode 1", "https://7plus.com.au/some-show?episode-id=ABC01-001"),
+                               ("Episode 2", "https://7plus.com.au/some-show?episode-id=ABC01-002")])
+        q = rr.urllib.parse.unquote(seen[0].split("?", 1)[1])
+        self.assertIn("market-id=4", q)
+        self.assertNotIn("api-version", q)
+
+
+class SevenTitleNumberingTests(unittest.TestCase):
+    """7plus titles many episodes "Season 2 Episode 5" - a shape yt-dlp reads no
+    season/episode from, so the file name landed as S01E00 (a Fat Pizza: Back in
+    Business report). The numbers now come straight out of the title."""
+
+    RX = None
+
+    @classmethod
+    def setUpClass(cls):
+        args = rr.build_args(
+            "yt-dlp", "https://7plus.com.au/fat-pizza-back-in-business?episode-id=FATP02-005",
+            dict(rr.DEFAULTS))
+        cls.rx = args[args.index("--parse-metadata") + 1].split(":", 1)[1]
+
+    def test_the_plain_season_episode_title(self):
+        m = re.search(self.rx, "Season 2 Episode 5")
+        self.assertEqual((m["season_number"], m["episode_number"]), ("2", "5"))
+        self.assertIsNone(m["episode"])  # no name after the numbers
+
+    def test_a_title_with_a_name_and_a_comma(self):
+        m = re.search(self.rx, "Season 3, Episode 12: The Big One")
+        self.assertEqual((m["season_number"], m["episode_number"], m["episode"]),
+                         ("3", "12", "The Big One"))
+
+    def test_other_titles_and_sites_are_untouched(self):
+        self.assertIsNone(re.search(self.rx, "The Magic Xylophone"))
+        self.assertNotIn("--parse-metadata", rr.build_args(
+            "yt-dlp", "https://www.sbs.com.au/ondemand/tv-series/some-show", dict(rr.DEFAULTS)))
 
 
 class Fmp4TrackTests(unittest.TestCase):
