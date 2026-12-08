@@ -60,6 +60,12 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   that way, which yt-dlp can't read season and episode numbers from - those
   downloads landed in folders as `S01E00`. The app now reads the numbers straight
   out of the title, so the file lands as `S02E05` where it belongs.
+- **The zip ships clean of antivirus heuristics.** The antivirus-fix script rode
+  inside the zip, and its Windows Defender commands tripped one antivirus's own
+  heuristic (1 of 65 vendors flagged the whole zip). The script still lives here in
+  the project's file list, but rides in neither the zip nor the release attachments,
+  and the launcher drops a pointless "execution policy bypass" flag its download
+  commands never needed.
 - **One slow moment no longer loses a 7plus download.** Protected downloads
   already retry a cut segment many times over, but one long enough stall still
   killed the whole episode (a full season of *Fat Pizza: Back in Business*
@@ -258,9 +264,10 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   playback is broken upstream - SBS retired their player API (yt-dlp issue #16529): listing works,
   downloads wait on yt-dlp.
 - **Antivirus flagged RoyalRipper.exe?** Freshly built, unsigned exes are sometimes flagged by
-  antivirus heuristics as a false positive. The zip now includes `RoyalRipper-AV-fix.bat`: double-click
-  it in the app folder to check the file's SHA-256 fingerprint and add one narrow Windows Defender
-  exception for that folder. It never turns your antivirus off.
+  antivirus heuristics as a false positive. Grab [`RoyalRipper-AV-fix.bat`](RoyalRipper-AV-fix.bat)
+  from this project's file list, put it in the app folder, and double-click it to check the file's
+  SHA-256 fingerprint and add one narrow Windows Defender exception for that folder. It never turns
+  your antivirus off.
 - Housekeeping: 51 automated tests (was 34), covering pins, credential scrubbing, zip safety and
   checksums.
 
