@@ -2235,8 +2235,31 @@ def _segment_samples(data, track_id, iv_size):
 def _cdm_decrypt(cdm, host, kid, sample, iv, subs, seq=0):
     """One encrypted sample through the hosted CDM (vtable 9). Returns the plaintext
     bytes, or raises. The CDM handles the subsample clear runs and the AES-CTR
-    itself - the raw content key never leaves it (proven: docs/cdm_hosted_keyscan.py)."""
-    ranges = subs or [(0, len(sample))]
+    itself - the raw content key never leaves it (proven: docs/cdm_hosted_keyscan.py).
+
+    Two quirks of the hosted browser CDMs (found on TVNZ+, where they killed every
+    full title at a seemingly random segment while short downloads passed): any
+    subsample list with MORE THAN ONE entry is refused outright (kNoKey), and a
+    single-entry list with clear bytes is refused whenever the clear lead starts
+    with an Annex-B start-code shape (00 00 01 xx / 00 00 00 01 - in practice every
+    video sample whose first NAL is 256-511 bytes). The cure is free: decrypt just
+    the encrypted run as a standalone (0, enc) call - a shape the CDM never
+    refuses - and splice the untouched clear lead back in front. The CDM's CTR
+    counter restarts at the encrypted run either way, so the splice is
+    byte-identical to the natural decrypt (validated live on 2156 samples,
+    including every refused one; mux + full ffmpeg decode clean)."""
+    if subs and len(subs) == 1 and subs[0][0] and subs[0][1]:
+        clear, enc = subs[0]
+        return sample[:clear] + _cdm_decrypt(cdm, host, kid, sample[clear:], iv,
+                                             [(0, enc)], seq)
+    return _cdm_decrypt_raw(cdm, host, kid, sample, iv, subs or [(0, len(sample))],
+                            seq)
+
+
+def _cdm_decrypt_raw(cdm, host, kid, sample, iv, ranges, seq=0):
+    """The vtable 9 decrypt itself - |ranges| is the already-normalized subsample
+    list (a (clear, encrypted) pair per entry; no subsample table means the whole
+    sample is encrypted)."""
     store = {}
     db_addr, _keep = _decrypted_block(store)
     sbuf = (c_ubyte * len(sample)).from_buffer_copy(sample)
