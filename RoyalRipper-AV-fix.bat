@@ -1,8 +1,8 @@
-@echo off
+﻿@echo off
 setlocal
 cd /d "%~dp0"
 title Royal Ripper - antivirus fix
-rem RoyalRipper-bat-version: 1.2.1
+rem RoyalRipper-bat-version: 1.2.2
 
 rem ============================================================================
 rem  Royal Ripper - antivirus false-positive fix
