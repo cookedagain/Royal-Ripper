@@ -46,7 +46,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -4038,7 +4038,10 @@ def latest_tool_ref(name):
 
 def _load_json(path, default):
     try:
-        with open(path, encoding="utf-8") as f:
+        # utf-8-sig: a settings.json saved by something else (PowerShell, an editor)
+        # may carry a BOM - plain utf-8 throws on it and the app would silently
+        # start with default settings and then overwrite the real ones.
+        with open(path, encoding="utf-8-sig") as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
@@ -5287,7 +5290,9 @@ def install_selfcheck(log=lambda t: None, base=None):
                          ("engines.json", "The engine list")):
         path = os.path.join(base, fname)
         try:
-            with open(path, encoding="utf-8") as f:
+            # utf-8-sig like _load_json: a BOM from an outside editor or PowerShell
+            # must not make a perfectly good file look broken
+            with open(path, encoding="utf-8-sig") as f:
                 json.load(f)
             continue
         except FileNotFoundError:
@@ -10003,7 +10008,7 @@ class App:
                     got = hosted_download_retry(
                         (pssh, licence, protected_src, mpd_text, url, work, best,
                          self.log, status, lambda: self.stop_flag),
-                        extra_headers=prot.get("licence_headers"),
+                        kw={"extra_headers": prot.get("licence_headers")},
                         log=self.log, stop=lambda: self.stop_flag,
                         clear=lambda: self._clear_work_video(work))
                     if got:

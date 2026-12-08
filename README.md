@@ -49,6 +49,24 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Test channels](#test-channels) Â·
 [Problems](#problems)
 
+## New in 1.2.3
+
+- **Fixed: 7plus and 9Now downloads failed at once with "Couldn't download ..."**
+  The retry-everything safety net that 1.2.1 added around browser-DRM downloads was
+  wired to the downloader the wrong way at its one call site, so every protected
+  download died with a Python error before fetching a single piece - the log read
+  "Couldn't download <url>: hosted_download_retry() got an unexpected keyword
+  argument 'extra_headers'". The licence headers now travel the way the wrapper
+  expects, and both sites download again. Non-DRM downloads (ABC iView, 10, SBS)
+  never went through that path, which is why only 7plus and 9Now looked broken.
+- A new offline check reads every function call in the app and refuses any call
+  that hands a function a keyword it doesn't accept, so this class of slip can't
+  ship again.
+- **Settings no longer vanish if settings.json carries a BOM.** A settings file
+  saved by PowerShell or some editors starts with a UTF-8 BOM, which the app
+  couldn't read - it silently started with default settings and then overwrote
+  the real ones the next time it saved. Such files now load normally.
+
 ## New in 1.2.2
 
 - **The custom yt-dlp engines are retired.** The two 28 MB builds (`yt-dlp-modified.exe`

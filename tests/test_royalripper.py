@@ -312,7 +312,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.2.2")
+        self.assertEqual(rr.VERSION, "1.2.3")
 
 
 class EngineDownloadTests(unittest.TestCase):
@@ -1323,6 +1323,54 @@ class HostedRetryTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
 
+    def test_the_apps_call_shape_reaches_hosted_download_intact(self):
+        """1.2.1's wrapper call passed extra_headers= flat to hosted_download_retry,
+        which only takes kw= - so every browser-DRM download died with a TypeError
+        (reported as "7plus and 9Now downloads are broken", caught by the worker as
+        a plain "Couldn't download ..."). The app's real call shape must land intact
+        on hosted_download."""
+        self.fake([["video.mp4"]])
+        headers = {"Origin": "https://7plus.com.au"}
+        got = rr.hosted_download_retry(
+            ("pssh", "licence", "src.mpd", "<MPD/>", "https://x", "work", 0,
+             self.logs.append, lambda *a, **k: None, lambda: False),
+            kw={"extra_headers": headers}, log=self.logs.append,
+            stop=lambda: False, clear=lambda: self.cleared.append(1))
+        self.assertEqual(got, ["video.mp4"])
+        self.assertEqual(self.calls[0][1], {"extra_headers": headers})
+        self.assertEqual(len(self.calls), 1)
+
+    def test_every_module_call_uses_keywords_the_defs_accept(self):
+        """Any bare call to a module-level function may only use keywords that
+        function's def accepts (or the def takes **kwargs). This offline AST sweep
+        is the net for the extra_headers-on-the-wrapper class of TypeError: pointed
+        at the 1.2.1/1.2.2 file it fails with "line 10003: hosted_download_retry(
+        extra_headers=...)". """
+        import ast
+        with open(rr.__file__, encoding="utf-8-sig") as f:
+            tree = ast.parse(f.read())
+        funcs = {}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {a.arg for a in node.args.posonlyargs + node.args.args
+                         + node.args.kwonlyargs}
+                if node.args.vararg:
+                    names.add("*" + node.args.vararg.arg)
+                if node.args.kwarg:
+                    names.add("**" + node.args.kwarg.arg)
+                funcs[node.name] = names
+        self.assertGreater(len(funcs), 200)  # the sweep really is reading the app
+        problems = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in funcs):
+                for kw in node.keywords:
+                    if kw.arg is not None and kw.arg not in funcs[node.func.id]:
+                        problems.append("line %d: %s(%s=...)" % (
+                            node.lineno, node.func.id, kw.arg))
+        self.assertEqual(problems, [])
+
+
 class DiagnoseLoginTests(unittest.TestCase):
     def test_diagnose_resolves_a_saved_login_without_a_nameerror(self):
         """1.2.0 shipped `saved_login_usable(site, log)` in diagnose_clicked - a bare
@@ -1432,6 +1480,60 @@ class SettingsDropTests(unittest.TestCase):
         s = rr.load_settings()
         self.assertNotIn("nz_proxy", s)
         self.assertEqual(s["quality"], "720p")
+
+
+class LoadJsonBomTests(unittest.TestCase):
+    def test_a_bom_on_a_saved_json_file_no_longer_resets_the_app(self):
+        """settings.json written by something else (PowerShell's ConvertTo-Json,
+        some editors) may carry a UTF-8 BOM. _load_json read plain utf-8, so
+        json.load threw and every load silently returned defaults - the app ran
+        with default settings and then overwrote the real ones on save. utf-8-sig
+        reads both shapes; the working copy's own settings.json hit this."""
+        tmp = tempfile.mkdtemp(prefix="bomjson-")
+
+        def rm():
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(rm)
+        with open(os.path.join(tmp, "bom.json"), "wb") as f:
+            f.write(b"\xef\xbb\xbf" + json.dumps({"quality": "1080p", "outdir": "X:/t"}).encode("utf-8"))
+        self.assertEqual(rr._load_json(os.path.join(tmp, "bom.json"), {}), {"quality": "1080p", "outdir": "X:/t"})
+        # and a plain utf-8 file (what the app itself writes) still loads
+        with open(os.path.join(tmp, "plain.json"), "w", encoding="utf-8") as f:
+            json.dump({"quality": "720p"}, f)
+        self.assertEqual(rr._load_json(os.path.join(tmp, "plain.json"), {}), {"quality": "720p"})
+        # and broken/absent files still fall back to the default
+        self.assertEqual(rr._load_json(os.path.join(tmp, "nope.json"), {"d": 1}), {"d": 1})
+
+    def test_install_selfcheck_leaves_a_bomd_settings_alone(self):
+        """The install check had its own plain-utf-8 parse: on the first start of a
+        version it renamed a BOM'd settings.json to settings.json.broken, started
+        fresh default settings, and the user's real settings only survived by luck
+        of the .broken copy. With the same utf-8-sig read as _load_json it now
+        leaves the file in place."""
+        tmp = tempfile.mkdtemp(prefix="bomself-")
+
+        def rm():
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(rm)
+        # everything the check expects of a complete install, so it restores nothing
+        with open(os.path.join(tmp, "settings.json"), "wb") as f:
+            f.write(b"\xef\xbb\xbf" + json.dumps({"quality": "1080p"}).encode("utf-8"))
+        for bat in rr.APP_BATS:
+            with open(os.path.join(tmp, bat), "w", encoding="utf-8") as f:
+                f.write("@echo off\r\nrem RoyalRipper-bat-version: %s\r\n" % rr.VERSION)
+        for rel in rr.SHIPPED_FILES:
+            p = os.path.join(tmp, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("{}")
+        notes = []
+        rr.install_selfcheck(log=notes.append, base=tmp)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "settings.json.broken")))
+        self.assertFalse([n for n in notes if "didn't parse" in n])
+        self.assertEqual(rr._load_json(os.path.join(tmp, "settings.json"), {}),
+                         {"quality": "1080p"})
 
 
 class Fmp4TrackTests(unittest.TestCase):
