@@ -1,6 +1,6 @@
 ﻿# Royal Ripper
 
-**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.2.2.zip, 0/65 engines (clean)](https://www.virustotal.com/gui/file/147f59404154e151cc2b75ef3ce2af13f91e372fb6d5445441c406501c1653d8).
+**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.2.3.zip, 0/64 engines (clean)](https://www.virustotal.com/gui/file/4ab2c5e0237e3c8816966e5b2401307f04b41e563c429f2d89223e96db3820e8).
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
 Successor to the Rip Pack (formerly the Rip Pack, and before that MediaRipper). From 1.1.2, protected
