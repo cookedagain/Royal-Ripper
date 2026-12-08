@@ -1412,6 +1412,28 @@ class SevenTitleNumberingTests(unittest.TestCase):
         self.assertEqual(rr.seven_title_args("https://www.9now.com.au/some-show"), [])
 
 
+class SettingsDropTests(unittest.TestCase):
+    def test_a_retired_setting_is_skipped_quietly(self):
+        """1.2.0 wrote an nz_proxy entry into settings.json; 1.2.1 retired the NZ
+        machinery. load_settings must skip the unknown key (and it disappears when
+        the settings are next saved, since the save dumps only what was loaded)."""
+        old = rr.SETTINGS_FILE
+        self.addCleanup(setattr, rr, "SETTINGS_FILE", old)
+        tmp = tempfile.mkdtemp(prefix="setdrop-")
+
+        def rm():
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(rm)
+        rr.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+        with open(rr.SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"nz_proxy": "socks5://10.2.0.2:18163", "quality": "720p",
+                       "cfg_ver": rr.DEFAULTS["cfg_ver"]}, f)
+        s = rr.load_settings()
+        self.assertNotIn("nz_proxy", s)
+        self.assertEqual(s["quality"], "720p")
+
+
 class Fmp4TrackTests(unittest.TestCase):
     def setUp(self):
         self.init = _mk_init(track_id=1, iv_size=8)
