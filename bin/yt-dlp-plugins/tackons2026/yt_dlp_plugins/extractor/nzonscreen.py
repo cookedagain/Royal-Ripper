@@ -77,7 +77,6 @@ class NZOnScreenTackonIE(_BuiltInNZOSIE, plugin_name='tackons2026'):
                 continue
             lang = track.get('srclang') or 'en'
             subtitles.setdefault(lang, []).append({'url': track.get('src')})
-        self._sort_formats(formats)
         return {
             'id': str(meta.get('id') or bc_id),
             'display_id': display_id,
