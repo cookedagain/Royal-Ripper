@@ -1126,6 +1126,75 @@ class FetchResilienceTests(unittest.TestCase):
                           "https://l", b"challenge", {})
         self.assertEqual(len(calls), 1)  # a 403 is an answer - no retry
 
+    def test_post_licence_announces_retries_and_paces_with_the_given_wait(self):
+        saved_sleep = rr.time.sleep
+        self.addCleanup(setattr, rr.time, "sleep", saved_sleep)
+        naps, lines = [], []
+        rr.time.sleep = naps.append
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError("https://l", 502, "bad gateway", {},
+                                             io.BytesIO(b""))
+            return contextlib.nullcontext(self.FakeResp(200, [b"K"], {}))
+
+        self.patch_open(fake)
+        body, _ = rr._post_licence("https://l", b"c", {}, wait=0.01, log=lines.append)
+        self.assertEqual(body, b"K")
+        self.assertEqual(naps, [0.01, 0.01])  # paced with the caller's gap, not hard-coded
+        self.assertEqual(len(lines), 2)
+        self.assertIn("attempt 2 of 3", lines[0])
+        self.assertIn("attempt 3 of 3", lines[1])
+        self.assertIn("502", lines[0])  # the announcement says what happened
+
+    def test_post_licence_rides_a_deeper_net_when_asked(self):
+        """The hosted route passes tries=5: the TVNZ-era edge bursts outlasted the
+        default 3 tries x 1.5 s, and one unriden 502 burned a whole download attempt."""
+        saved_sleep = rr.time.sleep
+        self.addCleanup(setattr, rr.time, "sleep", saved_sleep)
+        rr.time.sleep = lambda s: None
+        calls = []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            raise urllib.error.HTTPError("https://l", 502, "bad gateway", {},
+                                         io.BytesIO(b""))
+
+        self.patch_open(fake)
+        lines = []
+        self.assertRaises(urllib.error.HTTPError, rr._post_licence,
+                          "https://l", b"c", {}, tries=5, wait=0.01, log=lines.append)
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(lines), 4)  # announced every retry, none after the last
+        self.assertIn("attempt 5 of 5", lines[-1])
+
+
+class NiceNameTests(unittest.TestCase):
+    def test_an_ascii_colon_keeps_its_colon_shape_via_the_full_width_one(self):
+        """Windows refuses ':' in a name, and nice_name used to space it away - so a
+        7plus title "Episode 5: Name" saved as "Episode 5 Name". The full-width colon
+        is legal in Windows names, so the readable shape survives (7plus writes its
+        titles that way itself)."""
+        self.assertEqual(rr.nice_name("Season 2 Episode 5: Name"),
+                         "Season 2 Episode 5： Name")
+        self.assertEqual(rr.nice_name("Fat Pizza： Back In Business"),
+                         "Fat Pizza： Back In Business")  # already full-width: untouched
+        self.assertEqual(rr.nice_name("Show: \"Y\" | Z?"),
+                         "Show： Y Z")  # the rest is still refused -> spaced
+        self.assertEqual(rr.nice_name("Show <X>: Y"),
+                         "Show X ： Y")  # a refused char right before the colon leaves its space
+        self.assertEqual(rr.nice_name("It\u2019s a: Test"), "It's a： Test")
+
+    def test_the_name_is_still_windows_safe(self):
+        got = rr.nice_name("A: B/C|D?E*F\"G<H>I\\J")
+        for ch in '<>:"/\\|?*':
+            self.assertNotIn(ch, got)
+        self.assertIn("\uff1a", got)
+        self.assertEqual(rr.nice_name(""), "")
+        self.assertEqual(rr.nice_name("CON"), "_CON")
+
 
 class SegmentDecryptTests(unittest.TestCase):
     """A rough CDN hands over complete-but-corrupt segment bodies that only fall

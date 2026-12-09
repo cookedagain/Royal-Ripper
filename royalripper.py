@@ -846,8 +846,12 @@ def with_outdir(path, outdir):
 
 
 def nice_name(text, limit=120):
-    """A readable file name: keeps spaces and punctuation, drops only what Windows refuses."""
-    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(text)).replace("\u2019", "'")
+    """A readable file name: keeps spaces and punctuation, drops only what Windows refuses.
+    An ASCII ':' is illegal in a Windows name, but instead of spacing it away the title's
+    "Episode 5: Name" shape keeps a colon via the full-width one, which Windows allows
+    (7plus writes its titles that way too)."""
+    t = str(text).replace(":", "\uff1a")
+    t = re.sub(r'[<>"\\/|?*\x00-\x1f]+', " ", t).replace("\u2019", "'")
     t = re.sub(r"\s+", " ", t).strip().rstrip(". ")[:limit].rstrip(". ")
     return "_" + t if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", t) else t
 
@@ -1812,10 +1816,13 @@ def _post(url, data, headers, timeout=30):
         return None
 
 
-def _post_licence(url, data, headers, timeout=30, tries=3):
+def _post_licence(url, data, headers, timeout=30, tries=3, wait=1.5, log=None):
     """POST a licence request, riding out the 502/503 bursts TVNZ+'s licence edge
     throws (a single bad gateway otherwise burns a whole device attempt). Returns
-    (body, content_type); raises the last error when it still won't answer."""
+    (body, content_type); raises the last error when it still won't answer.
+    The hosted route passes a deeper net (more tries, longer gaps) and a log, so a
+    minutes-long edge burst costs announced seconds inside each whole-download
+    attempt instead of a silent burn-through."""
     last = None
     for attempt in range(tries):
         try:
@@ -1828,7 +1835,10 @@ def _post_licence(url, data, headers, timeout=30, tries=3):
             last = e
         except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
             last = e
-        time.sleep(1.5)
+        if log and attempt < tries - 1:
+            log("The licence server didn't answer cleanly (%s) - trying again (attempt %d of %d)."
+                % (last, attempt + 2, tries))
+        time.sleep(wait)
     raise last if last is not None else RuntimeError("the licence server never answered")
 
 
@@ -2457,7 +2467,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             # service certificate first: the CDM signs against the server's certificate
             promise = 1
             try:
-                cert_body = _post_licence(licence_url, b"\x08\x04", headers)[0]
+                cert_body = _post_licence(licence_url, b"\x08\x04", headers,
+                                          tries=5, wait=2.0, log=log)[0]
             except Exception:
                 cert_body = None  # the route can proceed without the server cert
             cert = _signedmsg_cert(cert_body) if cert_body else None
@@ -2517,9 +2528,11 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                          {"Content-Type": "application/octet-stream",
                                           "User-Agent": BROWSER_UA})
                             if not body:
-                                body = _post_licence(licence_url, msg, headers)[0]
+                                body = _post_licence(licence_url, msg, headers,
+                                                     tries=5, wait=2.0, log=log)[0]
                         else:
-                            body = _post_licence(licence_url, msg, headers)[0]
+                            body = _post_licence(licence_url, msg, headers,
+                                                 tries=5, wait=2.0, log=log)[0]
                     except Exception as e:
                         done("The licence server didn't answer the browser's request (%s)." % e)
                         return None
