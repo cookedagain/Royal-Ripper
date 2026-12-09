@@ -92,6 +92,137 @@ class ProtectedSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:  # nothing usable -> (None, [])
             self.assertEqual(rr.protected_source_from_pages(tmp), (None, []))
 
+    def test_the_loose_finder_accepts_any_https_pair(self):
+        """A DRM title on iView/SBS carries its own manifest + licence hosts - the bolt
+        guard would turn the protected route away before it ever tried."""
+        loose = playback_object("https://iview-vod.akamaized.net/x/stream.mpd",
+                                "https://lic.iview.abc.net.au/widevine")
+        self.assertIsNone(rr._find_protected_source(loose))  # strict (default) keeps bolt only
+        self.assertEqual(rr._find_protected_source(loose, strict=False), loose)
+
+    def test_the_loose_finder_still_demands_https_and_a_licence(self):
+        for src, lic in (("http://iview-vod.akamaized.net/x.mpd", "https://l.example/wv"),
+                         ("https://iview-vod.akamaized.net/x.mpd", "http://l.example/wv")):
+            self.assertIsNone(rr._find_protected_source(
+                playback_object(src, lic), strict=False))
+
+    def test_the_page_scan_falls_back_to_the_loose_finder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = {"player": {"sources": [playback_object(
+                "https://sbs-vod.akamaized.net/x/manifest.mpd", "https://lic.sbs.com.au/wv")]}}
+            with open(os.path.join(tmp, "playback.json"), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            found, tt = rr.protected_source_from_pages(tmp)
+            self.assertEqual(found, data["player"]["sources"][0])
+            self.assertEqual(tt, [])
+
+
+class DrmSuspectTests(unittest.TestCase):
+    def test_extractor_error_text_opens_the_route(self):
+        self.assertTrue(rr.drm_suspect("ERROR: This video is DRM protected"))
+        self.assertTrue(rr.drm_suspect("widevine licence refused"))
+        self.assertTrue(rr.drm_suspect("ERROR: Requested format is not available"))
+
+    def test_ordinary_failures_do_not(self):
+        self.assertFalse(rr.drm_suspect(""))
+        self.assertFalse(rr.drm_suspect(None))
+        self.assertFalse(rr.drm_suspect("ERROR: unable to download webpage"))
+        self.assertFalse(rr.drm_suspect("no video could be found"))
+
+
+class SbsLdJsonTests(unittest.TestCase):
+    SHOW_PAGE = ('<html><script type="application/ld+json">{"mainEntity":{"@type":"TVSeries",'
+                 '"name":"Alone Australia","url":"https://www.sbs.com.au/ondemand/tv-series/alone-australia",'
+                 '"containsSeason":['
+                 '{"@type":"TVSeason","name":"Season 1","episode":['
+                 '{"@type":"TVEpisode","name":"The Drop",'
+                 '"url":"https://www.sbs.com.au/ondemand/tv-series/alone-australia/season-1/'
+                 'alone-australia-s1-ep1/2172633667829"},'
+                 '{"@type":"TVEpisode","name":"Fired Up",'
+                 '"url":"https://www.sbs.com.au/ondemand/tv-series/alone-australia/season-1/'
+                 'alone-australia-s1-ep2/2172633667830"}]},'
+                 '{"@type":"TVSeason","name":"Season 2","episode":['
+                 '{"@type":"TVEpisode","name":"Episode 1",'
+                 '"url":"https://www.sbs.com.au/ondemand/tv-series/alone-australia/season-2/'
+                 'alone-australia-s2-ep1/2314829379964"}]}]}}</script></html>')
+    UNSEASONED = ('<html><script type="application/ld+json">{"mainEntity":{"@type":"TVSeries",'
+                  '"name":"Insight","episode":['
+                  '{"@type":"TVEpisode","name":"The Big Picture",'
+                  '"url":"https://www.sbs.com.au/ondemand/tv-program/insight/2449014339963"},'
+                  '{"@type":"TVEpisode","name":"Short one",'
+                  '"url":"https://www.sbs.com.au/ondemand/tv-program/insight/2449"}]}}'
+                  '</script></html>')
+
+    def patch_open(self, fake):
+        saved = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", saved)
+        rr.open_site = fake
+
+    def patch_api(self, fake):
+        saved = rr._api_json
+        self.addCleanup(setattr, rr, "_api_json", saved)
+        rr._api_json = fake
+
+    def fake_page(self, body, calls):
+        def fake(req, timeout=15):
+            calls.append(req)
+            return contextlib.nullcontext(type("R", (), {
+                "read": lambda self: body.encode("utf-8"),
+                "headers": {}})())
+        return fake
+
+    def test_episodes_come_off_the_show_pages_ldjson(self):
+        """SBS retired the catalogue API (404) with their React site move - the show
+        page's ld+json carries the same season tree with the same mpx ids."""
+        calls, api_calls = [], []
+        self.patch_api(lambda *a, **k: api_calls.append(a) or (_ for _ in ()).throw(
+            AssertionError("the dead catalogue API was called")))
+        self.patch_open(self.fake_page(self.SHOW_PAGE, calls))
+        got = rr.sbs_episodes("tv-series", "alone-australia")
+        self.assertEqual(got, [
+            ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829"),
+            ("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830"),
+            ("Episode 1", "https://www.sbs.com.au/ondemand/video/2314829379964")])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(api_calls, [])  # never touches the retired API
+
+    def test_the_show_page_wants_the_full_browser_header_set(self):
+        calls = []
+        self.patch_api(lambda *a, **k: None)
+        self.patch_open(self.fake_page(self.SHOW_PAGE, calls))
+        rr.sbs_episodes("tv-series", "alone-australia")
+        lower = {k.lower(): v for k, v in calls[0].headers.items()}  # urllib title-cases
+        self.assertIn("user-agent", lower)
+        self.assertIn("accept", lower)
+        self.assertIn("accept-language", lower)
+        self.assertNotIn("accept-encoding", lower)  # urllib can't decompress brotli
+
+    def test_unseasoned_shows_list_their_episodes_too(self):
+        calls = []
+        self.patch_api(lambda *a, **k: None)
+        self.patch_open(self.fake_page(self.UNSEASONED, calls))
+        got = rr.sbs_episodes("tv-program", "insight")
+        # the short id fails the 10-14 digit guard; the real one stays
+        self.assertEqual(got, [("The Big Picture", "https://www.sbs.com.au/ondemand/video/2449014339963")])
+
+    def test_the_retired_catalogue_api_still_serves_as_the_fallback(self):
+        calls = []
+        self.patch_open(self.fake_page("<html><no ld+json here></html>", calls))
+
+        def fake_api(url, headers=None, timeout=20):
+            if "content-search" in url:
+                return {"items": [{"entityType": "TV_SERIES", "slug": "alone-australia",
+                                   "id": "f14d19b4-0000", "title": "Alone Australia"}]}
+            return {"seasons": [{"episodes": [
+                {"title": "The Drop", "mpxMediaID": 2172633667829},
+                {"title": "Fired Up", "mpxMediaID": 2172633667830}]}]}
+
+        self.patch_api(fake_api)
+        got = rr.sbs_episodes("tv-series", "alone-australia")
+        self.assertEqual(got, [
+            ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829"),
+            ("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830")])
+
 
 class SevenRenditionsTests(unittest.TestCase):
     def behaviour_url(self, behaviour):
