@@ -2410,6 +2410,16 @@ def _track_key_id(tenc_kid, granted, fallback):
     return fallback
 
 
+def _segment_retry_wait(e):
+    """How long the segment fetcher waits before its next whole-fetch try: a
+    403 is the CDN edge refusing the exit IP for a while (TVNZ+'s edge does it
+    after a burst of segment requests), so it gets real patience; a cut body
+    only needs a breath."""
+    if isinstance(e, urllib.error.HTTPError) and e.code == 403:
+        return 20.0
+    return 3.0
+
+
 def _decrypt_segment(body, track_id, iv_size, kid, cdm, host, kind, n,
                      refetch=None, log=None, tries=3):
     """Parse one media segment's samples and decrypt them in place, returning the
@@ -2712,7 +2722,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                     done("The %s stream's segment fetch didn't "
                                          "answer (%s) - trying the whole fetch "
                                          "again." % (trk["kind"], e))
-                                    time.sleep(3.0)
+                                    time.sleep(_segment_retry_wait(e))
                         with cond:
                             results[n] = b
                             cond.notify_all()
@@ -2803,7 +2813,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             shutil.rmtree(storage, ignore_errors=True)
 
 
-def hosted_download_retry(args, kw=None, attempts=3, wait=8, log=None, stop=None,
+def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=None,
                           clear=None):
     """hosted_download with one more net around the whole download.
 
@@ -2813,7 +2823,9 @@ def hosted_download_retry(args, kw=None, attempts=3, wait=8, log=None, stop=None
     operation timed out" after every retry - and then no route could finish the
     episode at all). So the whole download gets more spins: a rough patch costs
     minutes, not the episode. |args|/|kw| are hosted_download's arguments;
-    -> its result."""
+    -> its result. The spins sit 30s apart: TVNZ+'s edge 403s an exit IP for a
+    stretch after a burst of segment requests, and squeezing the attempts
+    together just spends licences inside the same weather."""
     kw = dict(kw or {})
     for n in range(attempts):
         if stop and stop():
