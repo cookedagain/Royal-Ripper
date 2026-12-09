@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -128,6 +129,74 @@ class DrmSuspectTests(unittest.TestCase):
         self.assertFalse(rr.drm_suspect(None))
         self.assertFalse(rr.drm_suspect("ERROR: unable to download webpage"))
         self.assertFalse(rr.drm_suspect("no video could be found"))
+
+
+class PlainRouteDrmFallbackTests(unittest.TestCase):
+    """A DRM-only title on a site with no recipe: the plain run fails with a DRM-shaped
+    error, then the pack's protected (Widevine) route takes over with a bare recipe dict."""
+
+    @staticmethod
+    def make_app(code=1, lines=("ERROR: [x] 1: This video is DRM protected",)):
+        calls = []
+
+        def fake_run_recipe(exe, iid, item, rec, login):
+            calls.append(rec)
+            return "Done", 0
+
+        app = SimpleNamespace(
+            stop_flag=False, items={}, q=SimpleNamespace(put=lambda *a: None),
+            log=lambda t: None, proc=None, item_lines=list(lines),
+            _run_ytdlp=lambda args, iid, o, title=None: (code, 1),
+            _run_recipe=fake_run_recipe)
+        return app, calls
+
+    def opts(self, **over):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        o = dict(rr.DEFAULTS, outdir=tmp)
+        o.update(over)
+        return o
+
+    def run_item(self, app, url, o):
+        return rr.App._run_item_with(app, "yt-dlp", "i1", {"url": url, "opts": o}, o, None)
+
+    def test_a_drm_failure_hands_the_item_to_the_protected_route(self):
+        app, calls = self.make_app()
+        result = self.run_item(app, "https://www.nzonscreen.com/title/shes-a-mod-1964", self.opts())
+        self.assertEqual(result, ("Done", 0))
+        self.assertEqual(calls, [(None, {"name": "the DRM route"})])
+
+    def test_non_drm_failures_download_the_plain_way_only(self):
+        app, calls = self.make_app(lines=("ERROR: unable to download webpage",))
+        result = self.run_item(app, "https://www.nzonscreen.com/title/shes-a-mod-1964", self.opts())
+        self.assertEqual(result, ("Failed", 1))
+        self.assertEqual(calls, [])
+
+    def test_the_fallback_stays_off_when_recipes_are_switched_off(self):
+        app, calls = self.make_app()
+        result = self.run_item(app, "https://www.nzonscreen.com/title/shes-a-mod-1964",
+                          self.opts(recipes=False))
+        self.assertEqual(result, ("Failed", 1))
+        self.assertEqual(calls, [])
+
+    def test_recipe_sites_keep_their_own_route(self):
+        app, calls = self.make_app()
+        url = "https://7plus.com.au/shows/some-show/ep1"
+        result = self.run_item(app, url, self.opts())
+        self.assertEqual(result, ("Done", 0))
+        self.assertEqual(calls, [rr.recipe_for(url)])
+
+    def test_a_protected_route_dead_end_reports_the_plain_failure(self):
+        app, calls = self.make_app()
+
+        def dead_end(exe, iid, item, rec, login):
+            calls.append(rec)
+            raise rr.RecipeFallback("couldn't read the page")
+
+        app._run_recipe = dead_end
+        result = self.run_item(app, "https://www.nzonscreen.com/title/shes-a-mod-1964", self.opts())
+        self.assertEqual(result, ("Failed", 1))
+        self.assertEqual(len(calls), 1)
 
 
 class SbsLdJsonTests(unittest.TestCase):

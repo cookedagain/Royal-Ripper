@@ -9781,6 +9781,20 @@ class App:
                 return self._run_item(exe, iid, item)
         if self.stop_flag:
             return "Stopped", errors
+        if code != 0 and not item.get("feed") and not rec and o["mode"] == "Video" \
+                and o.get("recipes", True) \
+                and drm_suspect("\n".join(self.item_lines or [])):
+            # A DRM-only title on a site with no recipe: the plain route can't pick a
+            # format, but the pack's protected (Widevine) route is site-agnostic - its
+            # page read, licence finder and browser-CDM download all work on any URL.
+            # A bare recipe dict keeps the site-specific bits (swaps, N_m3u8DL-RE) off.
+            self.log("This one is DRM-protected - trying the protected (Widevine) route.")
+            try:
+                return self._run_recipe(exe, iid, item,
+                                        (None, {"name": "the DRM route"}), login)
+            except RecipeFallback:
+                pass  # the protected route couldn't resolve this one either - the plain
+                      # failure above stands
         return ("Done" if code == 0 else "Failed"), errors
 
     def _run_ytdlp(self, args, iid, o, title=None):
