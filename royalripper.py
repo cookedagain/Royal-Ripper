@@ -1355,8 +1355,59 @@ def _hex_or_b64(value):
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).hex()
 
 
+WIDEVINE_KEYS_CACHE_FILE = os.path.join(BASE_DIR, "widevine-keys-cache.json")
+WIDEVINE_KEYS_CACHE_TTL = 2 * 3600  # content keys are stable per key id; short trust window anyway
+
+
+def widevine_keys_cached(pssh_b64):
+    """Banked KID:KEY lines covering EVERY key id the stream's pssh asks for, or None.
+
+    Granted keys are banked in widevine-keys-cache.json, keyed by content key id
+    (stable per id; entries are trusted for WIDEVINE_KEYS_CACHE_TTL). During a
+    licence-storm stretch, keys granted by ANY run - a download or a probe - let
+    every later protected download skip the licence server and go straight to
+    N_m3u8DL-RE's resumable download."""
+    try:
+        import base64
+        kids = _pssh_kids(base64.b64decode(pssh_b64))
+    except Exception:
+        return None
+    if not kids:
+        return None
+    try:
+        cache = _load_json(WIDEVINE_KEYS_CACHE_FILE, {}) or {}
+        now = time.time()
+        pairs = []
+        for kid in kids:
+            ent = cache.get(kid) or {}
+            if not (ent.get("key") and now - (ent.get("t") or 0) < WIDEVINE_KEYS_CACHE_TTL):
+                return None
+            pairs.append((kid, ent["key"]))
+        return "\n".join("%s:%s" % kv for kv in pairs)
+    except Exception:
+        return None
+
+
+def _bank_widevine_keys(keys):
+    """Merge granted kid:key pairs into the keys cache (see widevine_keys_cached)."""
+    if not keys:
+        return
+    try:
+        cache = _load_json(WIDEVINE_KEYS_CACHE_FILE, {}) or {}
+        now = time.time()
+        for kid, key in keys.items():
+            cache[kid] = {"key": key, "t": now}
+        _save_json(WIDEVINE_KEYS_CACHE_FILE, cache)
+    except Exception:
+        pass
+
+
 def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None):
     """Ask each bin\\widevine device for content keys. Returns a KID:KEY text block, or None."""
+    cached = widevine_keys_cached(pssh_b64)
+    if cached:
+        log("Widevine keys already banked from an earlier licence - no licence request needed.")
+        return cached
     origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
     referer = origin + "/"
     devices = widevine_devices()
@@ -1401,6 +1452,7 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
                         keys[k.kid.hex] = k.key.hex()
             if keys:
                 log("Widevine licence OK via %s (%d key(s))." % (name, len(keys)))
+                _bank_widevine_keys(keys)
                 return "\n".join("%s:%s" % kv for kv in keys.items())
             log("%s returned no content keys." % name)
         except Exception as e:
@@ -11007,30 +11059,41 @@ class App:
             if label == "N_m3u8DL-RE" or label == "protected stream":
                 code = None
                 if label == "protected stream":
-                    # the per-user route first: the user's own browser Widevine signs
-                    # the licence and decrypts every sample itself - no device files
-                    # needed. Device files (bin\widevine) stay as the fallback.
-                    status("Downloading (browser DRM)", pct="")
-                    got = hosted_download_retry(
-                        (pssh, licence, protected_src, mpd_text, url, work, best,
-                         self.log, status, lambda: self.stop_flag),
-                        kw={"extra_headers": prot.get("licence_headers"),
-                            "threads": frag_threads(o)},
-                        log=self.log, stop=lambda: self.stop_flag,
-                        clear=lambda: self._clear_work_video(work))
-                    if got:
-                        code = 0
+                    keys = widevine_keys_cached(pssh)
+                    if keys:
+                        # banked from an earlier licence grant: skip the browser route
+                        # (which re-signs every storm cycle and can't resume) and go
+                        # straight to the resumable downloader.
+                        self.log("Widevine keys banked from an earlier licence - going "
+                                 "straight to the resumable downloader.")
+                        keys_file = os.path.join(work, "widevine-keys.txt")
+                        with open(keys_file, "w", encoding="utf-8") as fh:
+                            fh.write(keys)
                     else:
-                        status("Getting keys", pct="")
-                        keys = widevine_keys(pssh, licence, self.log, url, prot.get("licence_headers"))
-                        if keys:
-                            keys_file = os.path.join(work, "widevine-keys.txt")
-                            with open(keys_file, "w", encoding="utf-8") as fh:
-                                fh.write(keys)
+                        # the per-user route first: the user's own browser Widevine signs
+                        # the licence and decrypts every sample itself - no device files
+                        # needed. Device files (bin\widevine) stay as the fallback.
+                        status("Downloading (browser DRM)", pct="")
+                        got = hosted_download_retry(
+                            (pssh, licence, protected_src, mpd_text, url, work, best,
+                             self.log, status, lambda: self.stop_flag),
+                            kw={"extra_headers": prot.get("licence_headers"),
+                                "threads": frag_threads(o)},
+                            log=self.log, stop=lambda: self.stop_flag,
+                            clear=lambda: self._clear_work_video(work))
+                        if got:
+                            code = 0
                         else:
-                            self.log("No Widevine keys for the protected stream (no device "
-                                     "file and the browser route didn't work).")
-                            code = 1
+                            status("Getting keys", pct="")
+                            keys = widevine_keys(pssh, licence, self.log, url, prot.get("licence_headers"))
+                            if keys:
+                                keys_file = os.path.join(work, "widevine-keys.txt")
+                                with open(keys_file, "w", encoding="utf-8") as fh:
+                                    fh.write(keys)
+                            else:
+                                self.log("No Widevine keys for the protected stream (no device "
+                                         "file and the browser route didn't work).")
+                                code = 1
                 if code is None:
                     if not nm:
                         self.log("N_m3u8DL-RE is needed to download a protected stream "

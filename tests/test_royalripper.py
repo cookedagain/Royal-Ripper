@@ -3897,5 +3897,82 @@ class CleanCdmTempTests(unittest.TestCase):
             rr.clean_cdm_temp()  # must not raise, must not touch anything
 
 
+class WidevineKeysCacheTests(unittest.TestCase):
+    """Granted keys are banked per content key id, so a licence-storm stretch
+    can't starve the resumable downloader: any grant covers later downloads."""
+
+    @staticmethod
+    def _pssh_b64(kids):
+        import base64 as b64
+        init = b"".join(
+            struct.pack(">I", 32 + 18) + b"pssh" + b"\x00" * 4 + b"\x00" * 16
+            + struct.pack(">I", 18) + b"\x12\x10" + bytes.fromhex(kid)
+            for kid in kids)
+        return b64.b64encode(init).decode()
+
+    def test_banked_keys_come_back_without_a_licence(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "cache.json")
+            kid, key = "ab" * 16, "cd" * 16
+            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+                rr._bank_widevine_keys({kid: key})
+                block = rr.widevine_keys_cached(self._pssh_b64([kid]))
+            self.assertEqual(block, "%s:%s" % (kid, key))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_widevine_keys_uses_the_cache_before_any_device(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "cache.json")
+            kid, key = "11" * 16, "22" * 16
+            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache), \
+                    mock.patch.object(rr, "widevine_devices", lambda: []):
+                rr._bank_widevine_keys({kid: key})
+                # with no device at all the old code returned None; the cache
+                # path must answer before the device loop is even reached
+                block = rr.widevine_keys(self._pssh_b64([kid]), "https://x/lic", lambda t: None)
+            self.assertEqual(block, "%s:%s" % (kid, key))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_expired_entries_dont_count(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "cache.json")
+            kid, key = "33" * 16, "44" * 16
+            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+                rr._bank_widevine_keys({kid: key})
+                rr._save_json(cache, {kid: {"key": key, "t": time.time() - rr.WIDEVINE_KEYS_CACHE_TTL - 10}})
+                self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64([kid])))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_partly_banked_stream_still_asks_for_a_licence(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "cache.json")
+            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+                rr._bank_widevine_keys({"55" * 16: "66" * 16})
+                # the stream asks for two kids, only one is banked
+                self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64(["55" * 16, "77" * 16])))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_banking_merges_and_never_loses_old_entries(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "cache.json")
+            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+                rr._bank_widevine_keys({"88" * 16: "99" * 16})
+                rr._bank_widevine_keys({"aa" * 16: "bb" * 16})
+                saved = rr._load_json(cache, {})
+            self.assertEqual(sorted(saved), sorted(["88" * 16, "aa" * 16]))
+            self.assertEqual(saved["88" * 16]["key"], "99" * 16)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
