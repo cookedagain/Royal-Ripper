@@ -3974,5 +3974,88 @@ class WidevineKeysCacheTests(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class TvnzEdgeTokenRetryTests(unittest.TestCase):
+    """The play-ticket fetch used to be a single shot - one tunnel cut skipped
+    the whole TVNZ+ recipe (pass-15). It now gets the same 3-try patience as
+    every other call in the chain."""
+
+    @staticmethod
+    def _ctx(n_failures, calls):
+        class R:
+            def read(self):
+                return b'{"access_token": "tok"}'
+
+        class C:
+            def __enter__(self):
+                return R()
+
+            def __exit__(self, *a):
+                return False
+
+        def open_site(req, timeout=None):
+            calls.append(req)
+            if len(calls) <= n_failures:
+                raise OSError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred "
+                              "in violation of protocol (_ssl.c:1082)")
+            return C()
+
+        return open_site
+
+    @staticmethod
+    def _patched(calls):
+        posts = []
+
+        def tvnz_post(url, body, headers=None):
+            posts.append(url)
+            if "getEntitlements" in url:
+                return {"GetEntitlementsResponseMessage": {"ovatToken": "ovat"}}
+            if "register" in url:
+                return {"data": {"deviceId": "dev", "secret": "sec"}}
+            return {"data": {"contentUrl": "https://x/manifest.mpd",
+                             "licenseUrl": "https://x/lic"}}
+
+        return {
+            "_tvnz_tokens": lambda: {"accessToken": "at", "contactID": "c"},
+            "_tvnz_post": tvnz_post,
+            "_tvnz_device_jwt": lambda device_id, secret: "jwt",
+        }
+
+    def test_one_tunnel_cut_no_longer_skips_the_recipe(self):
+        d = tempfile.mkdtemp()
+        try:
+            calls, posts = [], []
+            with mock.patch.object(rr, "open_site", self._ctx(1, calls)), \
+                    mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
+                    mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
+                    mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
+                    mock.patch.object(rr, "TVNZ_DEVICE_FILE", os.path.join(d, "dev.json")):
+                play = rr.tvnz_authorize("some-episode")
+            self.assertEqual(play.get("edgeToken"), "tok")
+            self.assertEqual(len(calls), 2)  # cut once, then through
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_three_cuts_still_raise_the_play_ticket_error(self):
+        d = tempfile.mkdtemp()
+        try:
+            calls, posts = [], []
+            with mock.patch.object(rr, "open_site", self._ctx(3, calls)), \
+                    mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
+                    mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
+                    mock.patch.object(rr, "TVNZ_DEVICE_FILE", os.path.join(d, "dev.json")):
+                with self.assertRaises(rr.NZError) as ctx:
+                    rr.tvnz_authorize("some-episode")
+            self.assertIn("play ticket", str(ctx.exception))
+            self.assertEqual(len(calls), 3)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_ssl_eof_counts_as_a_network_hiccup(self):
+        text = ("TVNZ+'s play service didn't hand out a play ticket "
+                "(<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred "
+                "in violation of protocol (_ssl.c:1082)>)")
+        self.assertTrue(rr.NET_RETRY_TEXT.search(text))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

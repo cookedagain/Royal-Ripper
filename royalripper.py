@@ -910,7 +910,8 @@ FILELOCK_TEXT = re.compile(r"being used by another process|winerror 32|permissio
 NET_RETRY_TEXT = re.compile(r"timed out|timeout|connection reset|connection refused|"
                             r"unable to download webpage|temporary failure|getaddrinfo failed|"
                             r"http error 5\d\d|remote end closed|no connection could be made|"
-                            r"winerror 10054|winerror 10060|network is down", re.I)
+                            r"winerror 10054|winerror 10060|network is down|"
+                            r"ssl:|eof occurred in violation of protocol|unexpected eof", re.I)
 SBS_REGISTERED_TEXT = re.compile(r"only available for registered users", re.I)
 
 
@@ -5163,11 +5164,20 @@ def tvnz_authorize(content_id, log=lambda t: None):
         "scope": "offline openid"}).encode(),
         headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
                  "User-Agent": BROWSER_UA})
-    try:
-        with open_site(token_req, timeout=30) as r:
-            edge_token = json.loads(r.read().decode())["access_token"]
-    except Exception as e:
-        raise NZError("TVNZ+'s play service didn't hand out a play ticket (%s)" % e)
+    edge_token = None
+    err = None
+    for attempt in range(3):  # the NZ tunnel hangs up mid-call now and then
+        err = None
+        try:
+            with open_site(token_req, timeout=30) as r:
+                edge_token = json.loads(r.read().decode())["access_token"]
+            break
+        except Exception as e:
+            err = e
+            if attempt < 2:
+                time.sleep(1.5)
+    if not edge_token:
+        raise NZError("TVNZ+'s play service didn't hand out a play ticket (%s)" % err)
     import uuid
     device = _load_json(TVNZ_DEVICE_FILE, {}) or {}
     device_id, secret = device.get("deviceId") or "", device.get("secret") or ""
