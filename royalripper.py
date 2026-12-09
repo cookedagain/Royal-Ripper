@@ -1293,7 +1293,8 @@ def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
     text = mpd_text
     if not text:
         referer = origin_of(page_url) or "https://7plus.com.au/"
-        for attempt in range(3):  # some CDNs (TVNZ+'s) hang up mid-manifest now and then
+        nz = nz_proxy_for(manifest_url)  # with the NZ connection set, a 403 is the
+        for attempt in range(10):        # request slipping out mid-flap, not a verdict
             try:
                 req = urllib.request.Request(manifest_url, headers={"User-Agent": BROWSER_UA,
                                                                     "Referer": referer})
@@ -1301,15 +1302,15 @@ def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
                     text = r.read().decode("utf-8", "replace")
                 break
             except urllib.error.HTTPError as e:
-                if 400 <= e.code < 500:  # a definitive answer - retrying won't change it
+                if 400 <= e.code < 500 and not (e.code == 403 and nz):
+                    return None, [], ""  # a definitive answer - retrying won't change it
+                if attempt == 9:
                     return None, [], ""
-                if attempt == 2:
-                    return None, [], ""
-                time.sleep(1)
+                time.sleep(3)
             except Exception:
-                if attempt == 2:
+                if attempt == 9:
                     return None, [], ""
-                time.sleep(1)
+                time.sleep(3)
     import base64
     wv = None
     for cand in re.finditer(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text):
@@ -10794,6 +10795,10 @@ class App:
             if pheights:
                 heights = pheights
             if not pssh:
+                if not mpd_text:
+                    self.log("The stream's manifest didn't come through the NZ connection "
+                             "- try the download again.")
+                    return "Failed", 0, "the manifest didn't come through"
                 self.log("The protected stream carries no DRM init data (PSSH) - can't ask for a licence.")
                 return "Failed", 0, "DRM-protected, no PSSH"
             licence = prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"]
