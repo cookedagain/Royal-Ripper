@@ -1326,6 +1326,24 @@ def mpd_pssh_and_heights(manifest_url, page_url=None, mpd_text=None):
     m = wv or re.search(r"<cenc:pssh[^>]*>([^<]+)</cenc:pssh>", text) \
         or re.search(r"<pssh[^>]*>([^<]+)</pssh>", text, re.I)
     heights = sorted({int(h) for h in re.findall(r'<Representation[^>]+height="(\d+)"', text)}, reverse=True)
+    if m is None:
+        # Newer manifests (TVNZ+'s since late 2026) carry no init data at all - just the
+        # key ids in cenc:default_KID attributes, the init data itself living in the
+        # segments. A Widevine pssh box listing those key ids asks the licence server
+        # for exactly the same keys.
+        kids = []
+        for kid in re.findall(r'cenc:default_KID="\s*([0-9a-fA-F-]{32,36})\s*"', text):
+            try:
+                raw = bytes.fromhex(kid.replace("-", ""))
+            except ValueError:
+                continue
+            if len(raw) == 16 and raw not in kids:
+                kids.append(raw)
+        if kids:
+            data = b"".join(b"\x12\x10" + k for k in kids[:8])
+            box = (len(data) + 32).to_bytes(4, "big") + b"pssh" + b"\x00\x00\x00\x00" \
+                + WV_PSSH_SYSID + len(data).to_bytes(4, "big") + data
+            return base64.b64encode(box).decode("ascii"), heights, text
     return (m.group(1).strip() if m else None), heights, text
 
 def _hex_or_b64(value):
@@ -1431,6 +1449,7 @@ _CDM_CANDIDATES = [
 _CDM_PROVISION_URL = ("https://www.googleapis.com/certificateprovisioning/v1/deviceprovision/"
                       "videoplayerprovisioning")
 _cdm_lock = threading.Lock()
+_cdm_init_lock = threading.Lock()
 _cdm_module_ready = [False]
 _cdm_dlls = {}
 
@@ -2338,6 +2357,58 @@ def _cdm_decrypt_raw(cdm, host, kid, sample, iv, ranges, seq=0):
     return plain
 
 
+def _main_video_track(vids):
+    """The video adaptation set to download: the one whose best rendition is the
+    tallest. TVNZ+ splits its ladder across two 'main' sets - the SD rungs and
+    the HD ones - so the first video set isn't necessarily the good one."""
+    return max(vids, key=lambda t: max(r[1] for r in t["reps"]))
+
+
+def _pssh_kids(init_data):
+    """The key ids a Widevine pssh box asks for, as hex - the manifest's
+    cenc:default_KIDs when the box was built from them, the packager's own
+    otherwise. The CDM session holds a key for every id the box carries."""
+    out, pos = [], 0
+    try:
+        while pos + 32 <= len(init_data):
+            (size,) = struct.unpack(">I", init_data[pos:pos + 4])
+            if size < 32 or pos + size > len(init_data) \
+                    or init_data[pos + 4:pos + 8] != b"pssh":
+                break
+            (dlen,) = struct.unpack(">I", init_data[pos + 28:pos + 32])
+            data = init_data[pos + 32:min(pos + 32 + dlen, pos + size, len(init_data))]
+            q = 0
+            while q + 18 <= len(data):
+                if data[q] == 0x12 and data[q + 1] == 16:
+                    kid = data[q + 2:q + 18].hex()
+                    if kid not in out:
+                        out.append(kid)
+                    q += 18
+                else:
+                    break
+            pos += size
+    except Exception:
+        pass
+    return out
+
+
+def _track_key_id(tenc_kid, granted, fallback):
+    """Which of the licence's granted keys belongs to a track.
+
+    The tenc kid the init segment carries can sit a couple of bytes off (7plus writes
+    a shifted one) or ride an odd two-byte header (TVNZ+'s 2026 manifests), and one
+    title can carry several keys (TVNZ+ gives its video and audio streams different
+    key ids), so match the licence's granted key ids against the id the box does
+    carry and fall back to the first granted key when nothing fits."""
+    clean = (tenc_kid or "").replace("-", "").lower()
+    for k in granted:
+        if not isinstance(k, str) or len(k) != 32:
+            continue
+        if k == clean or (len(clean) >= 4 and k.startswith(clean[4:])):
+            return bytes.fromhex(k)
+    return fallback
+
+
 def _decrypt_segment(body, track_id, iv_size, kid, cdm, host, kind, n,
                      refetch=None, log=None, tries=3):
     """Parse one media segment's samples and decrypt them in place, returning the
@@ -2418,7 +2489,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
     auds = [t for t in tracks["tracks"] if t["kind"] == "audio"]
     if not vids or not auds:
         return None
-    vtrack, atrack = vids[0], auds[0]
+    vtrack = _main_video_track(vids)
     # TVNZ+ lists the audio-description service first - the show's own sound is main
     mains = [t for t in auds if t.get("role") != "description"]
     atrack = (mains or auds)[0]
@@ -2447,23 +2518,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
         return None
     label, dll_path = sources[0]
 
-    with _cdm_lock:
-        storage = None
-        cdm = None
-        vfrag = afrag = merged = None
-        ok = False
-        try:
-            log("Trying your installed browser's Widevine (%s widevinecdm): it signs the "
-                "licence and decrypts the stream itself ..." % label)
-            storage = tempfile.mkdtemp(prefix="rr-cdm-")
-            import base64
-            init_data = base64.b64decode(pssh_b64)
-            origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
-            headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
-                       "Origin": origin, "Referer": origin + "/"}
-            headers.update(extra_headers or {})
-            deadline = time.time() + 120
-
+    try:
+        with _cdm_init_lock:  # module init is once-per-process; the downloads themselves overlap
             if dll_path not in _cdm_dlls:
                 _cdm_dlls[dll_path] = ctypes.CDLL(dll_path)
             dll = _cdm_dlls[dll_path]
@@ -2472,254 +2528,278 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                 _cdm_module_ready[0] = True
             dll.CreateCdmInstance.restype = c_void_p
             dll.CreateCdmInstance.argtypes = [c_int, c_char_p, c_uint, c_void_p, c_void_p]
+    except Exception:
+        return None  # a broken CDM install costs this route, not the download
+    storage = None
+    cdm = None
+    vfrag = afrag = merged = None
+    ok = False
+    try:
+        log("Trying your installed browser's Widevine (%s widevinecdm): it signs the "
+            "licence and decrypts the stream itself ..." % label)
+        storage = tempfile.mkdtemp(prefix="rr-cdm-")
+        import base64
+        init_data = base64.b64decode(pssh_b64)
+        asked = _pssh_kids(init_data)
+        origin = (origin_of(page_url) or "https://7plus.com.au/").rstrip("/")
+        headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
+                   "Origin": origin, "Referer": origin + "/"}
+        headers.update(extra_headers or {})
+        deadline = time.time() + 120
 
-            host = _BrowserCdmHost(storage)
-            get_host = CFUNCTYPE(c_void_p, c_int, c_void_p)(host.get_cdm_host)
-            for ver in (11, 12, 10):  # 11: the layout every step here is proven against
-                cdm = dll.CreateCdmInstance(ver, b"com.widevine.alpha", 18, get_host, None)
-                if cdm:
-                    break
-            if not cdm:
-                done("The browser's Widevine CDM refused to start, so its route is out.")
-                return None
-            host.cdm = c_void_p(cdm)
-            _vt_call(cdm, 0, None, [c_void_p, c_bool, c_bool, c_bool], cdm, True, True, False)
-            while host.initialized is None and time.time() < deadline:
-                host.event.wait(0.5)
-                host.event.clear()
-            if host.initialized is not True:
-                done("The browser's Widevine CDM didn't initialise (it may be busy).")
-                return None
+        host = _BrowserCdmHost(storage)
+        get_host = CFUNCTYPE(c_void_p, c_int, c_void_p)(host.get_cdm_host)
+        for ver in (11, 12, 10):  # 11: the layout every step here is proven against
+            cdm = dll.CreateCdmInstance(ver, b"com.widevine.alpha", 18, get_host, None)
+            if cdm:
+                break
+        if not cdm:
+            done("The browser's Widevine CDM refused to start, so its route is out.")
+            return None
+        host.cdm = c_void_p(cdm)
+        _vt_call(cdm, 0, None, [c_void_p, c_bool, c_bool, c_bool], cdm, True, True, False)
+        while host.initialized is None and time.time() < deadline:
+            host.event.wait(0.5)
+            host.event.clear()
+        if host.initialized is not True:
+            done("The browser's Widevine CDM didn't initialise (it may be busy).")
+            return None
 
-            # service certificate first: the CDM signs against the server's certificate
-            promise = 1
-            try:
-                cert_body = _post_licence(licence_url, b"\x08\x04", headers,
-                                          tries=5, wait=2.0, log=log)[0]
-            except Exception:
-                cert_body = None  # the route can proceed without the server cert
-            cert = _signedmsg_cert(cert_body) if cert_body else None
-            if cert:
-                promise += 1
-                buf = (c_ubyte * len(cert)).from_buffer_copy(cert)
-                _vt_call(cdm, 2, None, [c_void_p, c_uint, c_void_p, c_uint],
-                         cdm, promise, cast(buf, c_void_p), len(cert))
-                t0 = time.time()
-                while time.time() - t0 < 10:
-                    host.event.wait(0.5)
-                    host.event.clear()
-                    with host.lock:
-                        if any(p == promise for p, *_ in host.rejects):
-                            break
-                        if promise in host.resolved:
-                            break
-
-            # create the session; CDM headers reordered InitDataType across versions,
-            # so probe the orderings live (temporary sessions first: nothing written back)
-            init = (c_ubyte * len(init_data)).from_buffer_copy(init_data)
-            won = None
-            for itype, stype, why in ((0, 0, "cenc"), (1, 0, "cenc-old"),
-                                      (0, 1, "cenc/persistent"), (1, 1, "cenc-old/persistent")):
-                promise += 1
-                _vt_call(cdm, 3, None, [c_void_p, c_uint, c_uint, c_uint, c_void_p, c_uint],
-                         cdm, promise, stype, itype, cast(init, c_void_p), len(init_data))
-                t0, got = time.time(), False
-                while time.time() - t0 < 10:
-                    host.event.wait(0.5)
-                    host.event.clear()
-                    with host.lock:
-                        if any(p == promise for p, *_ in host.rejects):
-                            break
-                        if host.messages:
-                            got = True
-                            break
-                if got:
-                    won = why
-                    break
-            if not won:
-                done("The browser's Widevine CDM wouldn't take the stream's protection init data.")
-                trace_tail()
-                return None
-
-            # answer the CDM's messages: certificate requests, the licence challenge,
-            # and any individualization (via Google's provisioning endpoint)
-            while time.time() < deadline:
+        # service certificate first: the CDM signs against the server's certificate
+        promise = 1
+        try:
+            cert_body = _post_licence(licence_url, b"\x08\x04", headers,
+                                      tries=5, wait=2.0, log=log)[0]
+        except Exception:
+            cert_body = None  # the route can proceed without the server cert
+        cert = _signedmsg_cert(cert_body) if cert_body else None
+        if cert:
+            promise += 1
+            buf = (c_ubyte * len(cert)).from_buffer_copy(cert)
+            _vt_call(cdm, 2, None, [c_void_p, c_uint, c_void_p, c_uint],
+                     cdm, promise, cast(buf, c_void_p), len(cert))
+            t0 = time.time()
+            while time.time() - t0 < 10:
                 host.event.wait(0.5)
                 host.event.clear()
                 with host.lock:
-                    msgs, host.messages = host.messages, []
-                for sid, mtype, msg in msgs:
-                    try:
-                        if mtype == host.MSG_INDIVIDUALIZATION:
-                            body = _post(_CDM_PROVISION_URL, msg,
-                                         {"Content-Type": "application/octet-stream",
-                                          "User-Agent": BROWSER_UA})
-                            if not body:
-                                body = _post_licence(licence_url, msg, headers,
-                                                     tries=5, wait=2.0, log=log)[0]
-                        else:
+                    if any(p == promise for p, *_ in host.rejects):
+                        break
+                    if promise in host.resolved:
+                        break
+
+        # create the session; CDM headers reordered InitDataType across versions,
+        # so probe the orderings live (temporary sessions first: nothing written back)
+        init = (c_ubyte * len(init_data)).from_buffer_copy(init_data)
+        won = None
+        for itype, stype, why in ((0, 0, "cenc"), (1, 0, "cenc-old"),
+                                  (0, 1, "cenc/persistent"), (1, 1, "cenc-old/persistent")):
+            promise += 1
+            _vt_call(cdm, 3, None, [c_void_p, c_uint, c_uint, c_uint, c_void_p, c_uint],
+                     cdm, promise, stype, itype, cast(init, c_void_p), len(init_data))
+            t0, got = time.time(), False
+            while time.time() - t0 < 10:
+                host.event.wait(0.5)
+                host.event.clear()
+                with host.lock:
+                    if any(p == promise for p, *_ in host.rejects):
+                        break
+                    if host.messages:
+                        got = True
+                        break
+            if got:
+                won = why
+                break
+        if not won:
+            done("The browser's Widevine CDM wouldn't take the stream's protection init data.")
+            trace_tail()
+            return None
+
+        # answer the CDM's messages: certificate requests, the licence challenge,
+        # and any individualization (via Google's provisioning endpoint)
+        while time.time() < deadline:
+            host.event.wait(0.5)
+            host.event.clear()
+            with host.lock:
+                msgs, host.messages = host.messages, []
+            for sid, mtype, msg in msgs:
+                try:
+                    if mtype == host.MSG_INDIVIDUALIZATION:
+                        body = _post(_CDM_PROVISION_URL, msg,
+                                     {"Content-Type": "application/octet-stream",
+                                      "User-Agent": BROWSER_UA})
+                        if not body:
                             body = _post_licence(licence_url, msg, headers,
                                                  tries=5, wait=2.0, log=log)[0]
-                    except Exception as e:
-                        done("The licence server didn't answer the browser's request (%s)." % e)
-                        return None
-                    if not body:
-                        done("The licence server didn't answer the browser's request.")
-                        return None
-                    resp = (c_ubyte * len(body)).from_buffer_copy(body)
-                    promise += 1  # fresh promise: the previous one is already resolved
-                    _vt_call(cdm, 5, None, [c_void_p, c_uint, c_char_p, c_uint, c_void_p, c_uint],
-                             cdm, promise, sid.encode("utf-8"), len(sid),
-                             cast(resp, c_void_p), len(body))
-                if host.keys_ok:
-                    break
-            if not host.keys_ok:
-                done("The browser's Widevine signed the request but no keys came back.")
-                trace_tail()
-                return None
-            if not host.key_ids:
-                done("The licence came back without any content keys.")
-                return None
-            done("Your browser's Widevine (%s) signed the licence - decrypting the "
-                 "stream with it." % label)
-            kid = bytes.fromhex(host.key_ids[0])  # the licence's key id is the one that decrypts
-
-            # ---- the segments: fetch, parse, decrypt every sample, write clear fMP4 ----
-            v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/", log=done)
-            a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/", log=done)
-            vinfo, ainfo = _init_track(v_init, b"encv"), _init_track(a_init, b"enca")
-            for label, info in (("video", vinfo), ("audio", ainfo)):
-                tkid = (info[2] or "").replace("-", "").lower()
-                if tkid and tkid != kid.hex():
-                    done("Note: the %s stream's key id is %s but the licence granted %s."
-                         % (label, tkid, kid.hex()))
-            vfrag = os.path.join(work, "video.hfrag.mp4")
-            afrag = os.path.join(work, "audio.hfrag.mp4")
-            total = float(vcount + acount)
-            done_n = [0]
-
-            def prog():
-                if status:
-                    status("Downloading", pct="%.1f%%" % (100.0 * done_n[0] / total))
-
-            for frag, raw, info, track, rid, count in (
-                    (vfrag, v_init, vinfo, vtrack, vrep[0], vcount),
-                    (afrag, a_init, ainfo, atrack, arep[0], acount)):
-                with open(frag, "wb") as f:
-                    f.write(_clear_init(raw))
-                    pending = queue.Queue(maxsize=8)
-                    got, cv = {}, threading.Condition()
-
-                    def fetcher(pend=pending, results=got, cond=cv, trk=track, r_id=rid):
-                        while True:
-                            n = pend.get()
-                            if n is None:
-                                break
-                            b = None
-                            for try2 in range(3):  # the tunnel cuts long bodies often
-                                try:                # enough that one more whole-fetch
-                                    if trk.get("times"):  # spin is worth it
-                                        url = _dash_url(trk, r_id, time_val=trk["times"][n])
-                                    else:
-                                        url = _dash_url(trk, r_id, trk["start"] + n)
-                                    b = _fetch_bytes(url, origin + "/", timeout=90,
-                                                     log=done)
-                                    break
-                                except Exception as e:
-                                    b = e
-                                    if try2 < 2:
-                                        done("The %s stream's segment fetch didn't "
-                                             "answer (%s) - trying the whole fetch "
-                                             "again." % (trk["kind"], e))
-                                        time.sleep(3.0)
-                            with cond:
-                                results[n] = b
-                                cond.notify_all()
-
-                    threads = [threading.Thread(target=fetcher, daemon=True) for _ in range(4)]
-                    for th in threads:
-                        th.start()
-                    try:
-                        for n in range(count):
-                            if stopped():
-                                return None
-                            pending.put(n)  # blocks at maxsize: prefetch stays bounded
-                            with cv:
-                                end = time.time() + 600  # a segment may need several
-                                while n not in got and time.time() < end:  # retried fetches
-                                    if stopped():
-                                        return None
-                                    cv.wait(1.0)
-                                r = got.pop(n, None)
-                            if r is None:
-                                raise RuntimeError("the %s stream's segment %d didn't arrive"
-                                                   % (track["kind"], n))
-                            if isinstance(r, Exception):
-                                if n >= count - 1 and isinstance(r, urllib.error.HTTPError) \
-                                        and getattr(r, "code", 0) == 404:
-                                    break  # the CDN says the stream ends here
-                                raise RuntimeError("the %s stream's segment %d didn't download "
-                                                   "(%s)" % (track["kind"], n, r))
-                            def refetch(n=n):
-                                if track.get("times"):
-                                    url = _dash_url(track, rid, time_val=track["times"][n])
-                                else:
-                                    url = _dash_url(track, rid, track["start"] + n)
-                                return _fetch_bytes(url, origin + "/", timeout=90, log=done)
-                            f.write(_decrypt_segment(r, info[0], info[1], kid, cdm, host,
-                                                     track["kind"], n, refetch, log=done))
-                            done_n[0] += 1
-                            prog()
-                    finally:
-                        for th in threads:
-                            pending.put(None)
-
-            merged = os.path.join(work, "video.mp4")
-            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                                "-i", vfrag, "-i", afrag, "-c", "copy", merged],
-                               capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=1800, creationflags=NO_WINDOW)
-            if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
-                raise RuntimeError("ffmpeg couldn't merge the decrypted streams: %s"
-                                   % ((r.stderr.strip().splitlines() or ["?"])[-1]))
-            ok = True
-            done("Downloaded and decrypted with your browser's Widevine (%s)." % label)
-            return [merged]
-        except Exception as e:
-            try:
-                done("The browser route didn't work: %s" % e)
-                if host:
-                    trace_tail()
-            except Exception:
-                pass
+                    else:
+                        body = _post_licence(licence_url, msg, headers,
+                                             tries=5, wait=2.0, log=log)[0]
+                except Exception as e:
+                    done("The licence server didn't answer the browser's request (%s)." % e)
+                    return None
+                if not body:
+                    done("The licence server didn't answer the browser's request.")
+                    return None
+                resp = (c_ubyte * len(body)).from_buffer_copy(body)
+                promise += 1  # fresh promise: the previous one is already resolved
+                _vt_call(cdm, 5, None, [c_void_p, c_uint, c_char_p, c_uint, c_void_p, c_uint],
+                         cdm, promise, sid.encode("utf-8"), len(sid),
+                         cast(resp, c_void_p), len(body))
+            if host.keys_ok:
+                break
+        if not host.keys_ok:
+            done("The browser's Widevine signed the request but no keys came back.")
+            trace_tail()
             return None
-        finally:
-            try:
-                if cdm and host:
-                    with host.lock:
-                        host.closing = True
-                    for tmr in list(host.timers):
-                        tmr.cancel()
-                    sid = host.session_id or ""
-                    if sid:
-                        _vt_call(cdm, 6, None, [c_void_p, c_uint, c_char_p, c_uint],
-                                 cdm, 99, sid.encode("utf-8"), len(sid))
-                    _vt_call(cdm, 19, None, [c_void_p], cdm)  # Destroy
-            except Exception:
-                pass
-            for p in (vfrag, afrag):
-                if p:
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-            if not ok and merged:
+        if not host.key_ids:
+            done("The licence came back without any content keys.")
+            return None
+        done("Your browser's Widevine (%s) signed the licence - decrypting the "
+             "stream with it." % label)
+        kid = bytes.fromhex(host.key_ids[0])  # the licence's key id is the one that decrypts
+
+        # ---- the segments: fetch, parse, decrypt every sample, write clear fMP4 ----
+        v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/", log=done)
+        a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/", log=done)
+        vinfo, ainfo = _init_track(v_init, b"encv"), _init_track(a_init, b"enca")
+        # the licence grants every key the box asked for, but the CDM's keys-change
+        # list only ever reads its first entry back cleanly - so the ids the box
+        # itself carries count as granted too
+        pool = list(host.key_ids) + [k for k in asked if k not in host.key_ids]
+        v_kid = _track_key_id(vinfo[2], pool, kid)
+        a_kid = _track_key_id(ainfo[2], pool, kid)
+        for label, info in (("video", vinfo), ("audio", ainfo)):
+            tkid = (info[2] or "").replace("-", "").lower()
+            if tkid and tkid != kid.hex():
+                done("Note: the %s stream's key id is %s but the licence granted %s."
+                     % (label, tkid, kid.hex()))
+        vfrag = os.path.join(work, "video.hfrag.mp4")
+        afrag = os.path.join(work, "audio.hfrag.mp4")
+        total = float(vcount + acount)
+        done_n = [0]
+
+        def prog():
+            if status:
+                status("Downloading", pct="%.1f%%" % (100.0 * done_n[0] / total))
+
+        for frag, raw, info, track, rid, count, t_kid in (
+                (vfrag, v_init, vinfo, vtrack, vrep[0], vcount, v_kid),
+                (afrag, a_init, ainfo, atrack, arep[0], acount, a_kid)):
+            with open(frag, "wb") as f:
+                f.write(_clear_init(raw))
+                pending = queue.Queue(maxsize=8)
+                got, cv = {}, threading.Condition()
+
+                def fetcher(pend=pending, results=got, cond=cv, trk=track, r_id=rid):
+                    while True:
+                        n = pend.get()
+                        if n is None:
+                            break
+                        b = None
+                        for try2 in range(3):  # the tunnel cuts long bodies often
+                            try:                # enough that one more whole-fetch
+                                if trk.get("times"):  # spin is worth it
+                                    url = _dash_url(trk, r_id, time_val=trk["times"][n])
+                                else:
+                                    url = _dash_url(trk, r_id, trk["start"] + n)
+                                b = _fetch_bytes(url, origin + "/", timeout=90,
+                                                 log=done)
+                                break
+                            except Exception as e:
+                                b = e
+                                if try2 < 2:
+                                    done("The %s stream's segment fetch didn't "
+                                         "answer (%s) - trying the whole fetch "
+                                         "again." % (trk["kind"], e))
+                                    time.sleep(3.0)
+                        with cond:
+                            results[n] = b
+                            cond.notify_all()
+
+                threads = [threading.Thread(target=fetcher, daemon=True) for _ in range(4)]
+                for th in threads:
+                    th.start()
                 try:
-                    os.remove(merged)
+                    for n in range(count):
+                        if stopped():
+                            return None
+                        pending.put(n)  # blocks at maxsize: prefetch stays bounded
+                        with cv:
+                            end = time.time() + 600  # a segment may need several
+                            while n not in got and time.time() < end:  # retried fetches
+                                if stopped():
+                                    return None
+                                cv.wait(1.0)
+                            r = got.pop(n, None)
+                        if r is None:
+                            raise RuntimeError("the %s stream's segment %d didn't arrive"
+                                               % (track["kind"], n))
+                        if isinstance(r, Exception):
+                            if n >= count - 1 and isinstance(r, urllib.error.HTTPError) \
+                                    and getattr(r, "code", 0) == 404:
+                                break  # the CDN says the stream ends here
+                            raise RuntimeError("the %s stream's segment %d didn't download "
+                                               "(%s)" % (track["kind"], n, r))
+                        def refetch(n=n):
+                            if track.get("times"):
+                                url = _dash_url(track, rid, time_val=track["times"][n])
+                            else:
+                                url = _dash_url(track, rid, track["start"] + n)
+                            return _fetch_bytes(url, origin + "/", timeout=90, log=done)
+                        f.write(_decrypt_segment(r, info[0], info[1], t_kid, cdm, host,
+                                                 track["kind"], n, refetch, log=done))
+                        done_n[0] += 1
+                        prog()
+                finally:
+                    for th in threads:
+                        pending.put(None)
+
+        merged = os.path.join(work, "video.mp4")
+        r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", vfrag, "-i", afrag, "-c", "copy", merged],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=1800, creationflags=NO_WINDOW)
+        if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
+            raise RuntimeError("ffmpeg couldn't merge the decrypted streams: %s"
+                               % ((r.stderr.strip().splitlines() or ["?"])[-1]))
+        ok = True
+        done("Downloaded and decrypted with your browser's Widevine (%s)." % label)
+        return [merged]
+    except Exception as e:
+        try:
+            done("The browser route didn't work: %s" % e)
+            if host:
+                trace_tail()
+        except Exception:
+            pass
+        return None
+    finally:
+        try:
+            if cdm and host:
+                with host.lock:
+                    host.closing = True
+                for tmr in list(host.timers):
+                    tmr.cancel()
+                sid = host.session_id or ""
+                if sid:
+                    _vt_call(cdm, 6, None, [c_void_p, c_uint, c_char_p, c_uint],
+                             cdm, 99, sid.encode("utf-8"), len(sid))
+                _vt_call(cdm, 19, None, [c_void_p], cdm)  # Destroy
+        except Exception:
+            pass
+        for p in (vfrag, afrag):
+            if p:
+                try:
+                    os.remove(p)
                 except OSError:
                     pass
-            if storage:
-                shutil.rmtree(storage, ignore_errors=True)
+        if not ok and merged:
+            try:
+                os.remove(merged)
+            except OSError:
+                pass
+        if storage:
+            shutil.rmtree(storage, ignore_errors=True)
 
 
 def hosted_download_retry(args, kw=None, attempts=3, wait=8, log=None, stop=None,
@@ -4829,17 +4909,26 @@ def _tvnz_post(url, body, headers=None):
     req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "User-Agent": BROWSER_UA,
                                           **(headers or {})})
-    try:
-        with open_site(req, timeout=30) as r:
-            text = r.read().decode("utf-8", "replace")
-    except Exception as e:
-        detail = ""
-        if isinstance(e, urllib.error.HTTPError):
+    text = err = None
+    for attempt in range(3):  # the NZ tunnel hangs up mid-call now and then; a 4xx/5xx is final
+        err = None
+        try:
+            with open_site(req, timeout=30) as r:
+                text = r.read().decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as e:
+            detail = ""
             try:
                 detail = e.read().decode("utf-8", "replace")[:120]
             except Exception:
                 pass
-        raise NZError("TVNZ+ didn't answer (%s%s)" % (e, (" " + detail) if detail else ""))
+            raise NZError("TVNZ+ didn't answer (%s%s)" % (e, (" " + detail) if detail else ""))
+        except Exception as e:
+            err = e
+            if attempt < 2:
+                time.sleep(1.5)
+    if text is None:
+        raise NZError("TVNZ+ didn't answer (%s)" % err)
     try:
         return json.loads(text)
     except ValueError:
@@ -5122,7 +5211,7 @@ def tvnz_resolve(url, log=lambda t: None):
 def threenow_show_episodes(show_id, slug="", log=lambda t: None):
     """(title, address, season, episode) for a ThreeNow show, from the site's own catalogue."""
     try:
-        data = _api_json("%s/shows/mac_sh_%s" % (THREENOW_API, show_id), timeout=30)
+        data = _api_json("%s/shows/%s" % (THREENOW_API, show_id), timeout=30)
     except Exception as e:
         log("  (couldn't read ThreeNow's show data: %s)" % e)
         return []
@@ -5155,7 +5244,7 @@ def threenow_resolve(url, log=lambda t: None):
                       "(they look like threenow.co.nz/shows/<show>/episode-1/mac_sh_.../mac_...)")
     slug, show_id, mac = m.groups()
     try:
-        data = _api_json("%s/shows/mac_sh_%s" % (THREENOW_API, show_id), timeout=30)
+        data = _api_json("%s/shows/%s" % (THREENOW_API, show_id), timeout=30)
     except Exception as e:
         raise NZError("Couldn't read ThreeNow's show data: %s" % e)
     ep = sn = None

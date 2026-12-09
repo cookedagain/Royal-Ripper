@@ -2959,7 +2959,7 @@ class NZSiteTests(unittest.TestCase):
         out = rr.threenow_resolve(
             "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
         self.assertEqual(len(calls), 2)
-        self.assertIn("/shows/mac_sh_179659", calls[0])
+        self.assertIn("/shows/179659", calls[0])
         self.assertIn("/videos/6407856818112", calls[1])
         self.assertEqual(out["source"]["src"], "https://manifest.prod.boltdns.net/x/manifest.mpd")
         # the manifest's fresher licence address wins over the catalogue reply's
@@ -3315,6 +3315,188 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
                b'</AdaptationSet></Period></MPD>')
         pssh, heights, text = rr.mpd_pssh_and_heights("https://x.mpd", None, mpd.decode())
         self.assertEqual(pssh, base64.b64encode(pr).decode())
+
+
+class TvnzKidPsshTests(unittest.TestCase):
+    """TVNZ+'s manifests since late 2026 carry no DRM init data at all - just
+    cenc:default_KID key ids (observed live: 27 KB MPD, four ContentProtection
+    elements, zero pssh). The Widevine pssh box is then built from those key ids."""
+
+    def test_the_box_is_built_from_the_key_ids(self):
+        import base64
+        import struct
+
+        kids = [bytes.fromhex("b5f357ba36cd5d5dbbc1883140fd46a1"),
+                bytes.fromhex("cc5d6406094d53fbbdf69b65bb76b5d7")]
+        data = b"".join(b"\x12\x10" + k for k in kids)
+        body = b"\x00\x00\x00\x00" + bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed") \
+            + struct.pack(">I", len(data)) + data
+        want = base64.b64encode(struct.pack(">I", 8 + len(body)) + b"pssh" + body).decode()
+        mpd = ('<MPD><Period>'
+               '<AdaptationSet mimeType="video/mp4">'
+               '<ContentProtection cenc:default_KID="B5F357BA-36CD-5D5D-BBC1-883140FD46A1"'
+               ' schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>'
+               '<Representation id="1" height="1080" bandwidth="1"></Representation>'
+               '</AdaptationSet>'
+               '<AdaptationSet mimeType="audio/mp4">'
+               '<ContentProtection cenc:default_KID="CC5D6406-094D-53FB-BDF6-9B65BB76B5D7"'
+               ' schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>'
+               '<Representation id="2" bandwidth="96000"></Representation>'
+               '</AdaptationSet></Period></MPD>')
+        pssh, heights, text = rr.mpd_pssh_and_heights("https://x.mpd", None, mpd)
+        self.assertEqual(pssh, want)
+        self.assertEqual(heights, [1080])
+        self.assertTrue(text.startswith("<MPD>"))
+
+    def test_a_repeated_key_id_is_only_asked_for_once(self):
+        import base64
+        import struct
+
+        kid = bytes.fromhex("b5f357ba36cd5d5dbbc1883140fd46a1")
+        data = b"\x12\x10" + kid
+        body = b"\x00\x00\x00\x00" + bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed") \
+            + struct.pack(">I", len(data)) + data
+        want = base64.b64encode(struct.pack(">I", 8 + len(body)) + b"pssh" + body).decode()
+        mpd = ('<MPD><Period>'
+               '<ContentProtection cenc:default_KID="b5f357ba-36cd-5d5d-bbc1-883140fd46a1"'
+               ' schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>'
+               '<ContentProtection cenc:default_KID="B5F357BA-36CD-5D5D-BBC1-883140FD46A1"'
+               ' schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>'
+               '<Representation id="1" height="720" bandwidth="1"></Representation>'
+               '</Period></MPD>')
+        pssh, _heights, _text = rr.mpd_pssh_and_heights("https://x.mpd", None, mpd)
+        self.assertEqual(pssh, want)
+
+    def test_no_init_data_and_no_key_ids_still_returns_none(self):
+        pssh, heights, text = rr.mpd_pssh_and_heights(
+            "https://x.mpd", None,
+            '<MPD><Period><Representation id="1" height="720"/></Period></MPD>')
+        self.assertIsNone(pssh)
+        self.assertEqual(heights, [720])
+
+
+class TvnzPostRetryTests(unittest.TestCase):
+    """The NZ tunnel hangs up mid-call now and then (observed live: SSL EOF on
+    roughly a third of the calls through the connection); TVNZ+'s own POST
+    transport retries those, but an HTTP status answers once and for all."""
+
+    def setUp(self):
+        real_sleep = rr.time.sleep
+        self.addCleanup(setattr, rr.time, "sleep", real_sleep)
+        rr.time.sleep = lambda s: None
+
+    def test_a_dropped_connection_is_retried(self):
+        import urllib.error
+        calls = []
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
+
+        class FakeReply:
+            def read(self):
+                return b'{"ok": true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def flaky(req, timeout, *a, **kw):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.URLError("ssl: unexpected eof")
+            return FakeReply()
+
+        rr.open_site = flaky
+        self.assertEqual(rr._tvnz_post("https://x", {"a": 1}), {"ok": True})
+        self.assertEqual(len(calls), 3)
+
+    def test_an_http_error_answers_once(self):
+        import io
+        import urllib.error
+        calls = []
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
+
+        def denied(req, timeout, *a, **kw):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b""))
+
+        rr.open_site = denied
+        with self.assertRaises(rr.NZError):
+            rr._tvnz_post("https://x", {"a": 1})
+        self.assertEqual(len(calls), 1)
+
+
+class TrackKeyIdTests(unittest.TestCase):
+    """TVNZ+'s 2026 manifests give each stream its own key id, and the tenc kid
+    rides a two-byte header; the licence grants every key the challenge asked
+    for, so each track must be decrypted with the granted key its box names."""
+
+    def test_tvnz_video_gets_its_own_key_not_the_first(self):
+        granted = ["b5f357ba36cd5d5dbbc1883140fd46a1",
+                   "cc5d6406094d53fbbdf69b65bb76b5d7",
+                   "e29d67dcd115546da59ec32f0523e008"]
+        got = rr._track_key_id("0108cc5d6406094d53fbbdf69b65bb76", granted,
+                               bytes.fromhex(granted[0]))
+        self.assertEqual(got, bytes.fromhex("cc5d6406094d53fbbdf69b65bb76b5d7"))
+
+    def test_the_audio_still_gets_the_first_granted_key(self):
+        granted = ["b5f357ba36cd5d5dbbc1883140fd46a1",
+                   "cc5d6406094d53fbbdf69b65bb76b5d7"]
+        got = rr._track_key_id("0108b5f357ba36cd5d5dbbc1883140fd", granted, None)
+        self.assertEqual(got, bytes.fromhex("b5f357ba36cd5d5dbbc1883140fd46a1"))
+
+    def test_the_7plus_shifted_kid_still_matches(self):
+        got = rr._track_key_id("0108ed59b55e63254b7e946d55854712",
+                               ["ed59b55e63254b7e946d558547121c66"], None)
+        self.assertEqual(got, bytes.fromhex("ed59b55e63254b7e946d558547121c66"))
+
+    def test_no_match_and_no_id_fall_back(self):
+        granted = ["f" * 32]
+        self.assertIsNone(rr._track_key_id("0108cc5d6406094d53fbbdf69b65bb76", granted, None))
+        self.assertIsNone(rr._track_key_id(None, granted, None))
+
+
+class PsshKidsTests(unittest.TestCase):
+    """The pssh box the route feeds the CDM carries every key id it asks for;
+    reading them back out covers for the CDM's keys-change list only reading
+    its first entry cleanly."""
+
+    def test_the_synthesized_box_lists_its_kids_in_order(self):
+        import struct
+        kids = ["b5f357ba36cd5d5dbbc1883140fd46a1",
+                "cc5d6406094d53fbbdf69b65bb76b5d7",
+                "e29d67dcd115546da59ec32f0523e008"]
+        data = b"".join(b"\x12\x10" + bytes.fromhex(k) for k in kids)
+        body = b"\x00\x00\x00\x00" + bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed") \
+            + struct.pack(">I", len(data)) + data
+        box = struct.pack(">I", 8 + len(body)) + b"pssh" + body
+        self.assertEqual(rr._pssh_kids(box), kids)
+
+    def test_garbage_returns_no_kids(self):
+        self.assertEqual(rr._pssh_kids(b""), [])
+        self.assertEqual(rr._pssh_kids(b"junkjunk"), [])
+        self.assertEqual(rr._pssh_kids(b"\x00\x00\x00\x20pssh\x00\x00\x00"), [])
+
+
+class MainVideoTrackTests(unittest.TestCase):
+    """TVNZ+ splits its ladder across two 'main' video sets - the SD rungs and
+    the HD ones - and the HD set is the one that downloads."""
+
+    def test_the_hd_set_wins_over_the_sd_set(self):
+        sd = {"reps": [("video=350000", 234, 350000), ("video=1800000", 576, 1800000)]}
+        hd = {"reps": [("video=2400000", 720, 2400000), ("video=4000000", 1080, 4000000)]}
+        self.assertIs(rr._main_video_track([sd, hd]), hd)
+
+    def test_a_single_set_is_unchanged(self):
+        only = {"reps": [("v", 720, 1)]}
+        self.assertIs(rr._main_video_track([only]), only)
+
+    def test_an_equal_top_keeps_the_first_set(self):
+        a = {"reps": [("v", 1080, 1)]}
+        b = {"reps": [("v", 1080, 2)]}
+        self.assertIs(rr._main_video_track([a, b]), a)
 
 
 if __name__ == "__main__":
