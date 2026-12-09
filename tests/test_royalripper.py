@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -3685,17 +3686,27 @@ class NzProtPsshTests(unittest.TestCase):
 class SegmentRetryWaitTests(unittest.TestCase):
     """TVNZ+'s edge refuses an exit IP for a stretch after a burst of segment
     requests (pass-6/7: a couple of MB of HD segments, then every connection
-    403s for minutes while the licence endpoint stays fine) - a 403 gets real
-    patience, other failures only a breath."""
+    403s for minutes while the licence endpoint stays fine), and the tunnel
+    cuts surfaces as SSL EOFs, resets - which OpenSSL on Windows reports as
+    the bizarre "[Errno 2] No such file or directory" - and hung-up bodies.
+    Both families get real patience; a definitive answer only a breath."""
 
-    def test_a_403_waits_twenty_seconds(self):
+    def test_a_403_and_connection_failures_wait_twenty_seconds(self):
+        import http.client
         e = urllib.error.HTTPError("https://x", 403, "forbidden", {}, io.BytesIO(b""))
         self.assertEqual(rr._segment_retry_wait(e), 20.0)
+        self.assertEqual(rr._segment_retry_wait(OSError(2, "no such file")), 20.0)
+        self.assertEqual(rr._segment_retry_wait(
+            urllib.error.URLError(ssl.SSLEOFError(1, "eof"))), 20.0)
+        self.assertEqual(rr._segment_retry_wait(
+            http.client.RemoteDisconnected("hung up")), 20.0)
 
-    def test_other_4xx_and_dropped_connections_wait_three(self):
+    def test_other_4xx_wait_three(self):
         e = urllib.error.HTTPError("https://x", 404, "gone", {}, io.BytesIO(b""))
         self.assertEqual(rr._segment_retry_wait(e), 3.0)
-        self.assertEqual(rr._segment_retry_wait(OSError("cut")), 3.0)
+
+    def test_a_parse_failure_stays_quick(self):
+        self.assertEqual(rr._segment_retry_wait(ValueError("bad box")), 3.0)
 
 
 class HostedRetrySpacingTests(unittest.TestCase):
