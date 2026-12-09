@@ -5318,6 +5318,36 @@ def nz_resolve(site, url, log=lambda t: None):
     return tvnz_resolve(url, log)
 
 
+def nz_prot_pssh(prot, url, resolve, log=lambda t: None, stop=None, sleep=time.sleep):
+    """A protected NZ stream's init data, with the NZ connection's weather in mind.
+
+    The manifest fetch inside mpd_pssh_and_heights already waits out short
+    flaps; a burst that outlasts it also outlives the play data (TVNZ+'s
+    contentUrl ages), so each round waits, re-reads the episode for a fresh
+    address and reads its manifest again. |resolve| None (the non-NZ sites)
+    keeps the single read the route always did. -> (pssh, heights, manifest
+    text, prot), with |prot| the play data the last round ended on."""
+    def read(p):
+        src = seven_renditions(p["source"].get("src"), url)
+        return mpd_pssh_and_heights(src, url, p.get("mpd_text")), src
+    (pssh, heights, text), _src = read(prot)
+    for _ in range(2):
+        if pssh or text or resolve is None or (stop and stop()):
+            break
+        log("The stream's manifest didn't come through - waiting 30s and reading "
+            "the episode again.")
+        sleep(30)
+        if stop and stop():
+            break
+        try:
+            prot = resolve()
+        except Exception as e:
+            log("  (reading the episode again didn't work: %s)" % e)
+            break
+        (pssh, heights, text), _src = read(prot)
+    return pssh, heights, text, prot
+
+
 SBS_HEADERS = {"User-Agent": BROWSER_UA,
                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                "Accept-Language": "en-AU,en;q=0.9", "Sec-Fetch-Dest": "document",
@@ -10790,8 +10820,12 @@ class App:
         keys_file = protected_src = licence = None
         if prot:
             status("Reading protected stream", pct="")
+            pssh, pheights, mpd_text, prot = nz_prot_pssh(
+                prot, url,
+                (lambda: nz_resolve(site, url, self.log))
+                if site in ("tvnz.co.nz", "threenow.co.nz") else None,
+                log=self.log, stop=lambda: self.stop_flag)
             protected_src = seven_renditions(prot["source"].get("src"), url)
-            pssh, pheights, mpd_text = mpd_pssh_and_heights(protected_src, url, prot.get("mpd_text"))
             if pheights:
                 heights = pheights
             if not pssh:
