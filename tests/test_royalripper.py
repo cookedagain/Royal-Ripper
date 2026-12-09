@@ -3682,5 +3682,39 @@ class NzProtPsshTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
 
 
+class SegmentRetryWaitTests(unittest.TestCase):
+    """TVNZ+'s edge refuses an exit IP for a stretch after a burst of segment
+    requests (pass-6/7: a couple of MB of HD segments, then every connection
+    403s for minutes while the licence endpoint stays fine) - a 403 gets real
+    patience, other failures only a breath."""
+
+    def test_a_403_waits_twenty_seconds(self):
+        e = urllib.error.HTTPError("https://x", 403, "forbidden", {}, io.BytesIO(b""))
+        self.assertEqual(rr._segment_retry_wait(e), 20.0)
+
+    def test_other_4xx_and_dropped_connections_wait_three(self):
+        e = urllib.error.HTTPError("https://x", 404, "gone", {}, io.BytesIO(b""))
+        self.assertEqual(rr._segment_retry_wait(e), 3.0)
+        self.assertEqual(rr._segment_retry_wait(OSError("cut")), 3.0)
+
+
+class HostedRetrySpacingTests(unittest.TestCase):
+    """The whole-download spins sit 30s apart: squeezing them together just
+    spends licences inside the same weather (pass-7 burned attempts 2 and 3,
+    plus all three device files, inside one 403 storm)."""
+
+    def test_attempts_wait_thirty_seconds_between_rounds(self):
+        sleeps = []
+        real_sleep = rr.time.sleep
+        self.addCleanup(setattr, rr.time, "sleep", real_sleep)
+        rr.time.sleep = sleeps.append
+        real_hd = rr.hosted_download
+        self.addCleanup(setattr, rr, "hosted_download", real_hd)
+        rr.hosted_download = lambda *a, **k: None  # every attempt fails
+        got = rr.hosted_download_retry((1, 2), attempts=3)
+        self.assertIsNone(got)
+        self.assertEqual(sleeps, [30, 30])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
