@@ -22,31 +22,31 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
-[New in 1.2.1](#new-in-121) Â·
-[New in 1.2.0](#new-in-120) Â·
-[New in 1.1.8](#new-in-118) Â·
-[New in 1.1.7](#new-in-117) Â·
-[New in 1.1.4](#new-in-114) Â·
-[New in 1.1.3](#new-in-113) Â·
-[New in 1.1.2](#new-in-112) Â·
-[New in 1.1.0](#new-in-110) Â·
-[New in 1.0.8](#new-in-108) Â·
-[First run](#first-run) Â·
-[Updating](#updating-to-a-new-version) Â·
-[Search shows](#search-shows) Â·
-[Downloading](#downloading) Â·
-[The options](#the-options) Â·
-[Signing in](#signing-in-sbs-and-10-need-it) Â·
-[Services](#services) Â·
-[Australian sites](#australian-sites-au-site-recipes-on-by-default) Â·
-[Record live TV](#record-live-tv) Â·
-[Watch list](#watch-list) Â·
-[History](#history) Â·
-[Dark mode](#dark-mode) Â·
-[Settings](#settings) Â·
-[Site engines](#site-engines) Â·
-[Plugins](#plugins-tab) Â·
-[Test channels](#test-channels) Â·
+[New in 1.2.1](#new-in-121) ·
+[New in 1.2.0](#new-in-120) ·
+[New in 1.1.8](#new-in-118) ·
+[New in 1.1.7](#new-in-117) ·
+[New in 1.1.4](#new-in-114) ·
+[New in 1.1.3](#new-in-113) ·
+[New in 1.1.2](#new-in-112) ·
+[New in 1.1.0](#new-in-110) ·
+[New in 1.0.8](#new-in-108) ·
+[First run](#first-run) ·
+[Updating](#updating-to-a-new-version) ·
+[Search shows](#search-shows) ·
+[Downloading](#downloading) ·
+[The options](#the-options) ·
+[Signing in](#signing-in-sbs-and-10-need-it) ·
+[Services](#services) ·
+[Australian sites](#australian-sites-au-site-recipes-on-by-default) ·
+[Record live TV](#record-live-tv) ·
+[Watch list](#watch-list) ·
+[History](#history) ·
+[Dark mode](#dark-mode) ·
+[Settings](#settings) ·
+[Site engines](#site-engines) ·
+[Plugins](#plugins-tab) ·
+[Test channels](#test-channels) ·
 [Problems](#problems)
 
 ## New in 1.2.3
@@ -444,7 +444,7 @@ uses a web search for iView show pages, which is also the backup if a channel's 
 1. Paste links (one per line) - episodes, seasons, show pages, playlists, podcasts.
 2. Pick options, then "Add to queue". Each item keeps the options it was added with.
 3. Start. The Status column says what's happening in plain English. When a row says
-   "Done âœ“", double-click it to see the file. If one fails, it says why and what to do.
+   "Done ✓", double-click it to see the file. If one fails, it says why and what to do.
 
 Right-click a row: play the file, show it in its folder, retry, remove, copy link.
 
