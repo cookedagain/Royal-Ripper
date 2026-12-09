@@ -2335,10 +2335,28 @@ class ScrubTests(unittest.TestCase):
             self.assertEqual(rr.scrub(url), url)
 
     def test_titles_keep_their_words_but_lose_their_secrets(self):
-        title = "Don't ; $( ) ` Stop â€˜Meâ€™ â€šNowâ€› \"Signed in as me@mail.com\""
+        title = "Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as me@mail.com\""
         out = rr.scrub(title)
-        self.assertIn("Don't ; $( ) ` Stop â€˜Meâ€™ â€šNowâ€› \"Signed in as", out)
+        self.assertIn("Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as", out)
         self.assertNotIn("me@mail.com", out)
+
+
+class WebSearchTitleTests(unittest.TestCase):
+    """web_search's title cleanup splits on the real dash/pipe separators."""
+
+    def setUp(self):
+        self._saved = rr.fetch_text
+        rr.fetch_text = lambda url, headers=None, timeout=15: (
+            "<item><title>Bluey \u2014 Watch Full Episodes</title>"
+            "<link>https://iview.abc.net.au/show/bluey</link></item>"
+            "<item><title>Grill&#8217;d &#8211; the story</title>"
+            "<link>https://iview.abc.net.au/show/Grilld</link></item>")
+        self.addCleanup(setattr, rr, "fetch_text", self._saved)
+
+    def test_titles_split_on_real_dashes(self):
+        self.assertEqual(rr.web_search("bluey", "ABC iView"), [
+            ("Bluey", "https://iview.abc.net.au/show/bluey"),
+            ("Grill\u2019d", "https://iview.abc.net.au/show/grilld")])
 
 
 class NotifyInjectionTests(unittest.TestCase):
@@ -2356,7 +2374,7 @@ class NotifyInjectionTests(unittest.TestCase):
         rr.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
         for name, val in zip(("IS_WIN", "subprocess"), saved):
             self.addCleanup(setattr, rr, name, val)
-        title = "Don't ; rm $(x) `a â€˜ â€™ â€š â€› \" | &"
+        title = "Don't ; rm $(x) `a ‘ ’ ‚ ‛ \" | &"
         message = "a 'quote' and a `backtick` and $(i) too"
         rr.notify(title, message, sound=False)
         self.assertEqual(len(calls), 1)

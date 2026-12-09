@@ -3497,7 +3497,7 @@ def web_search(q, channel):
         if link.rstrip("/").rsplit("/", 1)[-1] in NOT_SHOWS or any(link == f[1] for f in found):
             return
         title = html.unescape(re.sub(r"<[^>]+>", "", title))
-        title = re.split(r"\s+[|â€“â€”-]\s+|\s*:\s*Watch\b", title)[0].strip() or link.rsplit("/", 1)[-1]
+        title = re.split(r"\s+[|\u2013\u2014-]\s+|\s*:\s*Watch\b", title)[0].strip() or link.rsplit("/", 1)[-1]
         found.append((title, link))
     query = "site:%s %s" % (domain, q)
     try:
@@ -7304,7 +7304,7 @@ class App:
             self.root.configure(bg=base)
             self.urls.configure(bg=c["field"] if dark else "white", fg=c["fg"] if dark else "black",
                                 insertbackground=c["fg"] if dark else "black")
-            self.menubar.entryconfig(self.dark_index, label="â˜€ Light mode" if dark else "â˜¾ Dark mode")
+            self.menubar.entryconfig(self.dark_index, label="\u2600 Light mode" if dark else "\u263e Dark mode")
         except (tk.TclError, AttributeError):
             pass
         for w in [self.root] + [x for x in self.root.winfo_children() if isinstance(x, tk.Toplevel)]:
@@ -7521,17 +7521,17 @@ class App:
         login = None
         if domain == "10.com.au":
             login = self.login or saved_login_usable(domain) or self.site_logins.get(domain)
-            res["signin"] = "email + password set âœ“" if login else "not signed in âœ— (needed)"
+            res["signin"] = "email + password set \u2713" if login else "not signed in \u2717 (needed)"
         else:
             _FF_CACHE.pop(domain, None)
             state = firefox_state(domain)
-            res["signin"] = {"ready": "Firefox âœ“", "close_firefox": "Firefox (close it) !",
-                             "visited": "not signed in âœ—", "no": "not signed in âœ—",
+            res["signin"] = {"ready": "Firefox \u2713", "close_firefox": "Firefox (close it) !",
+                             "visited": "not signed in \u2717", "no": "not signed in \u2717",
                              "noprofile": "no Firefox"}.get(state, state)
             if domain == "9now.com.au" and state in ("visited", "no"):
                 # 9Now keeps its sign-in inside the browser session - it never lands in the
                 # cookie file Royal Ripper reads, and yt-dlp's 9Now downloads don't use it.
-                res["signin"] = "sign-in not needed âœ“"
+                res["signin"] = "sign-in not needed \u2713"
             if state == "ready" and o.get("cookies", "None") == "None":
                 o = dict(o, cookies="firefox")
         std = tool_path("yt-dlp")
@@ -7558,10 +7558,10 @@ class App:
             info = next((json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")), None)
             if not info:
                 errs = [l for l in r.stderr.splitlines() if l.startswith("ERROR")]
-                res["result"] = "âœ— " + (friendly_error(errs) or (errs[-1][7:] if errs else "couldn't read the episode"))
+                res["result"] = "\u2717 " + (friendly_error(errs) or (errs[-1][7:] if errs else "couldn't read the episode"))
                 return res
         except Exception as e:
-            res["result"] = "âœ— %s" % e
+            res["result"] = "\u2717 %s" % e
             return res
         heights = stream_heights(info)
         best = heights[0] if heights else 0
@@ -7579,10 +7579,10 @@ class App:
         res["quality"] = ("1080p (via the 1080p stream)" if hd else "%dp" % best if best else "not listed")
         seven = seven_stream_state(info) if domain == "7plus.com.au" else None
         if seven == "anonymous" or (domain == "7plus.com.au" and best and best < 720):
-            res["result"] = "âœ— anonymous stream - sign in to 7plus in Firefox, close Firefox"
+            res["result"] = "\u2717 anonymous stream - sign in to 7plus in Firefox, close Firefox"
         else:
             res["ok"] = True
-            res["result"] = "âœ“ works" + (" (signed-in stream)" if seven == "signed" else "") + \
+            res["result"] = "\u2713 works" + (" (signed-in stream)" if seven == "signed" else "") + \
                 (" - no 1080p for this episode" if hd is False else "")
         return res
 
@@ -7750,16 +7750,16 @@ class App:
                     if domain == "10.com.au":
                         how = ("saved on this PC" if saved_login_usable(domain) else "for this session"
                                if (self.login or self.site_logins.get(domain)) else None)
-                        text = "âœ“ email + password %s" % how if how else \
-                            "âœ— not signed in - 10 needs your email + password (double-click)"
+                        text = "\u2713 email + password %s" % how if how else \
+                            "\u2717 not signed in - 10 needs your email + password (double-click)"
                     else:
                         _FF_CACHE.pop(domain, None)
                         st = firefox_state(domain)
-                        text = {"ready": "âœ“ signed in (Firefox)",
+                        text = {"ready": "\u2713 signed in (Firefox)",
                                 "close_firefox": "! signed in, but close Firefox so it can be read",
-                                "visited": ("âœ— missing 7plus's login cookie - sign out and in again in Firefox (max 504p until then)"
-                                            if domain == "7plus.com.au" else "âœ— not signed in (Firefox has visited)"),
-                                "no": "âœ— not signed in", "noprofile": "âœ— Firefox not found"}.get(st, st)
+                                "visited": ("\u2717 missing 7plus's login cookie - sign out and in again in Firefox (max 504p until then)"
+                                            if domain == "7plus.com.au" else "\u2717 not signed in (Firefox has visited)"),
+                                "no": "\u2717 not signed in", "noprofile": "\u2717 Firefox not found"}.get(st, st)
                     self.q.put(("call", lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None))
             threading.Thread(target=work, daemon=True).start()
         tv.bind("<Double-1>", lambda e: self.signin_dialog(preset=tv.identify_row(e.y) or None))
@@ -7889,7 +7889,7 @@ class App:
                 row[0].configure(value=pct)
             if text is not None:
                 row[1].set(text)
-            if all(r[1].get().startswith(("âœ“", "âœ—")) for r in self._setup_rows.values()):
+            if all(r[1].get().startswith(("\u2713", "\u2717")) for r in self._setup_rows.values()):
                 self.root.after(4000, lambda: self._setup_win.destroy())
         except tk.TclError:
             pass
@@ -8119,7 +8119,7 @@ class App:
                                     stopped=lambda: iid in self.live_stop)
                 stopped = iid in self.live_stop
                 item["status"], item["files"] = ("Stopped" if stopped else "Done"), [final]
-                shown = "Stopped (kept what was recorded)" if stopped else "Done âœ“"
+                shown = "Stopped (kept what was recorded)" if stopped else "Done \u2713"
                 self.log("Recording saved: %s" % final)
                 item["infos"] = [{"filepath": final, "title": live["name"], "webpage_url": item["url"],
                                   "upload_date": time.strftime("%Y%m%d")}]
