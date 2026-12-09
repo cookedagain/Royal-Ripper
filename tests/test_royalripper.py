@@ -3599,5 +3599,88 @@ class MpdManifestPatienceTests(unittest.TestCase):
         self.assertEqual(heights, [1080])
 
 
+class NzProtPsshTests(unittest.TestCase):
+    """A tunnel burst that outlasts the manifest fetch also outlives the play
+    data (TVNZ+'s contentUrl ages), so the route waits, re-reads the episode
+    for a fresh address and reads its manifest again - instead of failing the
+    whole item on one unlucky window (pass-5, twice live)."""
+
+    def setUp(self):
+        self.real_read = rr.mpd_pssh_and_heights
+        self.addCleanup(setattr, rr, "mpd_pssh_and_heights", self.real_read)
+
+    def prot(self, tag):
+        return {"source": {"src": "https://vod-origin-cdn.cms-api.tvnz.co.nz/%s.mpd" % tag,
+                           "key_systems": {"com.widevine.alpha": {"license_url": "https://l"}}}}
+
+    def test_a_burst_that_outlasts_the_fetch_rereads_the_episode(self):
+        reads, resolves, sleeps = [], [], []
+        fresh = self.prot("fresh")
+        def fake_read(src, page_url, mpd_text):
+            reads.append(src)
+            if len(reads) < 2:
+                return None, [], ""
+            return "PSSHBOX", [1080], "<MPD/>"
+        rr.mpd_pssh_and_heights = fake_read
+        got = rr.nz_prot_pssh(self.prot("old"), "https://www.tvnz.co.nz/player/tvepisode/x",
+                              lambda: (resolves.append(1), fresh)[1],
+                              sleep=sleeps.append)
+        self.assertEqual(got, ("PSSHBOX", [1080], "<MPD/>", fresh))
+        self.assertEqual([s.rsplit("/", 1)[1] for s in reads], ["old.mpd", "fresh.mpd"])
+        self.assertEqual(len(resolves), 1)
+        self.assertEqual(sleeps, [30])
+
+    def test_genuine_no_init_data_is_not_retried(self):
+        reads, resolves = [], []
+        def fake_read(src, page_url, mpd_text):
+            reads.append(src)
+            return None, [1080], "<MPD/>"
+        rr.mpd_pssh_and_heights = fake_read
+        got = rr.nz_prot_pssh(self.prot("old"), "https://www.tvnz.co.nz/player/tvepisode/x",
+                              lambda: resolves.append(1), sleep=lambda s: None)
+        self.assertEqual(got[:3], (None, [1080], "<MPD/>"))
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(resolves, [])
+
+    def test_a_dying_connection_keeps_the_episode_it_had(self):
+        reads, resolves = [], []
+        first = self.prot("old")
+        def fake_read(src, page_url, mpd_text):
+            reads.append(src)
+            return None, [], ""
+        rr.mpd_pssh_and_heights = fake_read
+        def dead():
+            resolves.append(1)
+            raise RuntimeError("no connection")
+        got = rr.nz_prot_pssh(first, "https://www.tvnz.co.nz/player/tvepisode/x",
+                              dead, sleep=lambda s: None)
+        self.assertIs(got[3], first)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(len(resolves), 1)
+
+    def test_a_stop_flag_cuts_the_wait_short(self):
+        reads, resolves, sleeps = [], [], []
+        def fake_read(src, page_url, mpd_text):
+            reads.append(src)
+            return None, [], ""
+        rr.mpd_pssh_and_heights = fake_read
+        got = rr.nz_prot_pssh(self.prot("old"), "https://www.tvnz.co.nz/player/tvepisode/x",
+                              lambda: resolves.append(1), stop=lambda: True, sleep=sleeps.append)
+        self.assertIsNone(got[0])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(resolves, [])
+
+    def test_without_a_resolve_the_read_stays_single(self):
+        reads = []
+        def fake_read(src, page_url, mpd_text):
+            reads.append(src)
+            return None, [], ""
+        rr.mpd_pssh_and_heights = fake_read
+        got = rr.nz_prot_pssh(self.prot("old"), "https://7plus.com.au/show/x",
+                              None, sleep=lambda s: None)
+        self.assertEqual(got[:3], (None, [], ""))
+        self.assertEqual(len(reads), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
