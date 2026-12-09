@@ -3499,5 +3499,105 @@ class MainVideoTrackTests(unittest.TestCase):
         self.assertIs(rr._main_video_track([a, b]), a)
 
 
+class MpdManifestPatienceTests(unittest.TestCase):
+    """The rig flaps in bursts lasting minutes, and a request that slips out
+    misrouted answers 403 - one unlucky moment must not fail a whole item as
+    'no PSSH'. The manifest fetch waits it out while an NZ connection is set;
+    without one, a 403 stays the definitive geo-wall it always was."""
+
+    def setUp(self):
+        self.mpd = (b'<MPD mediaPresentationDuration="PT1S"><Period>'
+                    b'<AdaptationSet mimeType="video/mp4">'
+                    b'<Representation id="1" height="1080" bandwidth="1" '
+                    b'cenc:default_KID="b5f357ba-36cd-5d5d-bbc1-883140fd46a1">'
+                    b'</Representation></AdaptationSet></Period></MPD>')
+        rr.set_nz_proxy("")
+        self.addCleanup(rr.set_nz_proxy, "")
+        real_sleep = rr.time.sleep
+        self.addCleanup(setattr, rr.time, "sleep", real_sleep)
+        rr.time.sleep = lambda s: None
+
+    def _run_with(self, opener):
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        rr.open_site = opener
+        return rr.mpd_pssh_and_heights(
+            "https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
+            "https://www.tvnz.co.nz/player/x", None)
+
+    def test_a_misrouted_403_is_waited_out_while_the_nz_connection_is_set(self):
+        import base64
+        import urllib.error
+        calls = []
+
+        class FakeReply:
+            def __init__(self, body): self.body = body
+            def read(self): return self.body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def flaky(req, timeout, *a, **kw):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, io.BytesIO(b""))
+            return FakeReply(self.mpd)
+
+        rr.set_nz_proxy("http://127.0.0.1:18163")
+        pssh, heights, text = self._run_with(flaky)
+        self.assertEqual(len(calls), 3)
+        self.assertIn(b"pssh", base64.b64decode(pssh))
+        self.assertEqual(heights, [1080])
+        self.assertTrue(text.startswith("<MPD"))
+
+    def test_a_403_stays_final_without_an_nz_connection(self):
+        import urllib.error
+        calls = []
+
+        def walled(req, timeout, *a, **kw):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, io.BytesIO(b""))
+
+        pssh, heights, text = self._run_with(walled)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(pssh)
+        self.assertEqual(heights, [])
+        self.assertEqual(text, "")
+
+    def test_a_404_is_final_even_with_the_nz_connection(self):
+        import urllib.error
+        calls = []
+
+        def gone(req, timeout, *a, **kw):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
+
+        rr.set_nz_proxy("http://127.0.0.1:18163")
+        pssh, _heights, _text = self._run_with(gone)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(pssh)
+
+    def test_dropped_connections_get_more_patience(self):
+        import base64
+        import http.client
+        calls = []
+
+        class FakeReply:
+            def __init__(self, body): self.body = body
+            def read(self): return self.body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def flaky(req, timeout, *a, **kw):
+            calls.append(1)
+            if len(calls) < 5:
+                raise http.client.IncompleteRead(b"ab", 10)
+            return FakeReply(self.mpd)
+
+        pssh, heights, _text = self._run_with(flaky)
+        self.assertEqual(len(calls), 5)
+        self.assertIn(b"pssh", base64.b64decode(pssh))
+        self.assertEqual(heights, [1080])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
