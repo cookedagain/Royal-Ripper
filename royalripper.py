@@ -1132,6 +1132,14 @@ SEVEN_BROWSER_BEHAVIOUR = "acde4ed6-11dd-456b-9696-d788e9d12b93%2c"
 DRM_TEXT = re.compile(r"drm protected|\bwidevine\b|\bplayready\b|\bdrm\b", re.I)
 
 
+def drm_suspect(err):
+    """A read failure that smells like DRM: the extractor said so outright, or every
+    format it found was unplayable - a DRM-only title fails format selection with
+    'Requested format is not available', naming no DRM at all."""
+    return bool(DRM_TEXT.search(err or "")) \
+        or "requested format is not available" in (err or "").lower()
+
+
 def widevine_devices():
     """The .wvd device files the app may use: bin\\widevine\\*.wvd."""
     folder = os.path.join(BIN_DIR, "widevine")
@@ -1163,24 +1171,29 @@ def origin_of(url):
     return ""
 
 
-def _find_protected_source(element):
-    """The playback-API object: {src, key_systems.com.widevine.alpha.license_url, text_tracks}."""
+def _find_protected_source(element, strict=True):
+    """The playback-API object: {src, key_systems.com.widevine.alpha.license_url, text_tracks}.
+    The strict shape is Brightcove's bolt host - what 7plus/9Now (and 10) serve. The loose
+    one accepts any https manifest + Widevine licence pair, so a DRM title on the other
+    recipe sites (iView, SBS) can ride the same route when one ever shows up."""
     if isinstance(element, dict):
         src, systems = element.get("src"), element.get("key_systems")
         if isinstance(src, str) and isinstance(systems, dict):
             wv = systems.get("com.widevine.alpha")
             if isinstance(wv, dict) and isinstance(wv.get("license_url"), str) \
-                    and bolt_url(src, "/manifest/") and bolt_url(wv["license_url"], "/license/v1/cenc/widevine/"):
-                return element
+                    and src.startswith("https://") and wv["license_url"].startswith("https://"):
+                if not strict or (bolt_url(src, "/manifest/")
+                                  and bolt_url(wv["license_url"], "/license/v1/cenc/widevine/")):
+                    return element
         for v in element.values():
             if isinstance(v, (dict, list)):
-                found = _find_protected_source(v)
+                found = _find_protected_source(v, strict)
                 if found:
                     return found
     elif isinstance(element, list):
         for v in element:
             if isinstance(v, (dict, list)):
-                found = _find_protected_source(v)
+                found = _find_protected_source(v, strict)
                 if found:
                     return found
     return None
@@ -1219,9 +1232,14 @@ def protected_source_from_pages(folder):
                 text = fh.read().decode("utf-8", "replace")
         except OSError:
             continue
+        def scan(obj):
+            """The strict bolt shape first (7plus/9Now/10), then any https pair."""
+            found = _find_protected_source(obj)
+            return found if found else _find_protected_source(obj, strict=False)
+
         try:  # whole-file JSON first (playback-API dumps are often pretty-printed)
             data = json.loads(text)
-            found = _find_protected_source(data)
+            found = scan(data)
             if found:
                 return found, _find_text_tracks(data) or []
         except ValueError:
@@ -1240,7 +1258,7 @@ def protected_source_from_pages(folder):
                 obj = json.loads(text[m.start():end + 1])
             except ValueError:
                 continue
-            found = _find_protected_source(obj)
+            found = scan(obj)
             if found:
                 return found, _find_text_tracks(obj) or []
     return None, []
@@ -4652,54 +4670,99 @@ def _install_doh_fallback():
 _install_doh_fallback()
 
 
+SBS_HEADERS = {"User-Agent": BROWSER_UA,
+               "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+               "Accept-Language": "en-AU,en;q=0.9", "Sec-Fetch-Dest": "document",
+               "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none",
+               "Upgrade-Insecure-Requests": "1"}
+# (no Accept-Encoding: urllib can't decompress brotli; and SBS's pages 404 a plain
+# urllib read - they want the whole browser header set)
+
+
+def _sbs_ld_episodes(main):
+    """(title, mpx id) pairs off an ld+json TVSeries/TVSeason tree - the season/episode
+    data SBS's React site streams with every show page."""
+    out = []
+    seasons = main.get("containsSeason") if isinstance(main, dict) else None
+    branches = seasons if isinstance(seasons, list) and seasons else [main]
+    for season in branches:
+        if not isinstance(season, dict):
+            continue
+        for ep in (season.get("episode") or []):
+            u = (ep.get("url") or ep.get("@id") or "") if isinstance(ep, dict) else ""
+            m = re.search(r"/(\d{10,14})/?$", u)
+            if m:
+                out.append((str(ep.get("name") or m.group(1)).strip(), m.group(1)))
+    return out
+
+
 def sbs_episodes(kind, slug, log=lambda t: None):
     """(title, address) for an SBS show - addresses like www.sbs.com.au/ondemand/video/<id>,
-    which yt-dlp reads directly. SBS's search finds the show's catalogue id, and the
-    catalogue holds every season's episodes. (SBS retired their /api/v3 player API in
-    2026 and yt-dlp's SBS reader is waiting on an update, so the addresses may not
-    download until that lands - but they at least extract as SBS again.)"""
-    try:
-        search = _api_json("https://content-search.pr.sbsod.com/catalogue?%s" % urllib.parse.urlencode(
-            {"q": slug.replace("-", " "), "limit": 30}),
-            headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
-    except Exception as e:
-        log("  (couldn't search SBS's catalogue: %s)" % e)
-        return []
-    uuid = ""
-    for d in _walk(search):
-        if d.get("slug") == slug and d.get("id") and \
-                d.get("entityType") in ("TV_SERIES", "NEWS_SERIES", "SPORTS_SERIES",
-                                        "TV_PROGRAM", "NEWS_PROGRAM", "SPORTS_PROGRAM"):
-            uuid = d["id"]
-            break
-    if not uuid:
-        log("  (SBS's catalogue doesn't know %s)" % slug)
-        return []
+    which yt-dlp reads directly. SBS retired their /api/v3 player API in 2026 and took the
+    catalogue API with it, so the episodes now come off the show page's ld+json, which
+    still carries the whole season tree with the same mpx ids; the old catalogue route
+    stays as the fallback. (yt-dlp's SBS reader is waiting on an update for their player
+    API, but the /video/<id> addresses it serves still extract as SBS.)"""
     out, seen = [], set()
-    for base in ("tv-series", "tv-programs"):
+
+    def add(title, vid):
+        if re.match(r"^\d{10,14}$", vid) and vid not in seen:
+            seen.add(vid)
+            out.append((str(title or vid).strip(), "https://www.sbs.com.au/ondemand/video/" + vid))
+
+    # 1. the show page's ld+json (today's live shape)
+    try:
+        req = urllib.request.Request("https://www.sbs.com.au/ondemand/%s/%s" % (kind, slug),
+                                     headers=SBS_HEADERS)
+        with open_site(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+        for block in re.findall(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',
+                                text, re.S):
+            try:
+                main = json.loads(block).get("mainEntity", {})
+            except (ValueError, AttributeError):
+                continue
+            for title, vid in _sbs_ld_episodes(main):
+                add(title, vid)
+    except Exception as e:
+        log("  (couldn't read the SBS show page: %s)" % e)
+
+    # 2. the catalogue API the listing used before SBS retired it (fallback)
+    if not out:
         try:
-            data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
-                             headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+            search = _api_json("https://content-search.pr.sbsod.com/catalogue?%s" % urllib.parse.urlencode(
+                {"q": slug.replace("-", " "), "limit": 30}),
+                headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
         except Exception as e:
-            log("  (couldn't read SBS's show data: %s)" % e)
-            continue
-        seasons = data.get("seasons") if isinstance(data, dict) else None
-        if seasons:
-            for season in seasons:
-                for ep in (season.get("episodes") or []):
-                    vid = str(ep.get("mpxMediaID") or "")
-                    if re.match(r"^\d{10,14}$", vid) and vid not in seen:
-                        seen.add(vid)
-                        out.append((str(ep.get("title") or vid).strip(),
-                                    "https://www.sbs.com.au/ondemand/video/" + vid))
-        else:  # programmes without seasons carry their latest episode as the preview
-            for d in _walk(data):
-                vid = str(d.get("mpxMediaID") or "")
-                if re.match(r"^\d{10,14}$", vid) and vid not in seen and d.get("title"):
-                    seen.add(vid)
-                    out.append((str(d["title"]).strip(), "https://www.sbs.com.au/ondemand/video/" + vid))
-        if out:
-            break
+            log("  (couldn't search SBS's catalogue: %s)" % e)
+            search = None
+        uuid = ""
+        for d in _walk(search or {}):
+            if d.get("slug") == slug and d.get("id") and \
+                    d.get("entityType") in ("TV_SERIES", "NEWS_SERIES", "SPORTS_SERIES",
+                                            "TV_PROGRAM", "NEWS_PROGRAM", "SPORTS_PROGRAM"):
+                uuid = d["id"]
+                break
+        if not uuid:
+            log("  (SBS's catalogue doesn't know %s)" % slug)
+        for base in ("tv-series", "tv-programs") if uuid else ():
+            try:
+                data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
+                                 headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+            except Exception as e:
+                log("  (couldn't read SBS's show data: %s)" % e)
+                continue
+            seasons = data.get("seasons") if isinstance(data, dict) else None
+            if seasons:
+                for season in seasons:
+                    for ep in (season.get("episodes") or []):
+                        add(ep.get("title"), str(ep.get("mpxMediaID") or ""))
+            else:  # programmes without seasons carry their latest episode as the preview
+                for d in _walk(data):
+                    if d.get("mpxMediaID") and d.get("title"):
+                        add(d["title"], str(d["mpxMediaID"]))
+            if out:
+                break
     log("  SBS: %d episodes" % len(out))
     return out
 
@@ -9891,7 +9954,7 @@ class App:
                 if self.stop_flag:
                     return "Stopped", 0
         if code != 0 or not found:
-            if DRM_TEXT.search(err or ""):
+            if drm_suspect(err):
                 self.log("This one is DRM-protected - trying the protected (Widevine) route.")
                 prot = self._protected_resolve(exe, o, url, auth, extra)
                 if prot:
