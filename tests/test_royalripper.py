@@ -3913,9 +3913,8 @@ class WidevineKeysCacheTests(unittest.TestCase):
     def test_banked_keys_come_back_without_a_licence(self):
         d = tempfile.mkdtemp()
         try:
-            cache = os.path.join(d, "cache.json")
             kid, key = "ab" * 16, "cd" * 16
-            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+            with mock.patch.object(rr, "BASE_DIR", d):
                 rr._bank_widevine_keys({kid: key})
                 block = rr.widevine_keys_cached(self._pssh_b64([kid]))
             self.assertEqual(block, "%s:%s" % (kid, key))
@@ -3925,9 +3924,8 @@ class WidevineKeysCacheTests(unittest.TestCase):
     def test_widevine_keys_uses_the_cache_before_any_device(self):
         d = tempfile.mkdtemp()
         try:
-            cache = os.path.join(d, "cache.json")
             kid, key = "11" * 16, "22" * 16
-            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache), \
+            with mock.patch.object(rr, "BASE_DIR", d), \
                     mock.patch.object(rr, "widevine_devices", lambda: []):
                 rr._bank_widevine_keys({kid: key})
                 # with no device at all the old code returned None; the cache
@@ -3940,9 +3938,9 @@ class WidevineKeysCacheTests(unittest.TestCase):
     def test_expired_entries_dont_count(self):
         d = tempfile.mkdtemp()
         try:
-            cache = os.path.join(d, "cache.json")
+            cache = os.path.join(d, "widevine-keys-cache.json")
             kid, key = "33" * 16, "44" * 16
-            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+            with mock.patch.object(rr, "BASE_DIR", d):
                 rr._bank_widevine_keys({kid: key})
                 rr._save_json(cache, {kid: {"key": key, "t": time.time() - rr.WIDEVINE_KEYS_CACHE_TTL - 10}})
                 self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64([kid])))
@@ -3952,8 +3950,7 @@ class WidevineKeysCacheTests(unittest.TestCase):
     def test_a_partly_banked_stream_still_asks_for_a_licence(self):
         d = tempfile.mkdtemp()
         try:
-            cache = os.path.join(d, "cache.json")
-            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+            with mock.patch.object(rr, "BASE_DIR", d):
                 rr._bank_widevine_keys({"55" * 16: "66" * 16})
                 # the stream asks for two kids, only one is banked
                 self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64(["55" * 16, "77" * 16])))
@@ -3963,8 +3960,8 @@ class WidevineKeysCacheTests(unittest.TestCase):
     def test_banking_merges_and_never_loses_old_entries(self):
         d = tempfile.mkdtemp()
         try:
-            cache = os.path.join(d, "cache.json")
-            with mock.patch.object(rr, "WIDEVINE_KEYS_CACHE_FILE", cache):
+            cache = os.path.join(d, "widevine-keys-cache.json")
+            with mock.patch.object(rr, "BASE_DIR", d):
                 rr._bank_widevine_keys({"88" * 16: "99" * 16})
                 rr._bank_widevine_keys({"aa" * 16: "bb" * 16})
                 saved = rr._load_json(cache, {})

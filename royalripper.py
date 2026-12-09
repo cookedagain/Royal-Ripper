@@ -1360,6 +1360,12 @@ WIDEVINE_KEYS_CACHE_FILE = os.path.join(BASE_DIR, "widevine-keys-cache.json")
 WIDEVINE_KEYS_CACHE_TTL = 2 * 3600  # content keys are stable per key id; short trust window anyway
 
 
+def _keys_cache_file():
+    """The cache path, resolved at call time - embedders (and the test harness)
+    re-point BASE_DIR after import, and the cache must follow the app."""
+    return os.path.join(BASE_DIR, "widevine-keys-cache.json")
+
+
 def widevine_keys_cached(pssh_b64):
     """Banked KID:KEY lines covering EVERY key id the stream's pssh asks for, or None.
 
@@ -1376,7 +1382,7 @@ def widevine_keys_cached(pssh_b64):
     if not kids:
         return None
     try:
-        cache = _load_json(WIDEVINE_KEYS_CACHE_FILE, {}) or {}
+        cache = _load_json(_keys_cache_file(), {}) or {}
         now = time.time()
         pairs = []
         for kid in kids:
@@ -1394,11 +1400,12 @@ def _bank_widevine_keys(keys):
     if not keys:
         return
     try:
-        cache = _load_json(WIDEVINE_KEYS_CACHE_FILE, {}) or {}
+        cache_file = _keys_cache_file()
+        cache = _load_json(cache_file, {}) or {}
         now = time.time()
         for kid, key in keys.items():
             cache[kid] = {"key": key, "t": now}
-        _save_json(WIDEVINE_KEYS_CACHE_FILE, cache)
+        _save_json(cache_file, cache)
     except Exception:
         pass
 
