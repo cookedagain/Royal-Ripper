@@ -7504,6 +7504,74 @@ def ui_scale(root=None, screen_h=None, dpi=None):
 
 # ------------------------------------------------------------------------ GUI
 
+def hard_exit():
+    """End the process the blunt way. A close in the middle of the browser-CDM
+    route leaves the browser's Widevine threads running, and letting Python wind
+    down normally over them can wedge the exit - the window is gone but the
+    process hangs around, keeps the work files locked, and the next run's queue
+    freezes on those locks. So don't wind down: flush what's pending and end
+    the process outright."""
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def close_app(app):
+    """Everything the window's close does, with the queue saved FIRST and every
+    step guarded on its own: a close that raised halfway used to skip the queue
+    save and the destroy, leaving a dead window on screen; and the hard exit at
+    the end (see hard_exit) is what keeps a mid-CDM close from wedging the
+    process. The queue is saved before anything is killed, so even a kill that
+    never returns leaves the queue intact - a Working item saves as Queued
+    (save_queue does that mapping), ready for the next run."""
+    try:
+        app.save_settings()
+    except Exception:
+        pass
+    try:
+        save_queue(list(app.items.values()))
+    except Exception:
+        pass
+    try:
+        app.stop_flag = True
+    except Exception:
+        pass
+    try:
+        app._kill_all()
+    except Exception:
+        pass
+    for p in list(getattr(app, "live_procs", {}).values()):
+        try:
+            kill_tree(p)
+        except Exception:
+            pass
+    try:
+        app.root.destroy()
+    except Exception:
+        pass
+    hard_exit()
+
+
+def clean_cdm_temp():
+    """Delete rr-cdm-* temp dirs left behind by closes that killed the process
+    mid-CDM (the hard exit can't run the CDM route's own cleanup). Only dirs
+    older than an hour go, so a parallel instance's live CDM storage is safe."""
+    if not IS_WIN:
+        return
+    try:
+        cut = time.time() - 3600
+        for p in glob.glob(os.path.join(tempfile.gettempdir(), "rr-cdm-*")):
+            try:
+                if os.path.getmtime(p) < cut:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
 class App:
     COLS = (("title", "Title / URL", 380), ("mode", "Mode", 90), ("status", "Status", 110),
             ("pct", "Progress", 80), ("speed", "Speed", 90), ("eta", "ETA", 70))
@@ -11249,16 +11317,7 @@ class App:
         if (self.running or self.live_procs) and not messagebox.askyesno(
                 APP_NAME, "Downloads or recordings are running. Quit anyway?"):
             return
-        self.stop_flag = True
-        self._kill_all()
-        for p in list(self.live_procs.values()):
-            kill_tree(p)
-        self.save_settings()
-        try:
-            save_queue(list(self.items.values()))
-        except Exception:
-            pass
-        self.root.destroy()
+        close_app(self)
 
 
 def main():
@@ -11298,6 +11357,7 @@ def main():
     except Exception:
         pass
     remove_retired_tools()
+    clean_cdm_temp()
     if IS_WIN:
         try:  # crisp text on high-DPI screens: per-monitor v2, with fallbacks for older Windows
             import ctypes
@@ -11316,6 +11376,7 @@ def main():
     root = tk.Tk()
     App(root)
     root.mainloop()
+    hard_exit()  # on_close already hard-exits; this covers any other mainloop exit
 
 
 if __name__ == "__main__":
