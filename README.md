@@ -2,15 +2,17 @@
 
 **VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.2.3.zip, 0/64 engines (clean)](https://www.virustotal.com/gui/file/4ab2c5e0237e3c8816966e5b2401307f04b41e563c429f2d89223e96db3820e8).
 
-A Windows GUI for yt-dlp for Australian free-to-air catch-up: ABC iView, 10, SBS On Demand, 7plus and 9Now.
+A Windows GUI for yt-dlp for Australian free-to-air catch-up - ABC iView, 10, SBS On Demand, 7plus and 9Now - plus New Zealand's TVNZ+ and ThreeNow.
 Successor to the Rip Pack (formerly the Rip Pack, and before that MediaRipper). From 1.1.2, protected
 streams on 7plus, 9Now and 10 download too, from 1.1.3 every tool the app downloads is checksum-verified,
 from 1.1.4 the window fits any screen and Windows scaling, from 1.1.5 protected 7plus needs no device
 file, from 1.1.7 downloads follow the Container setting - MP4 by default -, from 1.1.8 a finished
 download is checked over and retried by itself when it fails for a passing reason, and from 1.2.0
 TVNZ+ and ThreeNow work too (NZ sites) -
-see [New in 1.2.0](#new-in-120). From 1.2.1 the NZ sites are retired again -
-see [New in 1.2.1](#new-in-121).
+see [New in 1.2.0](#new-in-120). From 1.2.1 the NZ sites were retired -
+see [New in 1.2.1](#new-in-121) - and now they're back: TVNZ+ needs you to bring your own
+NZ connection (any VPN or proxy that answers from New Zealand; the app never sets a VPN up
+itself - put it in Tools > 'Per-site proxies ...'), and ThreeNow plays from anywhere.
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -488,8 +490,11 @@ Press "Sign in to a site" and pick the site.
   never put in problem reports). "Forget" removes it.
 - **Others:** follow the three steps (open the site in Firefox, sign in and close Firefox, Check
   my sign-in). Royal Ripper only reads Firefox's sign-in; it never sees that password.
-  Once Firefox is signed in to 7plus, SBS, 9Now or iView, Royal Ripper uses that sign-in for
+  Once Firefox is signed in to 7plus, SBS, 9Now, iView or TVNZ+, Royal Ripper uses that sign-in for
   those sites automatically (unless you picked another browser under Browser cookies).
+  TVNZ+ signs you in with a code it emails you; Royal Ripper reads that sign-in out of Firefox
+  and never sees the password. TVNZ+ also needs your own NZ connection (Tools > 'Per-site
+  proxies ...').
   7plus only gives 720p to signed-in accounts (otherwise 504p/540p). It needs 7plus's
   own login cookie in Firefox - "Check my sign-in" checks for exactly that one. If it
   says the cookie is missing, sign out of 7plus in Firefox, sign in again, close Firefox.
@@ -500,6 +505,8 @@ Press "Sign in to a site" and pick the site.
 | Service | Notes |
 | --- | --- |
 | ABC iView, 10, SBS On Demand, 7plus, 9Now | AU site recipes (below) |
+| TVNZ+ | NZ; needs your own NZ connection (the app never sets a VPN up - paste it in Tools > 'Per-site proxies ...') and a one-time Firefox sign-in |
+| ThreeNow | NZ site, plays from anywhere - no proxy needed; TV-series episodes download (movies aren't in yet) |
 | ABC Kids / ABC Entertains etc. | any show page works; for a channel page use Pick episodes |
 | Tubi | movies and whole series |
 | ABC Listen, SBS Audio, podcasts | saved as audio from the show's podcast feed - paste the program page; Royal Ripper finds the feed by itself |
