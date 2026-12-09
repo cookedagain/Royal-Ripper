@@ -2461,9 +2461,50 @@ def _decrypt_segment(body, track_id, iv_size, kid, cdm, host, kind, n,
     raise RuntimeError("the %s stream's segment %d never decrypted" % (kind, n))
 
 
+def frag_threads(o):
+    """How many segments the hosted route fetches at once: the Fragments
+    option, which until now only sized the external downloaders."""
+    try:
+        return max(1, int(str(o.get("frags") or 4).strip()))
+    except ValueError:
+        return 4
+
+
+def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
+                      cap=0, ff=None):
+    """The device route's full N_m3u8DL-RE argument list.
+
+    --auto-select takes the best of every type and it ignores
+    --select-video/--select-audio (proved against N_m3u8DL-RE 20260628: those
+    only apply without it), so it is steered with DROPS instead: a quality cap
+    drops the taller renditions, and TVNZ+'s audio-description service rides
+    role=description (the manifest lists it before the show's own sound), so
+    the description track is dropped by role and the main programme audio gets
+    muxed. A drop that matches nothing changes nothing, so manifests without
+    roles or extra renditions behave exactly as before.
+    """
+    args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
+            os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
+            "--disable-update-check", "--thread-count", o.get("frags") or "4",
+            "--download-retry-count", "10", "--sub-format", "SRT"]
+    above = [h for h in sorted(heights or []) if cap and h > cap]
+    if above:
+        args += ["--drop-video", "res=x(%s):for=all" % "|".join(str(h) for h in above)]
+    args += ["--drop-audio", "role=description:for=all"]
+    if o.get("rate", "").strip():
+        args += ["--max-speed", o["rate"].strip()]
+    if ff:
+        args += ["--ffmpeg-binary-path", ff]
+    if keys_file:
+        args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
+    if proxy:
+        args += ["--use-system-proxy", "false", "--custom-proxy", proxy]
+    return args
+
+
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
                     best=0, log=None, status=None, should_stop=None, *, limit=0,
-                    extra_headers=None):
+                    extra_headers=None, threads=4):
     """Download + decrypt a protected DASH title with the user's own browser Widevine.
 
     Hosts the newest installed widevinecdm.dll in this process, lets it sign the
@@ -2731,7 +2772,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                             results[n] = b
                             cond.notify_all()
 
-                threads = [threading.Thread(target=fetcher, daemon=True) for _ in range(4)]
+                threads = [threading.Thread(target=fetcher, daemon=True)
+                           for _ in range(max(1, threads))]
                 for th in threads:
                     th.start()
                 try:
@@ -10904,7 +10946,8 @@ class App:
                     got = hosted_download_retry(
                         (pssh, licence, protected_src, mpd_text, url, work, best,
                          self.log, status, lambda: self.stop_flag),
-                        kw={"extra_headers": prot.get("licence_headers")},
+                        kw={"extra_headers": prot.get("licence_headers"),
+                            "threads": frag_threads(o)},
                         log=self.log, stop=lambda: self.stop_flag,
                         clear=lambda: self._clear_work_video(work))
                     if got:
@@ -10926,18 +10969,9 @@ class App:
                                  "(Tools > Get N_m3u8DL-RE).")
                         code = 1
                     else:
-                        args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
-                                os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
-                                "--disable-update-check", "--thread-count", o.get("frags") or "4",
-                                "--sub-format", "SRT"] + (["--max-speed", o["rate"].strip()] if o.get("rate", "").strip() else [])
-                        ff = tool_path("ffmpeg")
-                        if ff:
-                            args += ["--ffmpeg-binary-path", ff]
-                        if keys_file:
-                            args += ["--decryption-engine", "FFMPEG", "--key-text-file", keys_file]
-                        p = proxy_for(src)
-                        if p:
-                            args += ["--use-system-proxy", "false", "--custom-proxy", p]
+                        args = nm_protected_args(nm, src, work, o, keys_file=keys_file,
+                                                 proxy=proxy_for(src), heights=heights,
+                                                 cap=cap, ff=tool_path("ffmpeg"))
                         last = [0.0]
 
                         def on_pct(v):

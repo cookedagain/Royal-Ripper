@@ -3727,5 +3727,58 @@ class HostedRetrySpacingTests(unittest.TestCase):
         self.assertEqual(sleeps, [30, 30])
 
 
+class NmProtectedArgsTests(unittest.TestCase):
+    """--auto-select takes the best of every type and ignores
+    --select-video/--select-audio (proved live against N_m3u8DL-RE 20260628:
+    every -sv/-sa form picked 1080p + the Description audio with it set), so
+    the device route is steered with drops instead: a quality cap drops the
+    taller renditions and the role=description audio - TVNZ+ lists its
+    audio-description service before the show's own sound - is dropped by
+    role. Drop selectors combine with --auto-select and match nothing on
+    manifests without roles, so other sites behave exactly as before."""
+
+    def test_cap_drops_taller_heights_and_the_description_audio(self):
+        o = dict(rr.DEFAULTS, frags="32")
+        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", r"\\w", o,
+                                   keys_file="k.txt", proxy="http://127.0.0.1:1",
+                                   heights=[1080, 720, 576, 432, 360, 234], cap=720,
+                                   ff="ffmpeg.exe")
+        self.assertEqual(got[got.index("--thread-count") + 1], "32")
+        self.assertEqual(got[got.index("--download-retry-count") + 1], "10")
+        self.assertEqual(got[got.index("--drop-video") + 1], "res=x(1080):for=all")
+        self.assertEqual(got[got.index("--drop-audio") + 1], "role=description:for=all")
+        self.assertEqual(got[got.index("--decryption-engine") + 1], "FFMPEG")
+        self.assertEqual(got[got.index("--key-text-file") + 1], "k.txt")
+        self.assertEqual(got[got.index("--custom-proxy") + 1], "http://127.0.0.1:1")
+
+    def test_best_quality_drops_only_the_description_audio(self):
+        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(rr.DEFAULTS),
+                                   heights=[1080, 720])
+        self.assertNotIn("--drop-video", got)
+        self.assertEqual(got[got.index("--drop-audio") + 1], "role=description:for=all")
+        self.assertNotIn("--custom-proxy", got)
+        self.assertNotIn("--key-text-file", got)
+        self.assertNotIn("--ffmpeg-binary-path", got)
+        self.assertEqual(got[got.index("--thread-count") + 1], "4")
+
+    def test_no_heights_still_steers_the_audio(self):
+        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(rr.DEFAULTS))
+        self.assertNotIn("--drop-video", got)
+        self.assertIn("--drop-audio", got)
+
+
+class FragThreadsTests(unittest.TestCase):
+    """The Fragments option now also sizes the hosted route's fetch pool."""
+
+    def test_frags_option_sizes_the_pool(self):
+        self.assertEqual(rr.frag_threads({"frags": "32"}), 32)
+        self.assertEqual(rr.frag_threads({"frags": "1"}), 1)
+
+    def test_missing_or_rubbish_values_keep_four(self):
+        self.assertEqual(rr.frag_threads({}), 4)
+        self.assertEqual(rr.frag_threads({"frags": ""}), 4)
+        self.assertEqual(rr.frag_threads({"frags": "many"}), 4)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
