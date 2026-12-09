@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import zipfile
 from types import SimpleNamespace
@@ -3778,6 +3779,122 @@ class FragThreadsTests(unittest.TestCase):
         self.assertEqual(rr.frag_threads({}), 4)
         self.assertEqual(rr.frag_threads({"frags": ""}), 4)
         self.assertEqual(rr.frag_threads({"frags": "many"}), 4)
+
+
+class HardExitTests(unittest.TestCase):
+    """hard_exit ends the process outright instead of winding Python down over
+    the browser's live Widevine threads (a mid-CDM close wedged the normal
+    shutdown, leaving a zombie that locked the work files and froze the queue)."""
+
+    def test_hard_exit_ends_the_process_with_zero(self):
+        seen = []
+        with mock.patch.object(rr.os, "_exit", lambda code: seen.append(code)):
+            rr.hard_exit()
+        self.assertEqual(seen, [0])
+
+
+class CloseAppTests(unittest.TestCase):
+    """close_app = the window's close, with the queue saved first and every
+    step guarded, so a close in the middle of a CDM download can't skip the
+    queue save, hang on a kill, or leave a dead window behind."""
+
+    @staticmethod
+    def _app(calls, **over):
+        app = SimpleNamespace(
+            running=True,
+            live_procs={"iid": SimpleNamespace(pid=1)},
+            items={"iid": {"url": "https://x/v", "opts": {}, "status": "Working"}},
+            stop_flag=False,
+            save_settings=lambda: calls.append("settings"),
+            _kill_all=lambda: calls.append("kill_all"),
+            root=SimpleNamespace(destroy=lambda: calls.append("destroy")),
+        )
+        for k, v in over.items():
+            setattr(app, k, v)
+        return app
+
+    def test_close_saves_first_then_kills_then_exits(self):
+        calls = []
+        app = self._app(calls)
+        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+                mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
+            rr.close_app(app)
+        self.assertEqual(calls[:4], ["settings", "queue", "kill_all", "kill_tree"])
+        self.assertEqual(calls[-2:], ["destroy", "exit"])  # the hard exit is the last thing
+        self.assertTrue(app.stop_flag)
+
+    def test_a_raising_step_skips_nothing(self):
+        calls = []
+
+        def boom():
+            raise RuntimeError("broken")
+
+        app = self._app(calls, save_settings=boom, _kill_all=boom,
+                        root=SimpleNamespace(destroy=lambda: calls.append("destroy")))
+        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+                mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
+            rr.close_app(app)  # must not raise
+        for step in ("queue", "kill_tree", "destroy", "exit"):
+            self.assertIn(step, calls)
+
+    def test_close_without_recordings_or_the_item_map_still_works(self):
+        calls = []
+        app = SimpleNamespace(running=False, stop_flag=False, items={},
+                              save_settings=lambda: calls.append("settings"),
+                              _kill_all=lambda: calls.append("kill_all"),
+                              root=SimpleNamespace(destroy=lambda: calls.append("destroy")))
+        # no live_procs attribute at all: the close must still save and hard-exit
+        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+                mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
+            rr.close_app(app)
+        self.assertEqual(calls[:2], ["settings", "queue"])
+        self.assertEqual(calls[-1], "exit")
+
+    def test_save_queue_turns_a_working_item_back_into_queued(self):
+        d = tempfile.mkdtemp()
+        try:
+            qfile = os.path.join(d, "queue.json")
+            with mock.patch.object(rr, "QUEUE_FILE", qfile):
+                rr.save_queue([{"url": "https://x/v", "opts": {"quality": "Best"},
+                                "status": "Working", "title": "T", "shown": "s"},
+                               {"url": "https://x/2", "opts": {}, "status": "Done",
+                                "title": "", "shown": ""}])
+                with open(qfile, encoding="utf-8") as f:
+                    saved = json.load(f)
+            self.assertEqual([s["status"] for s in saved], ["Queued"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class CleanCdmTempTests(unittest.TestCase):
+    """Startup clears rr-cdm-* temp dirs abandoned by mid-CDM hard exits, but
+    leaves anything recent (a parallel instance's live CDM storage) alone."""
+
+    def test_old_cdm_temp_dirs_go_fresh_ones_stay(self):
+        d = tempfile.mkdtemp()
+        try:
+            old = os.path.join(d, "rr-cdm-old")
+            new = os.path.join(d, "rr-cdm-new")
+            other = os.path.join(d, "unrelated")
+            for p in (old, new, other):
+                os.mkdir(p)
+            old_t = time.time() - 7200
+            os.utime(old, (old_t, old_t))
+            with mock.patch.object(rr, "IS_WIN", True), \
+                    mock.patch.object(rr.tempfile, "gettempdir", lambda: d):
+                rr.clean_cdm_temp()
+            self.assertFalse(os.path.exists(old))
+            self.assertTrue(os.path.exists(new))
+            self.assertTrue(os.path.exists(other))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_off_windows_is_a_no_op(self):
+        with mock.patch.object(rr, "IS_WIN", False):
+            rr.clean_cdm_temp()  # must not raise, must not touch anything
 
 
 if __name__ == "__main__":
