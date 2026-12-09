@@ -2411,11 +2411,15 @@ def _track_key_id(tenc_kid, granted, fallback):
 
 
 def _segment_retry_wait(e):
-    """How long the segment fetcher waits before its next whole-fetch try: a
-    403 is the CDN edge refusing the exit IP for a while (TVNZ+'s edge does it
-    after a burst of segment requests), so it gets real patience; a cut body
-    only needs a breath."""
-    if isinstance(e, urllib.error.HTTPError) and e.code == 403:
+    """How long the segment fetcher waits before its next whole-fetch try. A 403
+    is the CDN edge refusing the exit IP for a while (TVNZ+'s edge does it after
+    a burst), and a connection-level failure - SSL EOF, the reset OpenSSL reports
+    as the odd "[Errno 2] No such file or directory", a hung-up body - is the
+    tunnel in one of its fits. Both get real patience; a definitive HTTP answer
+    (a 404, say) only needs a breath."""
+    if isinstance(e, urllib.error.HTTPError):
+        return 20.0 if e.code == 403 else 3.0
+    if isinstance(e, (urllib.error.URLError, http.client.HTTPException, OSError)):
         return 20.0
     return 3.0
 
