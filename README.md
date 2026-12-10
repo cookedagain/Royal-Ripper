@@ -117,7 +117,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   video was (init plus every timeline segment through the byte-range medicine), decoded
   straight out of its wvtt samples and muxed in. Verified against a reference download:
   all 885 cues, text and timestamps identical.
-- The offline suite stands at 324 green - 139 more tests than 1.2.3 shipped with.
+- The offline suite stands at 326 green - 141 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
