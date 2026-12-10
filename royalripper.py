@@ -11389,8 +11389,30 @@ class App:
                         if label == "protected stream":
                             # captured, not the console window: the window swallows errors and its
                             # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
-                            code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
-                                                      on_tracks)
+                            # The CDN 403s an exit for a stretch after a burst of segment
+                            # requests (proved 13:38: the manifest itself answered 403 ten
+                            # times, then 200 on the same exit minutes later), and the leg's
+                            # own 10 retries are spent inside ~30s - inside one burst. The
+                            # keys are already in hand, so the leg re-spins 30s apart instead
+                            # of costing the episode; tmp segments persist, so a mid-download
+                            # death resumes too.
+                            for spin in range(3):
+                                if self.stop_flag:
+                                    code = 1
+                                    break
+                                if spin:
+                                    self.log("The CDN is refusing this exit for a stretch - "
+                                             "waiting 30s for it to cool (attempt %d of 3)."
+                                             % (spin + 1))
+                                    status("Waiting for the CDN", speed="", eta="")
+                                    for _ in range(30):
+                                        if self.stop_flag:
+                                            break
+                                        time.sleep(1.0)
+                                code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
+                                                          on_tracks)
+                                if code == 0:
+                                    break
                         else:
                             code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)
             else:

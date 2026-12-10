@@ -4020,6 +4020,37 @@ class RefreshBankedKeysTests(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class ProtectedCdnSpinTests(unittest.TestCase):
+    """The protected route's N_m3u8DL-RE leg rides out the CDN's 403 bursts:
+    it's the leg holding the keys, and its own 10 retries are spent inside one
+    burst (the manifest itself answered 403 ten times, then 200 on the same
+    exit minutes later), so the leg re-spins 30s apart instead of costing the
+    episode - tmp segments persist, so a mid-download death resumes too."""
+
+    @classmethod
+    def setUpClass(cls):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        start = src.index("captured, not the console window")
+        end = src.index("code = run_nm3u8(args", start)
+        cls.leg = src[start:end]
+
+    def test_the_leg_spins_on_failure(self):
+        self.assertIn("for spin in range(3):", self.leg)
+        self.assertIn("code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,",
+                      self.leg)
+
+    def test_the_cool_down_is_stop_aware(self):
+        self.assertIn("for _ in range(30):", self.leg)
+        self.assertIn("if self.stop_flag:", self.leg)
+        self.assertIn("if code == 0:", self.leg)
+
+    def test_the_wait_is_announced_in_plain_words(self):
+        self.assertIn("The CDN is refusing this exit for a stretch", self.leg)
+        self.assertIn("waiting 30s for it to cool (attempt %d of 3)", self.leg)
+        self.assertIn("Waiting for the CDN", self.leg)
+
+
 class HardExitTests(unittest.TestCase):
     """hard_exit ends the process outright instead of winding Python down over
     the browser's live Widevine threads (a mid-CDM close wedged the normal
