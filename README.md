@@ -12,8 +12,9 @@ TVNZ+ and ThreeNow work too (NZ sites) -
 see [New in 1.2.0](#new-in-120). From 1.2.1 the NZ sites were retired -
 see [New in 1.2.1](#new-in-121) - and now they're back. One thing to know up front:
 **TVNZ+ only plays in New Zealand, and Royal Ripper never sets a VPN up - you bring the
-NZ connection** (any VPN or proxy that answers from New Zealand, pasted into Tools >
-'Per-site proxies ...'). ThreeNow plays from anywhere. The whole how-to is at
+NZ connection** (the easiest way: connect a system-wide VPN to a New Zealand server and
+you're done; a proxy address goes into Tools > 'Per-site proxies ...'). ThreeNow plays
+from anywhere. The whole how-to is at
 [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz) below.
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
@@ -571,14 +572,21 @@ Press "Sign in to a site" and pick the site.
 
 TVNZ+ checks your address before it plays anything: its streams only come out to
 New Zealand. Royal Ripper never sets a VPN up itself - **you bring the NZ connection**,
-and the app routes its whole TVNZ+ chain through it (the play ticket, the manifest,
-every segment and the licence). ThreeNow needs none of this: it plays from anywhere.
+and the app sends its whole TVNZ+ chain out that connection (the play ticket, the
+manifest, every segment and the licence). ThreeNow needs none of this: it plays from
+anywhere.
 
-1. **Get something that answers from New Zealand.** Either form works:
-   - a VPN app connected to a New Zealand server - if it tunnels the whole PC, there
-     is nothing left to configure; or
-   - any VPN or proxy that hands you a proxy address (`http://...` or `socks5://...`,
-     usually `127.0.0.1` plus a port) which exits in New Zealand.
+**The easiest way: a system-wide VPN, and you're done.** Most VPN apps list a
+New Zealand server - pick it, connect, and every program on the PC answers from
+New Zealand, Royal Ripper included. Nothing to paste, nothing to configure in the
+app: sign in to TVNZ+ once (step 3 below), paste a TVNZ+ URL and download. The
+trade-off is that the whole PC rides the tunnel while it's on. If you'd rather keep
+the NZ exit to TVNZ+ only - or your VPN doesn't tunnel the whole PC - use the app's
+own connection row instead:
+
+1. **Get a proxy address that answers from New Zealand.** Any VPN or proxy that
+   hands you one (`http://...` or `socks5://...`, usually `127.0.0.1` plus a port)
+   which exits in New Zealand.
 2. **Paste it into Tools > 'Per-site proxies ...'** - there is an **NZ connection
    (for TVNZ+)** row at the top of that dialog. Press **Test**. The verdict you want:
    `The NZ connection works: <ip> answers from New Zealand. TVNZ+ will play.`
@@ -592,9 +600,9 @@ every segment and the licence). ThreeNow needs none of this: it plays from anywh
 4. **Paste a TVNZ+ URL and download.** That's everything - the connection is
    remembered, and Test re-checks it any time.
 
-No NZ connection set? Downloads refuse politely instead of failing halfway:
-`TVNZ+ only plays in New Zealand - set up your NZ connection in Tools > 'Per-site
-proxies ...'`. Everything else keeps working as normal.
+Neither a system-wide VPN nor an app connection? TVNZ+ refuses politely instead of
+failing halfway: `TVNZ+ only plays in New Zealand - set up your NZ connection in
+Tools > 'Per-site proxies ...'`. Everything else keeps working as normal.
 
 ## Services
 
@@ -718,8 +726,10 @@ on the clipboard to paste to whoever is helping you.
 - 10 "Not available from your location": if it won't play in the browser either, an
   Australian connection is the fix - a VPN server, or Tools > Per-site proxies ...
 - TVNZ+ "only plays in New Zealand": the download went out from another country.
-  Set up the NZ connection - Tools > 'Per-site proxies ...', the NZ connection row,
-  press Test and expect "answers from New Zealand". Full walkthrough:
+  Set up the NZ connection - the easiest way is a system-wide VPN connected to a
+  New Zealand server (nothing to configure in the app); otherwise Tools >
+  'Per-site proxies ...', the NZ connection row, press Test and expect "answers
+  from New Zealand". Full walkthrough:
   [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz).
   ThreeNow never needs it.
 - Tools > Diagnose a URL lists what a site offers (qualities, protection, subtitles).
