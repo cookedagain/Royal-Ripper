@@ -618,6 +618,14 @@ def ten_show_seasons(show, log=lambda t: None, base="https://10.com.au"):
             u = "https://10.com.au/%s/episodes/%s" % (show, slug.lower())
             if u not in seasons:
                 seasons.append(u)
+        # The show page no longer links the season pages; it embeds the season picker's
+        # data instead - slugs in, season page addresses out.
+        opts = re.search(r'seasonOptions\\?":\\?\[([^\]]+)\]', text)
+        if opts:
+            for slug in re.findall(r'\\?"slug\\?":\\?"(season-\d{4})\\?"', opts.group(1), re.I):
+                u = "https://10.com.au/%s/episodes/%s" % (show, slug.lower())
+                if u not in seasons:
+                    seasons.append(u)
         for path in episode_rx.findall(text):
             u = "https://10.com.au" + path.lower()
             if u not in episodes:
@@ -627,6 +635,20 @@ def ten_show_seasons(show, log=lambda t: None, base="https://10.com.au"):
         if seasons:
             break
     return seasons or episodes
+
+
+def _ten_video_season(text, show):
+    """The season's sh... id in a 10 page, from the show's own Watch-Latest /video/ link -
+    the only place the id a 10 /video/ address needs still appears."""
+    m = re.search("/" + re.escape(show) + r"/(sh\d{6}[a-z]{5})/video/", text, re.I)
+    return m.group(1) if m else None
+
+
+def _ten_episode_codes(text):
+    """The (urlCode, episode number) pairs in a 10 page's episode data, newest first.
+    The page's JSON escapes its quotes; the regex takes them with or without."""
+    return [(c, int(n)) for c, n in re.findall(
+        r'\\?"urlCode\\?":\\?"(tpv\d{6}[a-z]{5})\\?",\s*\\?"title\\?":\\?"Ep\.(\d+)\\?"', text, re.I)]
 
 
 def ten_repair_episode(url, log=lambda t: None):
@@ -677,9 +699,48 @@ def ten_repair_episode(url, log=lambda t: None):
     host_rx = r"(?:https?:)?(?://(?:www\.)?10(?:play)?\.com\.au)?"
     m = re.search(host_rx + "/" + re.escape(show) + r"/episodes/" + re.escape(season) + "/" + re.escape(episode)
                   + r"/(tpv\d{6}[a-z]{5})(?=[\"'?#/\\\s<]|$)", text, re.I)
-    if not m:
-        return None
-    return "https://10.com.au/%s/episodes/%s/%s/%s" % (show, season, episode, m.group(1).lower())
+    if m:
+        return "https://10.com.au/%s/episodes/%s/%s/%s" % (show, season, episode, m.group(1).lower())
+    # The season page no longer carries old-shape links: 10's episode addresses are now
+    # /<show>/<season id>/video/<tpv id>. Its episode data pairs each "Ep.N" title with a
+    # urlCode, and the show's Watch-Latest link carries the season's sh... id.
+    want = int(re.sub(r"\D", "", episode) or 0)
+    shid = _ten_video_season(text, show)
+    if shid and want:
+        hit = next((c for c, n in _ten_episode_codes(text) if n == want), None)
+        if hit:
+            return "https://10.com.au/%s/%s/video/%s" % (show, shid, hit)
+    return None
+
+
+def ten_season_episodes(url, log=lambda t: None):
+    """The episodes a 10 season page lists. The page no longer carries episode links - its
+    data pairs each "Ep.N" title with a urlCode, and the show's Watch-Latest link carries
+    the season's sh... id, which is what the /video/ addresses hang off. -> [(title, url)]
+    newest first, or [] when the page doesn't parse."""
+    host = url_host(url)
+    if not (host_matches(host, "10.com.au") or host_matches(host, "10play.com.au")):
+        return []
+    parts = [p for p in urllib.parse.urlsplit(url).path.split("/") if p]
+    if len(parts) != 3 or parts[1].lower() != "episodes" or not parts[2].lower().startswith("season-"):
+        return []
+    show = parts[0].lower()
+    try:
+        raw = _http_text("https://10.com.au/%s/episodes/%s" % (show, parts[2].lower()))
+    except Exception:
+        return []
+    text = raw.replace("\\/", "/").replace("%2F", "/").replace("%2f", "/")
+    shid = _ten_video_season(text, show)
+    if not shid:
+        log("No episode data on 10's %s season page (no /video/ link to hang the episodes off)." % show)
+        return []
+    out, seen = [], set()
+    for code, n in _ten_episode_codes(text):
+        u = "https://10.com.au/%s/%s/video/%s" % (show, shid, code)
+        if u not in seen:
+            seen.add(u)
+            out.append(("Ep.%d" % n, u))
+    return out
 
 
 def ten_season_of(url):
@@ -6237,6 +6298,12 @@ def list_entries(exe, url, o, log=lambda t: None):
             out += list_entries(exe, season, o, log) if "/tpv" not in season else \
                 [{"title": season.rsplit("/", 1)[-1], "url": season}]
         return out
+    host = url_host(url)
+    if host_matches(host, "10.com.au") or host_matches(host, "10play.com.au"):
+        eps = ten_season_episodes(url, log)
+        if eps:
+            return [{"title": t, "url": u, "season": "", "episode": re.sub(r"\D", "", t) or ""}
+                    for t, u in eps]
     if IVIEW_LIST.search(url):
         return [{"title": t, "url": u, "season": "", "episode": "show"} for t, u in iview_shows(url, log)]
     m = SEVENPLUS_SHOW.search(url)
@@ -11405,6 +11472,15 @@ class App:
                     if self.stop_flag:
                         return "Stopped", 0
         if code != 0 or not found:
+            host = url_host(url)
+            if host_matches(host, "10.com.au") or host_matches(host, "10play.com.au"):
+                # A 10 season page: it no longer carries the episode links yt-dlp reads, so
+                # expand the page's own episode data instead.
+                eps = ten_season_episodes(url, self.log)
+                if eps:
+                    self._queue_after(iid, [u for _, u in eps])
+                    self.log("Queued %d episode(s) from the 10 season page." % len(eps))
+                    return "Done", 0, "Queued %d episodes" % len(eps)
             if drm_suspect(err):
                 self.log("This one is DRM-protected - trying the protected (Widevine) route.")
                 prot = self._protected_resolve(exe, o, url, auth, extra)

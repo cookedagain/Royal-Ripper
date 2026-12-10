@@ -2760,6 +2760,76 @@ class SidecarSrtTests(unittest.TestCase):
                                             os.path.splitext(p)[0] + ".en.2.srt")))
 
 
+SEASON_PAGE = (
+    r'{\"heroCtas\":[{\"title\":\"Watch Latest\",\"link\":\"/big-brother/sh251001ntbfa/video/tpv261207hralg\",'
+    r'\"type\":\"Internal\"}],\"tabs\":[{\"key\":\"episodes\",\"label\":\"Episodes\"}],'
+    r'\"items\":[{\"urlCode\":\"tpv261207hralg\",\"title\":\"Ep.37\",\"subTitle\":\"Sun 07 Dec\"},'
+    r'{\"urlCode\":\"tpv261202mopye\",\"title\":\"Ep.33\",\"subTitle\":\"Wed 02 Dec\"}]}'
+)
+SHOW_PAGE = (
+    r'{\"tabSeasons\":{\"episodes\":{\"seasonOptions\":[{\"slug\":\"season-2026\",\"label\":\"Season 2026\",'
+    r'\"episodeCount\":37,\"urlCode\":\"ss261006jfxzk\"},{\"slug\":\"season-2025\",\"label\":\"Season 2025\",'
+    r'\"episodeCount\":26,\"urlCode\":\"ss250715xqqqa\"}]}}}'
+)
+
+
+class TenNewShapeTests(unittest.TestCase):
+    """10 rebuilt its episode addresses (/show/sh.../video/tpv...) and stripped the old
+    episode and season links off its show and season pages (spotted 2026-12-10 by the AU
+    sweep: a December 7 link died with "expired" and the old repair couldn't re-match)."""
+
+    def _pages(self, mapping):
+        def fake(url, timeout=30):
+            if url not in mapping:
+                raise OSError("404: " + url)
+            return mapping[url]
+        patcher = mock.patch.object(rr, "_http_text", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_repair_maps_an_old_link_through_the_new_page(self):
+        self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
+        self.assertEqual(rr.ten_repair_episode(
+            "https://10play.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs"),
+            "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261202mopye")
+
+    def test_repair_still_uses_an_old_shape_link_when_the_page_has_one(self):
+        self._pages({"https://10.com.au/big-brother/episodes/season-2026":
+                     r'{\"link\":\"/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs\"}'})
+        self.assertEqual(rr.ten_repair_episode(
+            "https://10play.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs"),
+            "https://10.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs")
+
+    def test_repair_gives_up_when_the_page_has_no_such_episode(self):
+        self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
+        self.assertIsNone(rr.ten_repair_episode(
+            "https://10.com.au/big-brother/episodes/season-2026/episode-99/tpv999999zzzzz"))
+
+    def test_show_seasons_come_from_the_season_picker_data(self):
+        self._pages({"https://10.com.au/api/shows/big-brother": "",
+                     "https://10.com.au/big-brother": SHOW_PAGE})
+        self.assertEqual(rr.ten_show_seasons("big-brother"),
+                         ["https://10.com.au/big-brother/episodes/season-2026",
+                          "https://10.com.au/big-brother/episodes/season-2025"])
+
+    def test_season_episodes_list_new_shape_addresses(self):
+        self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
+        self.assertEqual(rr.ten_season_episodes("https://10.com.au/big-brother/episodes/season-2026"),
+                         [("Ep.37", "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261207hralg"),
+                          ("Ep.33", "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261202mopye")])
+
+    def test_season_episodes_skips_non_season_urls_without_reading(self):
+        called = []
+
+        def fake(url, timeout=30):
+            called.append(url)
+            return SEASON_PAGE
+        with mock.patch.object(rr, "_http_text", fake):
+            self.assertEqual(rr.ten_season_episodes(
+                "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261207hralg"), [])
+            self.assertEqual(called, [])
+
+
 class LogNoiseTests(unittest.TestCase):
     def test_iview_hls_subtitle_warning_is_dropped(self):
         warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "
