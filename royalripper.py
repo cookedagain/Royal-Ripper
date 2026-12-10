@@ -11531,9 +11531,11 @@ class App:
         aid = archive_id(info)
         if o["archive"] and aid and in_archive(aid):
             self.log("Already downloaded (in archive.txt): " + title)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
             return "Done", 0, "Skipped (archive)"
         if os.path.exists(final):
             self.log("Already downloaded: " + final)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
             return "Done", 0
         os.makedirs(os.path.dirname(final), exist_ok=True)
         if o["thumb"]:

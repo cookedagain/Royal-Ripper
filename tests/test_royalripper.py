@@ -2830,6 +2830,56 @@ class TenNewShapeTests(unittest.TestCase):
             self.assertEqual(called, [])
 
 
+class AlreadyDownloadedSidecarsTests(unittest.TestCase):
+    """A queued item whose file is already on disk (or in the archive) used to return Done
+    with no infos, so the finish-up stage had nothing to work from - re-queueing a download
+    made before 1.3.2 never gained its sidecar .srt (spotted on the TVNZ rerun, 2026-12-10)."""
+
+    DETAILS = {"id": "abc123", "title": "Show S01E01", "extractor_key": "TestSite",
+               "webpage_url": "https://example.com/v/abc123"}
+
+    def run_item(self, tmp, fname, exists, **over):
+        o = dict(rr.DEFAULTS, outdir=tmp)
+        o.update(over)
+        out = fname + "\n" + json.dumps(self.DETAILS) + "\n"
+
+        def fake_capture(args, cwd=None):
+            return 0, out, ""
+        app = SimpleNamespace(
+            stop_flag=False, q=SimpleNamespace(put=lambda *a: None),
+            log=lambda t: None, proc=None, item_lines=[], _capture=fake_capture)
+        app._run_recipe = rr.App._run_recipe.__get__(app)
+        patcher = mock.patch.object(rr, "recipe_for",
+                                    lambda url: ("example.com", {"name": "FakeRecipe"}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        item = {"url": "https://example.com/v/abc123", "opts": o}
+        result = rr.App._run_item_with(app, "yt-dlp", "i1", item, o, None)
+        return result, item
+
+    def test_already_downloaded_still_writes_sidecars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fname = os.path.join(tmp, "Show S01E01 [abc123].mp4")
+            open(fname, "wb").close()
+            result, item = self.run_item(tmp, fname, exists=True)
+            self.assertEqual(result, ("Done", 0))
+            self.assertEqual([i["filepath"] for i in item["infos"]], [fname])
+            self.assertEqual(item["infos"][0].get("id"), "abc123")
+            self.assertEqual(item["infos"][0].get("title"), "Show S01E01")
+
+    def test_archive_skips_still_writes_sidecars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "archive.txt")
+            with open(archive, "w", encoding="utf-8") as f:
+                f.write("testsite abc123\n")
+            self.addCleanup(setattr, rr, "ARCHIVE_FILE", rr.ARCHIVE_FILE)
+            rr.ARCHIVE_FILE = archive
+            fname = os.path.join(tmp, "Show S01E01 [abc123].mp4")
+            result, item = self.run_item(tmp, fname, exists=False, archive=True)
+            self.assertEqual(result, ("Done", 0, "Skipped (archive)"))
+            self.assertEqual([i["filepath"] for i in item["infos"]], [fname])
+
+
 class LogNoiseTests(unittest.TestCase):
     def test_iview_hls_subtitle_warning_is_dropped(self):
         warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "
