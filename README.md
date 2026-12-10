@@ -450,6 +450,11 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Subtitle check:** after a download, the subtitles are checked against the episode length.
   If they stop early, have a big gap or are very thin, the row says "subtitles look
   incomplete" and the log says why (it's usually the site's own file).
+- **Sidecar .srt:** every finished download also gets a plain `.srt` file per subtitle track
+  ("Show [id].en.srt" next to the video), because some players (Windows Movies & TV, Windows
+  Media Player) don't show embedded subtitles even though the file carries them. Players
+  that already handle embedded tracks ignore the extra file. Turn it off with the
+  "Sidecar .srt" checkbox.
 - **Leaving soon:** when a site says when an episode expires, the log shows "Available until
   ...". If one fails and leaves within a week, you get a notification and the row shows
   the date. Most sites don't publish this, so you'll only see it sometimes.

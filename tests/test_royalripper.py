@@ -2680,6 +2680,86 @@ class RetryAndVerifyTests(unittest.TestCase):
             self.assertEqual(rr.verify_media([out]), [])
 
 
+class SidecarSrtTests(unittest.TestCase):
+    # ffmpeg-dependent; the suite skips when there's no local ffmpeg. Point RR_TEST_BIN
+    # at a folder holding ffmpeg.exe/ffprobe.exe to test against a particular copy.
+    def setUp(self):
+        self.addCleanup(setattr, rr, "BIN_DIR", rr.BIN_DIR)
+        test_bin = os.environ.get("RR_TEST_BIN")
+        if test_bin and os.path.isdir(test_bin):
+            rr.BIN_DIR = test_bin
+
+    def _mk_mp4(self, tmp, langs=("eng",)):
+        """A tiny mp4 (testsrc + sine) with mov_text subtitle track(s), or skip."""
+        ffmpeg = rr.tool_path("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("no local ffmpeg")
+        out = os.path.join(tmp, "Show S01E01 - Ep [abc123].mp4")
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+               "-f", "lavfi", "-i", "testsrc=duration=1:size=128x72:rate=10",
+               "-f", "lavfi", "-i", "sine=duration=1"]
+        for n, lang in enumerate(langs):
+            srt = os.path.join(tmp, "in%d.srt" % n)
+            with open(srt, "w", encoding="utf-8") as f:
+                f.write("1\n00:00:00,000 --> 00:00:01,000\nHello sidecar %d\n" % n)
+            cmd += ["-i", srt]
+        cmd += ["-map", "0", "-map", "1"]
+        for n in range(len(langs)):
+            cmd += ["-map", str(2 + n)]
+        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "mov_text"]
+        for n, lang in enumerate(langs):
+            cmd += ["-metadata:s:s:%d" % n, "language=" + lang]
+        cmd += ["-shortest", out]
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode != 0:
+            self.skipTest("ffmpeg couldn't make a test file")
+        return out
+
+    def test_sidecar_naming(self):
+        p = r"C:\v\Show S01E01 - Ep [abc123].mp4"
+        self.assertEqual(rr.srt_sidecar_target(p, "eng"), p[:-4] + ".en.srt")
+        self.assertEqual(rr.srt_sidecar_target(p, "en"), p[:-4] + ".en.srt")
+        self.assertEqual(rr.srt_sidecar_target(p, "jpn"), p[:-4] + ".ja.srt")
+        self.assertEqual(rr.srt_sidecar_target(p, "zxx"), p[:-4] + ".zxx.srt")
+        for blank in ("", "und", None, "  "):
+            self.assertEqual(rr.srt_sidecar_target(p, blank), p[:-4] + ".srt")
+
+    def test_sidecar_written_for_embedded_track(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._mk_mp4(tmp)
+            sub = next(s for s in rr.probe_media(p).get("streams", [])
+                       if s.get("codec_type") == "subtitle")
+            self.assertEqual(rr.write_srt_sidecars(p), 1)
+            side = rr.srt_sidecar_target(p, (sub.get("tags") or {}).get("language"))
+            self.assertTrue(os.path.isfile(side))
+            with open(side, encoding="utf-8") as f:
+                self.assertIn("Hello sidecar 0", f.read())
+
+    def test_no_sidecar_without_embedded_subs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._mk_mp4(tmp, langs=())
+            self.assertEqual(rr.write_srt_sidecars(p), 0)
+            self.assertEqual([f for f in os.listdir(tmp) if f.endswith(".srt")], [])
+
+    def test_no_sidecar_without_ffprobe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._mk_mp4(tmp)
+            real = rr.tool_path
+            self.addCleanup(setattr, rr, "tool_path", real)
+            rr.tool_path = lambda name, _real=real: None if name == "ffprobe" else _real(name)
+            self.assertEqual(rr.write_srt_sidecars(p), 0)
+
+    def test_two_same_language_tracks_get_numbered_sidecars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._mk_mp4(tmp, langs=("eng", "eng"))
+            self.assertEqual(rr.write_srt_sidecars(p), 2)
+            names = sorted(f for f in os.listdir(tmp)
+                           if f.endswith(".srt") and not f.startswith("in"))
+            self.assertEqual(names, sorted(os.path.basename(t) for t in
+                                           (rr.srt_sidecar_target(p, "eng"),
+                                            os.path.splitext(p)[0] + ".en.2.srt")))
+
+
 class LogNoiseTests(unittest.TestCase):
     def test_iview_hls_subtitle_warning_is_dropped(self):
         warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "
