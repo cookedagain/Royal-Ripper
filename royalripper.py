@@ -1479,14 +1479,17 @@ def _keys_cache_file():
     return os.path.join(BASE_DIR, "widevine-keys-cache.json")
 
 
-def widevine_keys_cached(pssh_b64):
+def widevine_keys_cached(pssh_b64, stale_ok=False):
     """Banked KID:KEY lines covering EVERY key id the stream's pssh asks for, or None.
 
     Granted keys are banked in widevine-keys-cache.json, keyed by content key id
     (stable per id; entries are trusted for WIDEVINE_KEYS_CACHE_TTL). During a
     licence-storm stretch, keys granted by ANY run - a download or a probe - let
     every later protected download skip the licence server and go straight to
-    N_m3u8DL-RE's resumable download."""
+    N_m3u8DL-RE's resumable download. With |stale_ok|, entries past the trust
+    window still count (only a kid with no entry at all refuses) - the last-resort
+    fallback for a licence server that stays unreachable, because content keys
+    don't rotate for an episode that's still up."""
     try:
         import base64
         kids = _pssh_kids(base64.b64decode(pssh_b64))
@@ -1500,7 +1503,9 @@ def widevine_keys_cached(pssh_b64):
         pairs = []
         for kid in kids:
             ent = cache.get(kid) or {}
-            if not (ent.get("key") and now - (ent.get("t") or 0) < WIDEVINE_KEYS_CACHE_TTL):
+            if not ent.get("key"):
+                return None
+            if not stale_ok and now - (ent.get("t") or 0) >= WIDEVINE_KEYS_CACHE_TTL:
                 return None
             pairs.append((kid, ent["key"]))
         return "\n".join("%s:%s" % kv for kv in pairs)
@@ -1508,8 +1513,10 @@ def widevine_keys_cached(pssh_b64):
         return None
 
 
-def _bank_widevine_keys(keys):
-    """Merge granted kid:key pairs into the keys cache (see widevine_keys_cached)."""
+def _bank_widevine_keys(keys, context=None):
+    """Merge granted kid:key pairs into the keys cache (see widevine_keys_cached).
+    |context| - the request that produced the grant (pssh / licence / page /
+    headers), stored per entry so the daily startup refresh can re-ask for it."""
     if not keys:
         return
     try:
@@ -1517,7 +1524,10 @@ def _bank_widevine_keys(keys):
         cache = _load_json(cache_file, {}) or {}
         now = time.time()
         for kid, key in keys.items():
-            cache[kid] = {"key": key, "t": now}
+            ent = {"key": key, "t": now}
+            if context:
+                ent.update(context)
+            cache[kid] = ent
         _save_json(cache_file, cache)
     except Exception:
         pass
@@ -1574,7 +1584,9 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
                         keys[k.kid.hex] = k.key.hex()
             if keys:
                 log("Widevine licence OK via %s (%d key(s))." % (name, len(keys)))
-                _bank_widevine_keys(keys)
+                _bank_widevine_keys(keys, {"pssh": pssh_b64, "lic": licence_url,
+                                           "page": page_url or "",
+                                           "hdrs": dict(extra_headers or {})})
                 return "\n".join("%s:%s" % kv for kv in keys.items())
             log("%s returned no content keys." % name)
         except Exception as e:
@@ -1611,7 +1623,45 @@ def widevine_keys_patient(pssh_b64, licence_url, log, page_url=None, extra_heade
                 if stop and stop():
                     return None
                 time.sleep(1.0)
-    return None
+    # every round came up empty - a banked-but-aged grant still beats no keys:
+    # the downloader proves them, and a wrong key costs what a dead licence
+    # server costs anyway
+    stale = widevine_keys_cached(pssh_b64, stale_ok=True)
+    if stale:
+        log("The licence server stayed unreachable - using the keys banked from an "
+            "earlier grant (they're past the trust window, but content keys don't "
+            "rotate for an episode that's still up).")
+    return stale
+
+
+def refresh_banked_keys(log=lambda t: None, max_contexts=6):
+    """Re-grant the banked Widevine keys once a day at startup, so a licence storm
+    later in the day finds a warm cache instead of an aged one. Every banked entry
+    remembers the request that produced it (pssh / licence / page / headers), and
+    widevine_keys skips the round-trip while an entry is fresh - so only cold
+    streams actually cost a licence request. Returns how many streams re-granted."""
+    try:
+        cache = _load_json(_keys_cache_file(), {}) or {}
+    except Exception:
+        return 0
+    contexts = {}
+    for ent in cache.values():
+        if isinstance(ent, dict) and ent.get("lic") and ent.get("pssh"):
+            contexts.setdefault((ent["lic"], ent["pssh"]), ent)
+    if not contexts:
+        return 0
+    log("Freshening the banked Widevine keys (%d stream(s) on file) ..." % len(contexts))
+    todo = list(contexts.items())[:max_contexts]
+    ok = 0
+    for (lic, pssh), ent in todo:
+        try:
+            if widevine_keys(pssh, lic, log, ent.get("page") or None, ent.get("hdrs")):
+                ok += 1
+        except Exception as e:
+            log("  (the keys refresh hit %s)" % e)
+    log("The banked Widevine keys are as fresh as the licence server allows "
+        "(%d of %d stream(s) re-granted)." % (ok, len(todo)))
+    return ok
 
 
 # ---- Per-user protection with no key files: the user's own installed browser CDM ----
@@ -7873,6 +7923,7 @@ class App:
         root.after(300, self._check_tools)
         shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # left over from an update that's now installed
         root.after(30000, self._auto_app_check)
+        root.after(45000, self._auto_keys_refresh)
         auto_assign_engines(self.log)
         note = stale_exe_note()
         if note:
@@ -9421,6 +9472,22 @@ class App:
                 self.watch_check(auto=True)
         finally:
             self.root.after(3600 * 1000, self._auto_watch)
+
+    def _auto_keys_refresh(self):
+        # the banked Widevine keys get re-granted once a day at startup, so a
+        # licence storm later in the day finds a warm cache instead of an aged
+        # one (a cold cache is what let yesterday's storm kill the downloads)
+        try:
+            stamp = os.path.join(BASE_DIR, ".keys-refresh-day")
+            if stamp_age(stamp) > 24 * 3600:
+                def job():
+                    try:
+                        refresh_banked_keys(self.log)
+                    finally:
+                        write_stamp(stamp)
+                threading.Thread(target=job, daemon=True).start()
+        finally:
+            self.root.after(3600 * 1000, self._auto_keys_refresh)
 
     def _watch_got(self, name, n):
         for w in self.watch:
