@@ -3866,6 +3866,54 @@ class FragThreadsTests(unittest.TestCase):
         self.assertNotIn("threads = [threading.Thread(target=fetcher", src)
 
 
+class WidevineKeysPatientTests(unittest.TestCase):
+    """widevine_keys_patient rides out the licence edge's 502 bursts: the banked
+    cache is re-checked every round, the devices are re-swept, and a stop is
+    honoured between rounds and inside the waits."""
+
+    def test_returns_on_the_first_grant(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        calls = []
+        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys = (lambda *a, **k: calls.append(1)
+                            or (None if len(calls) < 3 else "kid:key"))
+        self.assertEqual(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
+                                                  rounds=4, wait=0), "kid:key")
+        self.assertEqual(len(calls), 3)
+
+    def test_cache_hit_skips_the_device_sweep(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        rr.widevine_keys_cached = lambda p: "kid:key"
+        def boom(*a, **k):
+            raise AssertionError("the device sweep must not run when the cache answers")
+        rr.widevine_keys = boom
+        self.assertEqual(rr.widevine_keys_patient("pssh", "lic", lambda t: None), "kid:key")
+
+    def test_stop_is_honoured_immediately(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys = lambda *a, **k: self.fail("no sweep after a stop")
+        self.assertIsNone(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
+                                                   stop=lambda: True))
+
+    def test_gives_up_after_all_rounds(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        calls = []
+        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys = lambda *a, **k: calls.append(1) or None
+        self.assertIsNone(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
+                                                   rounds=3, wait=0))
+        self.assertEqual(len(calls), 3)
+
+
 class HardExitTests(unittest.TestCase):
     """hard_exit ends the process outright instead of winding Python down over
     the browser's live Widevine threads (a mid-CDM close wedged the normal
