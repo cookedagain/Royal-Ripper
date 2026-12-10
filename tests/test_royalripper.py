@@ -4029,11 +4029,11 @@ class ProtectedCdnSpinTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
-        start = src.index("captured, not the console window")
-        end = src.index("code = run_nm3u8(args", start)
-        cls.leg = src[start:end]
+        cls.src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                       encoding="utf-8").read()
+        start = cls.src.index("captured, not the console window")
+        end = cls.src.index("code = run_nm3u8(args", start)
+        cls.leg = cls.src[start:end]
 
     def test_the_leg_spins_on_failure(self):
         self.assertIn("for spin in range(3):", self.leg)
@@ -4049,6 +4049,13 @@ class ProtectedCdnSpinTests(unittest.TestCase):
         self.assertIn("The CDN is refusing this exit for a stretch", self.leg)
         self.assertIn("waiting 30s for it to cool (attempt %d of 3)", self.leg)
         self.assertIn("Waiting for the CDN", self.leg)
+
+    def test_a_silent_death_reports_its_exit_code(self):
+        self.assertIn("The downloader stopped (exit code %s)", self.leg)
+
+    def test_a_success_claim_without_a_file_is_named(self):
+        self.assertIn("left no finished ", self.src)
+        self.assertIn("file in the work dir - treating the attempt as a failure.", self.src)
 
 
 class HardExitTests(unittest.TestCase):
