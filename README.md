@@ -10,9 +10,11 @@ file, from 1.1.7 downloads follow the Container setting - MP4 by default -, from
 download is checked over and retried by itself when it fails for a passing reason, and from 1.2.0
 TVNZ+ and ThreeNow work too (NZ sites) -
 see [New in 1.2.0](#new-in-120). From 1.2.1 the NZ sites were retired -
-see [New in 1.2.1](#new-in-121) - and now they're back: TVNZ+ needs you to bring your own
-NZ connection (any VPN or proxy that answers from New Zealand; the app never sets a VPN up
-itself - put it in Tools > 'Per-site proxies ...'), and ThreeNow plays from anywhere.
+see [New in 1.2.1](#new-in-121) - and now they're back. One thing to know up front:
+**TVNZ+ only plays in New Zealand, and Royal Ripper never sets a VPN up - you bring the
+NZ connection** (any VPN or proxy that answers from New Zealand, pasted into Tools >
+'Per-site proxies ...'). ThreeNow plays from anywhere. The whole how-to is at
+[The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz) below.
 
 **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`.
 The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit).
@@ -24,6 +26,9 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.3.0](#new-in-130) ·
+[New in 1.2.3](#new-in-123) ·
+[New in 1.2.2](#new-in-122) ·
 [New in 1.2.1](#new-in-121) ·
 [New in 1.2.0](#new-in-120) ·
 [New in 1.1.8](#new-in-118) ·
@@ -39,6 +44,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Downloading](#downloading) ·
 [The options](#the-options) ·
 [Signing in](#signing-in-sbs-and-10-need-it) ·
+[The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz) ·
 [Services](#services) ·
 [Australian sites](#australian-sites-au-site-recipes-on-by-default) ·
 [Record live TV](#record-live-tv) ·
@@ -50,6 +56,45 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.3.0
+
+- **TVNZ+ and ThreeNow are back, and TVNZ+ says plainly what it needs.** The NZ recipes
+  and resolvers return from before the 1.2.1 strip, sign-in goes through Firefox's
+  localStorage again, and every NZ-related error tells you the fix in words. TVNZ+ needs
+  you to bring your own NZ connection - the whole walkthrough is at
+  [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz). ThreeNow
+  plays from anywhere.
+- **Protected TVNZ+ downloads at real HD now.** TVNZ+'s video ladder ships as two sets
+  (SD rungs and HD rungs in separate groups), and first-set-wins had capped TVNZ+ at
+  576p even on Best - the route now takes the set with the tallest rendition. Every
+  track's key id is matched against the licence's keys (each set carries its own), and
+  manifests that ship without a pssh box get one synthesized from the manifest's own
+  key ids. Verified live: 1080p and 720p Taskmaster NZ downloads, frame-complete.
+- **The downloader is steered properly.** Proved against N_m3u8DL-RE 20260628 that
+  --auto-select ignores -sv/-sa selectors but drop selectors combine with it: a quality
+  cap now drops the taller renditions (a 720p ask gets 720p), and TVNZ+'s
+  audio-description track is dropped by role so the main programme audio is muxed.
+  Retries on the protected route went from 3 to 10, and the Fragments setting now also
+  sizes the hosted route's own fetch pool (it was hardcoded to 4 threads).
+- **Licence storms can't starve the queue.** Granted Widevine keys are banked and
+  reused until they age out, and the cache follows the app wherever it actually lives.
+  The TVNZ+ play ticket survives tunnel cuts, the protected stream's init data gets the
+  whole-download treatment (re-read the episode for a fresh play address, re-fetch the
+  manifest), a geo-wall 403 with an NZ connection set is weather to wait out rather
+  than a verdict, whole-download attempts sit 30s apart so a fresh one lands after the
+  CDN edge has cooled, and OpenSSL's misleading "[Errno 2]" on a cut TLS read counts as
+  the same tunnel-cut family instead of a missing file.
+- **Two protected downloads at once.** The browser-CDM route's whole-body lock only
+  ever guarded its once-per-process init; each download now runs its own CDM instance,
+  storage dir and work files, so the queue's parallel setting applies to protected
+  items too.
+- **Closing the window mid-CDM can't wedge the exit any more.**
+- **A tack-on plugin hands News24, NZ On Screen and MAORI+ to yt-dlp**, SBS's episode
+  listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
+  the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
+  a \u escape so no editor can garble them again.
+- The offline suite stands at 286 green - 101 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
@@ -500,12 +545,41 @@ Press "Sign in to a site" and pick the site.
   says the cookie is missing, sign out of 7plus in Firefox, sign in again, close Firefox.
   Chrome / Edge / Brave mostly refuse to share their sign-in now - use Firefox.
 
+## The NZ connection, step by step (TVNZ+)
+
+TVNZ+ checks your address before it plays anything: its streams only come out to
+New Zealand. Royal Ripper never sets a VPN up itself - **you bring the NZ connection**,
+and the app routes its whole TVNZ+ chain through it (the play ticket, the manifest,
+every segment and the licence). ThreeNow needs none of this: it plays from anywhere.
+
+1. **Get something that answers from New Zealand.** Either form works:
+   - a VPN app connected to a New Zealand server - if it tunnels the whole PC, there
+     is nothing left to configure; or
+   - any VPN or proxy that hands you a proxy address (`http://...` or `socks5://...`,
+     usually `127.0.0.1` plus a port) which exits in New Zealand.
+2. **Paste it into Tools > 'Per-site proxies ...'** - there is an **NZ connection
+   (for TVNZ+)** row at the top of that dialog. Press **Test**. The verdict you want:
+   `The NZ connection works: <ip> answers from New Zealand. TVNZ+ will play.`
+   If it answers from another country, or doesn't answer at all, TVNZ+ will still
+   refuse - fix the connection before downloading. This setting routes TVNZ+ only
+   (your other sites keep their own settings), and it wins over the per-site table
+   for TVNZ+ hosts.
+3. **Sign in to TVNZ+ once**, from the Services tab. TVNZ+ emails you a code; the
+   sign-in lives in Firefox and Royal Ripper reads it from there - it never sees
+   your password.
+4. **Paste a TVNZ+ URL and download.** That's everything - the connection is
+   remembered, and Test re-checks it any time.
+
+No NZ connection set? Downloads refuse politely instead of failing halfway:
+`TVNZ+ only plays in New Zealand - set up your NZ connection in Tools > 'Per-site
+proxies ...'`. Everything else keeps working as normal.
+
 ## Services
 
 | Service | Notes |
 | --- | --- |
 | ABC iView, 10, SBS On Demand, 7plus, 9Now | AU site recipes (below) |
-| TVNZ+ | NZ; needs your own NZ connection (the app never sets a VPN up - paste it in Tools > 'Per-site proxies ...') and a one-time Firefox sign-in |
+| TVNZ+ | NZ; needs your own NZ connection (see [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz)) and a one-time Firefox sign-in |
 | ThreeNow | NZ site, plays from anywhere - no proxy needed; TV-series episodes download (movies aren't in yet) |
 | ABC Kids / ABC Entertains etc. | any show page works; for a channel page use Pick episodes |
 | Tubi | movies and whole series |
@@ -621,4 +695,9 @@ on the clipboard to paste to whoever is helping you.
   builds by default, which get site fixes first).
 - 10 "Not available from your location": if it won't play in the browser either, an
   Australian connection is the fix - a VPN server, or Tools > Per-site proxies ...
+- TVNZ+ "only plays in New Zealand": the download went out from another country.
+  Set up the NZ connection - Tools > 'Per-site proxies ...', the NZ connection row,
+  press Test and expect "answers from New Zealand". Full walkthrough:
+  [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz).
+  ThreeNow never needs it.
 - Tools > Diagnose a URL lists what a site offers (qualities, protection, subtitles).
