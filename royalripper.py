@@ -46,7 +46,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
@@ -1013,7 +1013,7 @@ def run_capture(args, log, set_proc):
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
-def run_nm3u8(args, on_text, on_pct, set_proc):
+def run_nm3u8(args, on_text, on_pct, set_proc, on_tracks=None):
     """Run N_m3u8DL-RE. It crashes when its output goes to a pipe (a bug in its progress
     display), so it gets a real terminal: a pseudo-terminal on macOS/Linux, its own minimised
     console window on Windows. Returns the exit code."""
@@ -1040,7 +1040,7 @@ def run_nm3u8(args, on_text, on_pct, set_proc):
                          start_new_session=True, close_fds=True)
     os.close(slave)
     set_proc(p)
-    pending, last = "", None
+    pending, last, seen = "", None, {}
     try:
         while True:
             r, _, _ = select.select([master], [], [], 0.5)
@@ -1052,8 +1052,18 @@ def run_nm3u8(args, on_text, on_pct, set_proc):
                 if not chunk:
                     break
                 text = _ANSI.sub("", chunk.decode("utf-8", "replace"))
-                for m in re.findall(r"(\d{1,3}\.\d+)%", text):
-                    on_pct(float(m))
+                tracks = nm_tracks(text)
+                if tracks:
+                    vid = next((t for t in tracks if t[0] == "Vid"), None)
+                    if vid:
+                        on_pct(vid[3])
+                    if on_tracks:
+                        for t in tracks:
+                            seen[t[0]] = t
+                        on_tracks(list(seen.values()))
+                else:
+                    for m in re.findall(r"(\d{1,3}\.\d+)%", text):
+                        on_pct(float(m))
                 pending += text
                 *lines, pending = re.split(r"[\r\n]+", pending)
                 for line in lines:
@@ -1100,7 +1110,97 @@ def split_nm3u8_log(line):
     return out
 
 
-def run_nm3u8_captured(args, on_text, on_pct, set_proc):
+# One redraw of N_m3u8DL-RE's redirected progress bar. The shapes the tool
+# prints (all captured verbatim from real runs):
+#     Vid 1920x1080 | 4000 Kbps | Main ------------ 1/456 0.22% -0.00Bps00:02:52
+#     Vid 1280x720 | 2992 Kbps | Main ------------ 12/376 3.19% 7.92MB/270.76MB1.31MBps00:02:55
+#     Aud 128 Kbps | en | 2CH | Main   ------------ 0/100 0.00% -    -    --:--:--
+# One redraw per track glued straight onto the next with no newline between them,
+# the audio/subtitle bars sit at 0.00% until their turn (so a naive "every N.N%"
+# scan reports 0.00 forever), and each track glues onto the previous track's eta
+# ("...52Aud"), so the label must not demand a word boundary before it - only
+# that it is not mid-word ("Sub" inside "Subtitle", "Vid" inside "cencVid").
+NM_TRACK_BAR = re.compile(
+    r"(?<![A-Za-z])(Vid|Aud|Sub)\b.{0,200}?(\d+)/(\d+)\s+(\d+(?:\.\d+)?)%"
+    r"(?:\s+(?P<size>-?[\d.]+[KMG]?B/-?[\d.]+[KMG]?B))?"   # 7.92MB/270.76MB
+    r"(?:\s*(?P<speed>-?[\d.]+[KMG]?B)ps)?"                # 1.31MBps / -0.00Bps
+    r"(?:\s*(?P<eta>\d{2}:\d{2}:\d{2}))?")                 # glued: ...Bps00:02:52
+
+
+def nm_tracks(text):
+    """Latest progress bar per track from a captured N_m3u8DL-RE chunk.
+
+    -> [(kind, done, total, pct, speed, eta)] with one entry per track kind
+    seen in the chunk (the newest redraw of each wins), speed/eta possibly ''
+    (early redraws print '-' for both). pct is the tool's own printed number -
+    authoritative for both the video bar (done/total are segments) and the
+    audio bar (whose total is a 0-100 scale)."""
+    latest = {}
+    for m in NM_TRACK_BAR.finditer(text):
+        latest[m.group(1)] = m
+    out = []
+    for kind, m in latest.items():
+        # N_m3u8DL-RE prints its just-started speed as -0.00Bps; lose the sign
+        speed = "%s/s" % m.group("speed").lstrip("-") if m.group("speed") else ""
+        out.append((kind, int(m.group(2)), int(m.group(3)), float(m.group(4)),
+                    speed, m.group("eta") or ""))
+    return out
+
+
+def nm_row_text(tracks):
+    """Queue-row values for the newest N_m3u8DL-RE track bars.
+
+    The tool downloads the streams one after another (video first), each bar
+    staying on screen at its finished state afterwards. The active track drives
+    the row: video, then audio, then subtitles, then the binary merge.
+    -> (status, pct, speed, eta) or None when nothing in this set changes what
+    the row should say."""
+    vid = next((t for t in tracks if t[0] == "Vid"), None)
+    aud = next((t for t in tracks if t[0] == "Aud"), None)
+    sub = next((t for t in tracks if t[0] == "Sub"), None)
+
+    def done(t):
+        return not t or not t[2] or t[1] >= t[2]
+
+    if vid and vid[2] and vid[1] < vid[2]:
+        return ("Downloading video %d/%d" % (vid[1], vid[2]),
+                vid[3], vid[4], vid[5])
+    if aud and aud[2] and aud[1] < aud[2] and done(vid):
+        return ("Downloading audio %d/%d" % (aud[1], aud[2]),
+                aud[3], aud[4], aud[5])
+    if sub and sub[2] and sub[1] < sub[2] and done(vid) and done(aud):
+        return ("Downloading subtitles %d/%d" % (sub[1], sub[2]),
+                sub[3], sub[4], sub[5])
+    if vid and vid[2] and done(vid) and done(aud) and done(sub):
+        return "Merging segments", 100.0, "", ""
+    return None
+
+
+def nm_phase(line):
+    """A short 'what is it doing now' label for a N_m3u8DL-RE log line, or ''.
+
+    Fed the log entries that already pass through on_text, so the queue row can
+    say more than a percentage: parsing, choosing streams, downloading, the
+    binary merge, the CENC decrypt. Unrecognised lines keep the old label."""
+    low = line.lower()
+    if "loading url" in low or "parsing streams" in low or "selected streams" in low:
+        return "Choosing streams"
+    if "writing meta json" in low:
+        return "Reading the stream list"
+    if "start downloading" in low:
+        return "Starting the download"
+    if "merging" in low or "concat" in low:
+        return "Merging segments"
+    if "decrypt" in low:
+        return "Decrypting"
+    if "multiplexing" in low or "muxing" in low:
+        return "Muxing"
+    if "download complete" in low or "saving" in low:
+        return "Finishing"
+    return ""
+
+
+def run_nm3u8_captured(args, on_text, on_pct, set_proc, on_tracks=None):
     """Run N_m3u8DL-RE with its output captured instead of in its own console window.
     The window hides progress and errors (a protected-stream run died mid-download with
     no trace), and a pipe is safe here because the args carry --no-ansi-color."""
@@ -1108,7 +1208,7 @@ def run_nm3u8_captured(args, on_text, on_pct, set_proc):
                          stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
                          start_new_session=not IS_WIN)
     set_proc(p)
-    pending, last = "", None
+    pending, last, seen = "", None, {}
     try:
         while True:
             try:
@@ -1118,8 +1218,21 @@ def run_nm3u8_captured(args, on_text, on_pct, set_proc):
             if not chunk:
                 break
             text = _ANSI.sub("", chunk.decode("utf-8", "replace"))
-            for m in re.findall(r"(\d{1,3}\.\d+)%", text):
-                on_pct(float(m))
+            tracks = nm_tracks(text)
+            if tracks:
+                vid = next((t for t in tracks if t[0] == "Vid"), None)
+                if vid:
+                    on_pct(vid[3])
+                if on_tracks:
+                    for t in tracks:
+                        seen[t[0]] = t
+                    on_tracks(list(seen.values()))
+            else:
+                # no track bars in this chunk - fall back to any stray percent
+                # (the audio/subtitle bars print 0.00% until their turn, so a
+                # blind "every N.N%" scan would pin the row at 0 forever)
+                for m in re.findall(r"(\d{1,3}\.\d+)%", text):
+                    on_pct(float(m))
             pending += text
             *lines, pending = re.split(r"[\r\n]+", pending)
             for line in lines:
@@ -11126,12 +11239,26 @@ class App:
                             if abs(v - last[0]) >= 0.5 or v >= 100:
                                 last[0] = v
                                 status("Downloading", pct="%.1f%%" % v)
+
+                        def on_tracks(tracks):
+                            row = nm_row_text(tracks)
+                            if row:
+                                status(row[0], pct="%.1f%%" % row[1],
+                                       speed=row[2], eta=row[3])
+
+                        def nm_log(line):
+                            self.log(line)
+                            tag = nm_phase(line)
+                            if tag:
+                                status(tag, speed="", eta="")
+
                         if label == "protected stream":
                             # captured, not the console window: the window swallows errors and its
                             # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
-                            code = run_nm3u8_captured(args, self.log, on_pct, self._set_proc)
+                            code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
+                                                      on_tracks)
                         else:
-                            code = run_nm3u8(args, self.log, on_pct, self._set_proc)
+                            code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)
             else:
                 args = [exe, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
                         "--progress-template", PROG_TEMPLATE, "--windows-filenames",

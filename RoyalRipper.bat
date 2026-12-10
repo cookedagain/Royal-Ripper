@@ -1,7 +1,7 @@
 ﻿@echo off
 setlocal
 cd /d "%~dp0"
-rem RoyalRipper-bat-version: 1.3.0
+rem RoyalRipper-bat-version: 1.3.1
 rem Royal Ripper launcher. The first run sets everything up by itself:
 rem  - uses this PC's Python if it has one with Tk, otherwise downloads a portable Python
 rem    into bin\python (nothing gets installed on the PC, so it travels on a USB stick)

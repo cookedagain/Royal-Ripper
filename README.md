@@ -26,7 +26,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
-[New in 1.3.0](#new-in-130) ·
+[New in 1.3.1](#new-in-131) ·
 [New in 1.2.3](#new-in-123) ·
 [New in 1.2.2](#new-in-122) ·
 [New in 1.2.1](#new-in-121) ·
@@ -57,8 +57,15 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Test channels](#test-channels) ·
 [Problems](#problems)
 
-## New in 1.3.0
+## New in 1.3.1
 
+- **The queue row shows what an NZ download is actually doing.** N_m3u8DL-RE draws one
+  progress bar per track glued straight onto the next with no newlines, and the audio and
+  subtitle bars sit at 0.00% until their turn - the row read every percentage in the chunk
+  and let the idle 0.00 win, so TVNZ+ downloads sat on 0 the whole way through. The bars
+  are now read per track: the row shows "Downloading video 214/456" with the percent, the
+  speed and the ETA, then the audio's turn, then "Merging segments" - and the tool's log
+  lines become plain-words phases (Choosing streams, Decrypting, Muxing) instead of silence.
 - **TVNZ+ and ThreeNow are back, and TVNZ+ says plainly what it needs.** The NZ recipes
   and resolvers return from before the 1.2.1 strip, sign-in goes through Firefox's
   localStorage again, and every NZ-related error tells you the fix in words. TVNZ+ needs
@@ -94,7 +101,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
   the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
   a \u escape so no editor can garble them again.
-- The offline suite stands at 286 green - 101 more tests than 1.2.3 shipped with.
+- The offline suite stands at 294 green - 109 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
