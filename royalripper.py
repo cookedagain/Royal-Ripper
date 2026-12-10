@@ -1558,7 +1558,8 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
             headers = {"Content-Type": "application/octet-stream", "User-Agent": BROWSER_UA,
                        "Origin": origin, "Referer": referer}
             headers.update(extra_headers or {})
-            reply, ctype = _post_licence(licence_url, challenge, headers)
+            reply, ctype = _post_licence(licence_url, challenge, headers,
+                                         tries=5, wait=2.0, log=log)
             ctype = ctype.lower()
             keys = {}
             if "json" in ctype or reply[:1] in (b"{", b"["):
@@ -2909,7 +2910,15 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
 
         def prog():
             if status:
-                status("Downloading", pct="%.1f%%" % (100.0 * done_n[0] / total))
+                n = done_n[0]
+                # the video's segments come first, then the audio's - name the
+                # track the way the N_m3u8DL-RE route does, so the row says
+                # what is downloading instead of a bare "Downloading"
+                if n <= vcount:
+                    label = "Downloading video %d/%d" % (n, vcount)
+                else:
+                    label = "Downloading audio %d/%d" % (n - vcount, acount)
+                status(label, pct="%.1f%%" % (100.0 * n / total))
 
         for frag, raw, info, track, rid, count, t_kid in (
                 (vfrag, v_init, vinfo, vtrack, vrep[0], vcount, v_kid),
@@ -2945,9 +2954,13 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                             results[n] = b
                             cond.notify_all()
 
-                threads = [threading.Thread(target=fetcher, daemon=True)
-                           for _ in range(max(1, threads))]
-                for th in threads:
+                # not `threads = ...`: the pool must not rebind the int the next
+                # track's max(1, threads) reads - that compare crashed every
+                # browser-CDM download the moment its video track finished
+                # ("'>' not supported between instances of 'list' and 'int'")
+                pool = [threading.Thread(target=fetcher, daemon=True)
+                        for _ in range(max(1, threads))]
+                for th in pool:
                     th.start()
                 try:
                     for n in range(count):
@@ -2981,7 +2994,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                         done_n[0] += 1
                         prog()
                 finally:
-                    for th in threads:
+                    for th in pool:
                         pending.put(None)
 
         merged = os.path.join(work, "video.mp4")
@@ -11204,9 +11217,27 @@ class App:
                         # the licence and decrypts every sample itself - no device files
                         # needed. Device files (bin\widevine) stay as the fallback.
                         status("Downloading (browser DRM)", pct="")
+
+                        def prot_log(line):
+                            self.log(line)
+                            # the protected route's storms (licence 502s, geo-walled
+                            # segment 403s, device attempts) used to leave the row
+                            # saying nothing - turn its log lines into the same
+                            # plain-words phases the downloader reports
+                            low = line.lower()
+                            if "signs the licence" in low:
+                                status("Signing the licence", speed="", eta="")
+                            elif "signed the licence" in low:
+                                status("Decrypting", speed="", eta="")
+                            elif "licence ok" in low:
+                                status("Keys granted", speed="", eta="")
+                            elif ("didn't answer" in low or "didn't come through" in low
+                                  or "didn't work" in low or "trying the whole" in low):
+                                status("Retrying", speed="", eta="")
+
                         got = hosted_download_retry(
                             (pssh, licence, protected_src, mpd_text, url, work, best,
-                             self.log, status, lambda: self.stop_flag),
+                             prot_log, status, lambda: self.stop_flag),
                             kw={"extra_headers": prot.get("licence_headers"),
                                 "threads": frag_threads(o)},
                             log=self.log, stop=lambda: self.stop_flag,
@@ -11215,7 +11246,8 @@ class App:
                             code = 0
                         else:
                             status("Getting keys", pct="")
-                            keys = widevine_keys(pssh, licence, self.log, url, prot.get("licence_headers"))
+                            keys = widevine_keys(pssh, licence, prot_log, url,
+                                                 prot.get("licence_headers"))
                             if keys:
                                 keys_file = os.path.join(work, "widevine-keys.txt")
                                 with open(keys_file, "w", encoding="utf-8") as fh:

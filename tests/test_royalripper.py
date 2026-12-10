@@ -3855,6 +3855,16 @@ class FragThreadsTests(unittest.TestCase):
         self.assertEqual(rr.frag_threads({"frags": ""}), 4)
         self.assertEqual(rr.frag_threads({"frags": "many"}), 4)
 
+    def test_pool_does_not_rebind_the_threads_int(self):
+        """The fetch pool is built as `pool = [... for _ in range(max(1, threads))]`.
+        Building it as `threads = ...` rebinds the int to a list mid-loop, so the
+        second track's max(1, threads) compares a list with an int and every
+        browser-CDM download died the moment its video track finished
+        ("'>' not supported between instances of 'list' and 'int'")."""
+        src = open(os.path.join(BASE, "royalripper.py"), encoding="utf-8").read()
+        self.assertIn("pool = [threading.Thread(target=fetcher, daemon=True)", src)
+        self.assertNotIn("threads = [threading.Thread(target=fetcher", src)
+
 
 class HardExitTests(unittest.TestCase):
     """hard_exit ends the process outright instead of winding Python down over
