@@ -5344,11 +5344,17 @@ def tvnz_authorize(content_id, log=lambda t: None):
         "x-client-id": "tvnz-tvnz-mobileweb", "x-device-id": jwt, "x-device-type": "web"})
     data = auth.get("data") or {}
     if not data.get("contentUrl"):
-        code = str((((auth.get("header") or {}).get("errors") or [{}])[0].get("code")) or "")
+        errs = ((auth.get("header") or {}).get("errors") or [{}])[0]
+        code = str(errs.get("code") or "")
         if code == "40050151" or "not entitled" in json.dumps(auth).lower():
+            # TVNZ+ answers 40050151 for geo AND for a lost entitlement, and the two
+            # need opposite fixes (NZ connection vs sign in again) - carry the edge's
+            # own words so the log says which one actually happened
             raise TVNZGeoError(
                 "TVNZ+ only plays in New Zealand, and this download went out from another "
-                "country - set up your NZ connection in Tools > 'Per-site proxies ...'.")
+                "country or lost its entitlement (TVNZ+ said: %s) - check the NZ connection "
+                "in Tools > 'Per-site proxies ...', or sign in to TVNZ+ again."
+                % (errs.get("description") or code or "not entitled"))
         if code == "40020101":
             raise TVNZSigninError("TVNZ+'s sign-in has run out - sign in again with "
                                   "'Sign in to a site' > TVNZ+")
