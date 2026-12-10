@@ -11395,15 +11395,18 @@ class App:
                             # own 10 retries are spent inside ~30s - inside one burst. The
                             # keys are already in hand, so the leg re-spins 30s apart instead
                             # of costing the episode; tmp segments persist, so a mid-download
-                            # death resumes too.
+                            # death resumes too. And a death need not say so: rerun #4 died
+                            # at 68/456 with the tool exiting 0 and cleaning its own tmp, so
+                            # the spin ends on a finished file in the work dir, not on the
+                            # exit code.
                             for spin in range(3):
                                 if self.stop_flag:
                                     code = 1
                                     break
                                 if spin:
-                                    self.log("The CDN is refusing this exit for a stretch - "
-                                             "waiting 30s for it to cool (attempt %d of 3)."
-                                             % (spin + 1))
+                                    self.log("The downloader didn't come back with a finished "
+                                             "file - waiting 30s for the CDN to cool "
+                                             "(attempt %d of 3)." % (spin + 1))
                                     status("Waiting for the CDN", speed="", eta="")
                                     for _ in range(30):
                                         if self.stop_flag:
@@ -11413,7 +11416,10 @@ class App:
                                                           on_tracks)
                                 if code != 0:
                                     self.log("The downloader stopped (exit code %s)." % code)
-                                if code == 0:
+                                done = any(f.startswith("video") and f.lower().endswith(MEDIA_EXTS)
+                                           and not f.endswith(".small")
+                                           for f in os.listdir(work))
+                                if code == 0 and done:
                                     break
                         else:
                             code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)

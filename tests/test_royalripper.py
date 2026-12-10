@@ -4043,15 +4043,19 @@ class ProtectedCdnSpinTests(unittest.TestCase):
     def test_the_cool_down_is_stop_aware(self):
         self.assertIn("for _ in range(30):", self.leg)
         self.assertIn("if self.stop_flag:", self.leg)
-        self.assertIn("if code == 0:", self.leg)
 
     def test_the_wait_is_announced_in_plain_words(self):
-        self.assertIn("The CDN is refusing this exit for a stretch", self.leg)
-        self.assertIn("waiting 30s for it to cool (attempt %d of 3)", self.leg)
+        self.assertIn("didn't come back with a finished ", self.leg)
+        self.assertIn("file - waiting 30s for the CDN to cool ", self.leg)
+        self.assertIn('"(attempt %d of 3)." % (spin + 1)', self.leg)
         self.assertIn("Waiting for the CDN", self.leg)
 
     def test_a_silent_death_reports_its_exit_code(self):
         self.assertIn("The downloader stopped (exit code %s)", self.leg)
+
+    def test_a_spin_only_ends_on_a_real_file(self):
+        self.assertIn('done = any(f.startswith("video")', self.leg)
+        self.assertIn("if code == 0 and done:", self.leg)
 
     def test_a_success_claim_without_a_file_is_named(self):
         self.assertIn("left no finished ", self.src)
