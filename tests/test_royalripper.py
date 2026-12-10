@@ -3876,7 +3876,7 @@ class WidevineKeysPatientTests(unittest.TestCase):
         self.addCleanup(setattr, rr, "widevine_keys", saved[0])
         self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
         calls = []
-        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys_cached = lambda p, stale_ok=False: None
         rr.widevine_keys = (lambda *a, **k: calls.append(1)
                             or (None if len(calls) < 3 else "kid:key"))
         self.assertEqual(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
@@ -3887,7 +3887,7 @@ class WidevineKeysPatientTests(unittest.TestCase):
         saved = rr.widevine_keys, rr.widevine_keys_cached
         self.addCleanup(setattr, rr, "widevine_keys", saved[0])
         self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
-        rr.widevine_keys_cached = lambda p: "kid:key"
+        rr.widevine_keys_cached = lambda p, stale_ok=False: "kid:key"
         def boom(*a, **k):
             raise AssertionError("the device sweep must not run when the cache answers")
         rr.widevine_keys = boom
@@ -3897,7 +3897,7 @@ class WidevineKeysPatientTests(unittest.TestCase):
         saved = rr.widevine_keys, rr.widevine_keys_cached
         self.addCleanup(setattr, rr, "widevine_keys", saved[0])
         self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
-        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys_cached = lambda p, stale_ok=False: None
         rr.widevine_keys = lambda *a, **k: self.fail("no sweep after a stop")
         self.assertIsNone(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
                                                    stop=lambda: True))
@@ -3907,11 +3907,117 @@ class WidevineKeysPatientTests(unittest.TestCase):
         self.addCleanup(setattr, rr, "widevine_keys", saved[0])
         self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
         calls = []
-        rr.widevine_keys_cached = lambda p: None
+        rr.widevine_keys_cached = lambda p, stale_ok=False: None
         rr.widevine_keys = lambda *a, **k: calls.append(1) or None
         self.assertIsNone(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
                                                    rounds=3, wait=0))
         self.assertEqual(len(calls), 3)
+
+    def test_last_resort_checks_the_aged_bank_after_the_rounds(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        stale_calls = []
+        rr.widevine_keys_cached = (lambda p, stale_ok=False:
+                                   stale_calls.append(stale_ok) or None)
+        rr.widevine_keys = lambda *a, **k: None
+        self.assertIsNone(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
+                                                   rounds=2, wait=0))
+        # every round checks fresh first; only after the last round does the
+        # aged bank get consulted
+        self.assertEqual(stale_calls, [False, False, True])
+
+    def test_stale_bank_rescues_the_run(self):
+        saved = rr.widevine_keys, rr.widevine_keys_cached
+        self.addCleanup(setattr, rr, "widevine_keys", saved[0])
+        self.addCleanup(setattr, rr, "widevine_keys_cached", saved[1])
+        sweeps = []
+        rr.widevine_keys_cached = (lambda p, stale_ok=False:
+                                   None if not stale_ok else "kid:key")
+        rr.widevine_keys = lambda *a, **k: sweeps.append(1) or None
+        self.assertEqual(rr.widevine_keys_patient("pssh", "lic", lambda t: None,
+                                                  rounds=2, wait=0), "kid:key")
+        # the rounds swept the devices (and came up empty); the win came from
+        # the aged bank after them
+        self.assertEqual(len(sweeps), 2)
+
+
+class RefreshBankedKeysTests(unittest.TestCase):
+    """The daily startup refresh re-asks the licence server for every banked
+    stream's remembered request, so a storm later in the day finds a warm cache
+    instead of an aged one."""
+
+    @staticmethod
+    def _bank(pssh, lic, kid, key, **extra):
+        ctx = {"pssh": pssh, "lic": lic}
+        ctx.update(extra)
+        rr._bank_widevine_keys({kid: key}, ctx)
+
+    def test_regrants_each_remembered_request(self):
+        saved = rr.widevine_keys
+        self.addCleanup(setattr, rr, "widevine_keys", saved)
+        calls = []
+        def fake(pssh, lic, log, page_url=None, extra_headers=None):
+            calls.append((pssh, lic, page_url, extra_headers))
+            return "kid:key"
+        rr.widevine_keys = fake
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(rr, "BASE_DIR", d):
+                self._bank("P1", "L1", "aa" * 16, "11" * 16,
+                           page="https://x/page", hdrs={"a": "b"})
+                self._bank("P2", "L2", "bb" * 16, "22" * 16, page="", hdrs={})
+                self.assertEqual(rr.refresh_banked_keys(), 2)
+            self.assertEqual(calls, [("P1", "L1", "https://x/page", {"a": "b"}),
+                                     ("P2", "L2", None, {})])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_contextless_entries_and_an_empty_bank_cost_nothing(self):
+        saved = rr.widevine_keys
+        self.addCleanup(setattr, rr, "widevine_keys", saved)
+        def boom(*a, **k):
+            raise AssertionError("no licence round-trip without a remembered request")
+        rr.widevine_keys = boom
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(rr, "BASE_DIR", d):
+                self.assertEqual(rr.refresh_banked_keys(), 0)  # no bank at all
+                rr._bank_widevine_keys({"cc" * 16: "33" * 16})  # old format: no context
+                self.assertEqual(rr.refresh_banked_keys(), 0)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_failing_stream_doesnt_stop_the_rest(self):
+        saved = rr.widevine_keys
+        self.addCleanup(setattr, rr, "widevine_keys", saved)
+        def fake(pssh, lic, log, page_url=None, extra_headers=None):
+            return "kid:key" if pssh == "P2" else None
+        rr.widevine_keys = fake
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(rr, "BASE_DIR", d):
+                self._bank("P1", "L1", "aa" * 16, "11" * 16)
+                self._bank("P2", "L2", "bb" * 16, "22" * 16)
+                self.assertEqual(rr.refresh_banked_keys(), 1)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_cap_limits_the_licence_cost(self):
+        saved = rr.widevine_keys
+        self.addCleanup(setattr, rr, "widevine_keys", saved)
+        calls = []
+        rr.widevine_keys = (lambda pssh, lic, log, page_url=None, extra_headers=None:
+                            calls.append(pssh) or "kid:key")
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(rr, "BASE_DIR", d):
+                for i in range(3):
+                    self._bank("P%d" % i, "L%d" % i, ("%02x" % i) * 16, "44" * 16)
+                self.assertEqual(rr.refresh_banked_keys(max_contexts=2), 2)
+            self.assertEqual(calls, ["P0", "P1"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 class HardExitTests(unittest.TestCase):
@@ -4077,6 +4183,32 @@ class WidevineKeysCacheTests(unittest.TestCase):
                 rr._bank_widevine_keys({kid: key})
                 rr._save_json(cache, {kid: {"key": key, "t": time.time() - rr.WIDEVINE_KEYS_CACHE_TTL - 10}})
                 self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64([kid])))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_stale_ok_lets_aged_entries_answer(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = os.path.join(d, "widevine-keys-cache.json")
+            kid, key = "88" * 16, "99" * 16
+            with mock.patch.object(rr, "BASE_DIR", d):
+                rr._save_json(cache, {kid: {"key": key, "t": time.time() - rr.WIDEVINE_KEYS_CACHE_TTL - 10}})
+                self.assertIsNone(rr.widevine_keys_cached(self._pssh_b64([kid])))
+                self.assertEqual(rr.widevine_keys_cached(self._pssh_b64([kid]), stale_ok=True),
+                                 "%s:%s" % (kid, key))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_stale_ok_still_refuses_a_missing_kid(self):
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.object(rr, "BASE_DIR", d):
+                rr._bank_widevine_keys({"55" * 16: "66" * 16})
+                # aged-out would pass, but a kid with no entry at all still refuses
+                rr._save_json(os.path.join(d, "widevine-keys-cache.json"),
+                              {"55" * 16: {"key": "66" * 16, "t": 0}})
+                self.assertIsNone(rr.widevine_keys_cached(
+                    self._pssh_b64(["55" * 16, "77" * 16]), stale_ok=True))
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

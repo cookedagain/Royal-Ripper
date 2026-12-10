@@ -86,6 +86,13 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   sizes the hosted route's own fetch pool (it was hardcoded to 4 threads).
 - **Licence storms can't starve the queue.** Granted Widevine keys are banked and
   reused until they age out, and the cache follows the app wherever it actually lives.
+  The bank is re-granted once a day at startup (each banked stream remembers the exact
+  request that produced it, so the refresh is one licence round-trip per stream, and a
+  storm later in the day finds a warm cache instead of an aged one). If the licence
+  server still won't answer, the device sweep rides it out - round after round a
+  minute apart - and as a last resort the keys banked from an earlier grant still
+  count past their trust window, because content keys don't rotate for an episode
+  that's still up.
   The TVNZ+ play ticket survives tunnel cuts, the protected stream's init data gets the
   whole-download treatment (re-read the episode for a fresh play address, re-fetch the
   manifest), a geo-wall 403 with an NZ connection set is weather to wait out rather
@@ -101,7 +108,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
   the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
   a \u escape so no editor can garble them again.
-- The offline suite stands at 295 green - 110 more tests than 1.2.3 shipped with.
+- The offline suite stands at 307 green - 122 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
