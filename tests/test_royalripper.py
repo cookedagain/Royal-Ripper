@@ -1253,6 +1253,12 @@ class MpdTextTracksTests(unittest.TestCase):
         # 1200); the next entry has no t, so it continues from the cursor (1800)
         self.assertEqual(st["times"], [0, 600, 1200, 1800])
 
+    def test_a_none_mpd_url_is_no_tracks(self):
+        # fetch_dash_subs' caller hands over the protected route's own src; a
+        # caller without an address gets None back, not a crash on the
+        # fastly-token check (the failure rerun #6 died on).
+        self.assertIsNone(rr._mpd_tracks(None, self.TEXT_MPD))
+
     def test_video_and_audio_parsing_is_untouched(self):
         t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TEXT_MPD)
         vids = [x for x in t["tracks"] if x["kind"] == "video"]
@@ -1394,6 +1400,11 @@ class FetchDashSubsTests(unittest.TestCase):
         saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
                                    lambda t: None, "https://p/")
         self.assertEqual(saved, [])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
+
+    def test_a_none_mpd_url_bails_out_gracefully(self):
+        self.assertEqual(rr.fetch_dash_subs(None, self.MPD, self.work,
+                                            lambda t: None, "https://p/"), [])
         self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
 
 
