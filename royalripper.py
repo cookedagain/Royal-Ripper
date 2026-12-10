@@ -2206,9 +2206,10 @@ def _mpd_tracks(mpd_url, mpd_text):
     (every segment's start time is listed exactly - TVNZ+ serves that shape). The
     timeline ones carry their segment start times in "times"/"durs".
 
-    None when the manifest isn't either shape - the device route handles the rest.
+    None when the manifest isn't either shape or no manifest address was given
+    (the segment URLs hang off it) - the device route handles the rest.
     """
-    if not (mpd_text or "").strip():
+    if not (mpd_text or "").strip() or not mpd_url:
         return None
     token = mpd_url.split("fastly_token=", 1)[1].split("&", 1)[0] \
         if "fastly_token=" in mpd_url else ""
@@ -11694,11 +11695,15 @@ class App:
                         self.log("No subtitles on the page - checking the stream itself ...")
                 if not any(f.startswith("subs.") and f.lower().endswith(".srt")
                            for f in os.listdir(work)) and prot and mpd_text \
-                        and media and not any(x.get("codec_type") == "subtitle"
-                                              for x in probe_media(media[0]).get("streams", [])):
+                        and protected_src and media \
+                        and not any(x.get("codec_type") == "subtitle"
+                                    for x in probe_media(media[0]).get("streams", [])):
                     # TVNZ+ keeps its captions on the manifest's own wvtt text track,
                     # which the playback data doesn't mention - pull them from there.
-                    got = fetch_dash_subs(manifest, mpd_text, work, self.log, url,
+                    # The manifest's address is the protected route's own src, the one
+                    # mpd_text was read from; the recipe's manifest_of is often None
+                    # on these sites.
+                    got = fetch_dash_subs(protected_src, mpd_text, work, self.log, url,
                                           stop=lambda: self.stop_flag)
                     if got:
                         self.log("Pulled %d caption track(s) from the DASH manifest." % len(got))
