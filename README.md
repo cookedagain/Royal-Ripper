@@ -101,7 +101,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
   the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
   a \u escape so no editor can garble them again.
-- The offline suite stands at 294 green - 109 more tests than 1.2.3 shipped with.
+- The offline suite stands at 295 green - 110 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
