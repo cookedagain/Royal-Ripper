@@ -1211,6 +1211,192 @@ class MpdTracksTests(unittest.TestCase):
         self.assertIsNone(rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", mpd))
 
 
+def _mk_sub_init(timescale=600):
+    """A minimal wvtt init segment: moov > trak > mdia > mdhd carrying the timescale."""
+    mdhd = _mkfull(b"mdhd", 0, 0, b"\x00" * 8 + struct.pack(">I", timescale)
+                   + struct.pack(">I", 0) + b"\x00\x00" + b"\x00\x00")
+    return _mkbox(b"moov", _mkbox(b"trak", _mkbox(b"mdia", mdhd)))
+
+
+class MpdTextTracksTests(unittest.TestCase):
+    """TVNZ+ carries its captions on their own wvtt adaptation set - the hosted
+    route's subs step pulls that track when the playback data lists none."""
+
+    TEXT_MPD = (
+        '<MPD mediaPresentationDuration="PT13M59.213333S" xmlns="urn:mpeg:dash:schema:mpd:2011">'
+        '<Period>'
+        '<AdaptationSet mimeType="video/mp4" contentType="video">'
+        '<SegmentTemplate initialization="v-$RepresentationID$.dash" '
+        'media="v-$RepresentationID$-$Time$.dash" timescale="600">'
+        '<SegmentTimeline><S d="600" r="1" t="0"/></SegmentTimeline></SegmentTemplate>'
+        '<Representation bandwidth="4000000" codecs="avc1.640028" height="1080" '
+        'id="video=4000000" width="1920"/>'
+        '</AdaptationSet>'
+        '<AdaptationSet codecs="wvtt" contentType="text" id="3" lang="en" '
+        'mimeType="application/mp4">'
+        '<SegmentTemplate initialization="s-$RepresentationID$.dash" '
+        'media="s-$RepresentationID$-$Time$.dash" timescale="600">'
+        '<SegmentTimeline><S d="600" r="2" t="0"/><S d="900"/></SegmentTimeline>'
+        '</SegmentTemplate>'
+        '<Representation bandwidth="1000" id="textstream_eng=1000"/>'
+        '</AdaptationSet>'
+        '</Period></MPD>')
+
+    def test_text_track_is_parsed_with_its_language(self):
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TEXT_MPD)
+        subs = [x for x in t["tracks"] if x["kind"] == "text"]
+        self.assertEqual(len(subs), 1)
+        st = subs[0]
+        self.assertEqual(st["lang"], "en")
+        self.assertEqual([r[0] for r in st["reps"]], ["textstream_eng=1000"])
+        # r counts repeats after the first: d=600 r=2 is three segments (0, 600,
+        # 1200); the next entry has no t, so it continues from the cursor (1800)
+        self.assertEqual(st["times"], [0, 600, 1200, 1800])
+
+    def test_video_and_audio_parsing_is_untouched(self):
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TEXT_MPD)
+        vids = [x for x in t["tracks"] if x["kind"] == "video"]
+        self.assertEqual(len(vids), 1)
+        self.assertEqual(vids[0]["lang"], "")  # video sets carry no lang attribute
+
+    def test_text_segment_urls_build_with_the_track_id(self):
+        t = rr._mpd_tracks("https://cdn.example.tvnz.co.nz/v1/dash/h/index.mpd", self.TEXT_MPD)
+        st = [x for x in t["tracks"] if x["kind"] == "text"][0]
+        self.assertEqual(rr._dash_url(st, "textstream_eng=1000"),
+                         "https://cdn.example.tvnz.co.nz/v1/dash/h/s-textstream_eng=1000.dash")
+        seg = rr._dash_url(st, "textstream_eng=1000", time_val=600)
+        self.assertEqual(seg, "https://cdn.example.tvnz.co.nz/v1/dash/h/"
+                              "s-textstream_eng=1000-600.dash")
+        self.assertNotIn("$", seg)
+
+
+class WvttCuesTests(unittest.TestCase):
+    """The wvtt sample decoder: vttc holds a cue, vtte ends one, a repeat of the
+    same text keeps it on screen, tfhd's default_sample_size covers size-less
+    truns, and tfdt's 64-bit base is absolute."""
+
+    @staticmethod
+    def seg(base, cues, default_size=None):
+        """A wvtt media segment: moof(traf(tfhd+tfdt+trun)) + mdat.
+        cues: [(kind, text, dur)] - kind b"vttc" (text bytes) or b"vtte".
+        |default_size| switches to the size-less trun shape TVNZ+'s keep-alive
+        segments use, with tfhd carrying default_sample_size."""
+        chunks = [_mkbox(kind, _mkbox(b"payl", text) if kind == b"vttc" else b"")
+                  for kind, text, _ in cues]
+        payload = b"".join(chunks)
+        if default_size is not None:
+            tfhd = _mkfull(b"tfhd", 0x10, 0, struct.pack(">II", 1, default_size))
+            trun_flags = 0x101  # durations only - sizes come from the tfhd default
+            entries = b"".join(struct.pack(">I", d) for _k, _t, d in cues)
+        else:
+            tfhd = _mkfull(b"tfhd", 0x20, 0, struct.pack(">I", 1))
+            trun_flags = 0x301  # durations + sizes (per-sample order: duration, size)
+            entries = b"".join(struct.pack(">II", d, len(c))
+                               for c, (_k, _t, d) in zip(chunks, cues))
+        tfdt = _mkfull(b"tfdt", 0, 1, struct.pack(">Q", base))
+        trun = _mkfull(b"trun", trun_flags, 0, struct.pack(">I", len(chunks))
+                       + struct.pack(">i", 0) + entries)
+        return _mkbox(b"moof", _mkbox(b"traf", tfhd + tfdt + trun)) \
+            + _mkbox(b"mdat", payload)
+
+    def test_cues_times_and_repeat_extension(self):
+        data = _mk_sub_init(600) + self.seg(0, [
+            (b"vttc", b"Hello", 1200), (b"vtte", b"", 600), (b"vttc", b"Bye", 600)])
+        # the vtte at 1200 ticks closes "Hello"; "Bye" runs to the stream's end
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "Hello"), (3000, 4000, "Bye")])
+
+    def test_a_repeated_cue_extends_instead_of_restarting(self):
+        data = _mk_sub_init(600) + self.seg(0, [
+            (b"vttc", b"- Argh!", 1104), (b"vttc", b"- Argh!", 96), (b"vtte", b"", 24)])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "- Argh!")])
+
+    def test_sizeless_truns_use_the_default_sample_size(self):
+        data = _mk_sub_init(600) + self.seg(0, [(b"vttc", b"Hi", 1200)]) \
+            + self.seg(1200, [(b"vtte", b"", 600), (b"vtte", b"", 600)], default_size=8)
+        # the keep-alive segment's first vtte (64-bit tfdt base 1200) closes "Hi"
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "Hi")])
+
+    def test_empty_cue_text_is_dropped(self):
+        data = _mk_sub_init(600) + self.seg(0, [
+            (b"vttc", b"A", 600), (b"vttc", b"", 600), (b"vttc", b"B", 600)])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 1000, "A"), (2000, 3000, "B")])
+
+    def test_multiline_cue_text_survives(self):
+        data = _mk_sub_init(600) + self.seg(0, [(b"vttc", b"two lines\nhere", 600)])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 1000, "two lines\nhere")])
+
+
+class FetchDashSubsTests(unittest.TestCase):
+    """fetch_dash_subs walks the manifest's text track and lands subs.<lang>.srt."""
+
+    MPD = MpdTextTracksTests.TEXT_MPD.replace(
+        '<S d="600" r="2" t="0"/><S d="900"/>', '<S d="600" r="1" t="0"/><S d="600"/>')
+    BASE = "https://cdn.example.tvnz.co.nz/v1/dash/h/"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = tmp.name
+
+    def patch_fetch(self, fake):
+        saved = rr._fetch_bytes
+        self.addCleanup(setattr, rr, "_fetch_bytes", saved)
+        rr._fetch_bytes = fake
+
+    def bodies(self):
+        return {
+            "s-textstream_eng=1000.dash": _mk_sub_init(600),
+            "s-textstream_eng=1000-0.dash": WvttCuesTests.seg(0, [(b"vttc", b"Hi there", 600)]),
+            "s-textstream_eng=1000-600.dash": WvttCuesTests.seg(600, [(b"vttc", b"Again", 600)]),
+            "s-textstream_eng=1000-1200.dash": WvttCuesTests.seg(1200, [(b"vtte", b"", 600)]),
+        }
+
+    def test_pulls_the_text_track_and_writes_srt(self):
+        table = self.bodies()
+
+        def fake(url, referer, timeout=60, log=None):
+            for tail, body in table.items():
+                if url.endswith(tail):
+                    return body
+            raise urllib.error.HTTPError(url, 404, "nope", {}, None)
+
+        self.patch_fetch(fake)
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+                                   lambda t: None, "https://p/")
+        self.assertEqual([os.path.basename(f) for f in saved], ["subs.en.srt"])
+        text = open(saved[0], encoding="utf-8-sig").read()
+        self.assertIn("00:00:00,000 --> 00:00:01,000", text)
+        self.assertIn("Hi there", text)
+        self.assertIn("Again", text)
+        self.assertEqual(len(rr.srt_cues(saved[0])), 2)
+
+    def test_stop_bails_out_before_more_segments(self):
+        calls = []
+
+        def fake(url, referer, timeout=60, log=None):
+            calls.append(url)
+            if url.endswith("s-textstream_eng=1000.dash"):
+                return _mk_sub_init(600)
+            return WvttCuesTests.seg(600, [(b"vtte", b"", 600)])
+
+        self.patch_fetch(fake)
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+                                   lambda t: None, "https://p/", stop=lambda: True)
+        self.assertEqual(saved, [])
+        self.assertEqual(len(calls), 1)  # the init only - no segment was fetched
+        self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
+
+    def test_a_broken_fetch_leaves_no_subs_file(self):
+        def fake(url, referer, timeout=60, log=None):
+            raise urllib.error.HTTPError(url, 403, "forbidden", {}, None)
+
+        self.patch_fetch(fake)
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+                                   lambda t: None, "https://p/")
+        self.assertEqual(saved, [])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
+
+
 class FetchResilienceTests(unittest.TestCase):
     """_fetch_bytes survives the CDN's mid-connection cuts by resuming with Range,
     and _post_licence rides out the licence edge's 502 bursts."""

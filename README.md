@@ -108,7 +108,15 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
   the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
   a \u escape so no editor can garble them again.
-- The offline suite stands at 313 green - 128 more tests than 1.2.3 shipped with.
+- **TVNZ+ downloads through the hosted route keep their captions.** TVNZ+ serves its
+  subtitles as a wvtt text track on the stream's own manifest, which the playback data
+  doesn't mention - so a download that rode the hosted route came out picture-and-sound
+  perfect but subtitle-less while the same episode via N_m3u8DL-RE carried captions. When
+  nothing else produced subtitles, the manifest's text track is now pulled the way the
+  video was (init plus every timeline segment through the byte-range medicine), decoded
+  straight out of its wvtt samples and muxed in. Verified against a reference download:
+  all 885 cues, text and timestamps identical.
+- The offline suite stands at 324 green - 139 more tests than 1.2.3 shipped with.
 
 ## New in 1.2.3
 
