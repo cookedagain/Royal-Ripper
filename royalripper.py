@@ -2195,9 +2195,11 @@ def _iso_secs(text):
 
 def _mpd_tracks(mpd_url, mpd_text):
     """A DASH manifest worked out into downloadable tracks (the hosted-CDM route
-    fetches the segments itself): for each audio/video adaptation set its segment
-    template, timescale, per-segment duration, start number and renditions, plus
-    the duration the manifest states (media segment counts derive from it).
+    fetches the segments itself): for each audio/video/text adaptation set its
+    segment template, timescale, per-segment duration, start number and
+    renditions, plus the duration the manifest states (media segment counts
+    derive from it). Text sets (wvtt captions - TVNZ+ serves them this way)
+    come along for the subs step; the download itself only takes video/audio.
 
     SegmentTemplate manifests come in two addressing shapes: $Number$ (a fixed
     duration attribute says how long every segment is) and $Time$ + SegmentTimeline
@@ -2222,6 +2224,8 @@ def _mpd_tracks(mpd_url, mpd_text):
     for blk in re.finditer(r"<AdaptationSet\b.*?</AdaptationSet>", mpd_text, re.S):
         a = blk.group(0)
         kind = "video" if "video/mp4" in a else ("audio" if "audio/mp4" in a else None)
+        if not kind and ('contentType="text"' in a or 'codecs="wvtt"' in a):
+            kind = "text"  # captions on their own track (TVNZ+ serves wvtt this way)
         if not kind:
             continue
         st = re.search(r"<SegmentTemplate\b[^>]*>", a)
@@ -2286,12 +2290,14 @@ def _mpd_tracks(mpd_url, mpd_text):
         if not base.startswith("http"):
             base = mpd_url.rsplit("/", 1)[0] + "/" + base
         role = re.search(r'<Role\b[^>]*value="([^"]*)"', a)
+        lang = re.search(r'\blang="([^"]*)"', a)
         track = {"kind": kind, "base": base, "token": token,
                  "init_t": init_t.group(1), "media_t": media_t.group(1),
                  "timescale": int(ts.group(1)),
                  "segdur": int(du.group(1)) if du else 0,
                  "start": int(sn.group(1)) if sn else 1, "reps": reps,
-                 "role": role.group(1) if role else ""}
+                 "role": role.group(1) if role else "",
+                 "lang": lang.group(1) if lang else ""}
         if times is not None:
             track["times"] = times
             track["durs"] = durs
@@ -3186,6 +3192,180 @@ def fetch_text_tracks(tracks, work, ffmpeg, log, page_url=None):
                            capture_output=True, text=True, creationflags=NO_WINDOW)
         os.remove(vtt)
         if p.returncode == 0 and os.path.isfile(srt) and srt_cues(srt):
+            saved.append(srt)
+        elif os.path.isfile(srt):
+            os.remove(srt)
+    return saved
+
+
+def _srt_stamp(ms):
+    """Milliseconds as an SRT timestamp (00:00:04,200)."""
+    ms = max(0, int(ms))
+    h, r = divmod(ms, 3600000)
+    m, r = divmod(r, 60000)
+    s, ms = divmod(r, 1000)
+    return "%02d:%02d:%02d,%03d" % (h, m, s, ms)
+
+
+def _wvtt_cues(data):
+    """Cues out of a concatenated MP4-WebVTT (wvtt) text track - the shape DASH
+    manifests carry captions in (TVNZ+ serves them this way). The init's mdhd
+    sets the timescale; each moof's traf carries the sample table (tfhd's
+    default_sample_size covers truns that list no sizes, and tfdt's base is
+    64-bit and absolute - segments may jump); the samples in the mdat that
+    follows are plain boxes: vttc holds a cue's text, vtte ends one, and a
+    vttc repeating the cue's text just keeps it on screen.
+    -> [(start_ms, end_ms, text)]"""
+    timescale = 600
+    for bx in _boxes(data, 0, len(data)):
+        if bx.type != b"moov":
+            continue
+        for tk in _boxes(data, bx.body, bx.end):
+            if tk.type != b"trak":
+                continue
+            mdia = _child(data, tk.body, tk.end, b"mdia")
+            mdhd = _child(data, mdia.body, mdia.end, b"mdhd") if mdia else None
+            if mdhd:
+                at = mdhd.body + (20 if data[mdhd.body] else 12)
+                timescale = struct.unpack(">I", data[at:at + 4])[0] or timescale
+                break
+    cues = []  # (start, end, text) in timescale units
+    pending = None  # [start, text]
+    last = 0
+    stash = None
+    for bx in _boxes(data, 0, len(data)):
+        if bx.type == b"moof":
+            base = default_dur = default_size = None
+            samples = []
+            for tr in _boxes(data, bx.body, bx.end):
+                if tr.type != b"traf":
+                    continue
+                for hd in _boxes(data, tr.body, tr.end):
+                    if hd.type == b"tfhd":
+                        flags = struct.unpack(">I", data[hd.body:hd.body + 4])[0] & 0xFFFFFF
+                        p = hd.body + 8  # past version/flags and track_id
+                        if flags & 0x1:
+                            p += 8
+                        if flags & 0x2:
+                            p += 4
+                        if flags & 0x8:
+                            default_dur = struct.unpack(">I", data[p:p + 4])[0]
+                            p += 4
+                        if flags & 0x10:
+                            default_size = struct.unpack(">I", data[p:p + 4])[0]
+                            p += 4
+                    elif hd.type == b"tfdt":
+                        base = struct.unpack(">Q", data[hd.body + 4:hd.body + 12])[0] \
+                            if data[hd.body] \
+                            else struct.unpack(">I", data[hd.body + 4:hd.body + 8])[0]
+                    elif hd.type == b"trun":
+                        flags = struct.unpack(">I", data[hd.body:hd.body + 4])[0] & 0xFFFFFF
+                        count = struct.unpack(">I", data[hd.body + 4:hd.body + 8])[0]
+                        p = hd.body + 8
+                        if flags & 0x1:
+                            p += 4
+                        if flags & 0x4:
+                            p += 4
+                        for _ in range(count):
+                            dur = size = None
+                            if flags & 0x100:
+                                dur = struct.unpack(">I", data[p:p + 4])[0]
+                                p += 4
+                            if flags & 0x200:
+                                size = struct.unpack(">I", data[p:p + 4])[0]
+                                p += 4
+                            if flags & 0x400:
+                                p += 4
+                            if flags & 0x800:
+                                p += 4
+                            samples.append((size if size is not None else default_size,
+                                            dur if dur is not None else default_dur))
+            if base is not None and samples:
+                stash = (base, samples)
+        elif bx.type == b"mdat" and stash:
+            base, samples = stash
+            stash = None
+            at = bx.body
+            cursor = base
+            for size, dur in samples:
+                chunk = data[at:at + (size or 0)]
+                at += size or 0
+                kind = chunk[4:8]
+                if kind == b"vttc":
+                    text = b""
+                    io = 8  # the sample is the vttc box itself; walk its inner boxes
+                    while io + 8 <= len(chunk):
+                        isz, inner = struct.unpack(">I4s", chunk[io:io + 8])
+                        if isz < 8:
+                            break
+                        if inner == b"payl":
+                            text += chunk[io + 8:io + isz]
+                        io += isz
+                    text = text.decode("utf-8", "replace")
+                    if not pending or pending[1] != text:
+                        if pending:
+                            cues.append((pending[0], cursor, pending[1]))
+                        pending = [cursor, text]
+                elif kind == b"vtte" and pending:
+                    cues.append((pending[0], cursor, pending[1]))
+                    pending = None
+                cursor += dur or 0
+                last = cursor
+    if pending:
+        cues.append((pending[0], last, pending[1]))
+    return [(a * 1000 // timescale, b * 1000 // timescale, t)
+            for a, b, t in cues if t.strip()]
+
+
+def fetch_dash_subs(mpd_url, mpd_text, work, log, referer, stop=None):
+    """Captions off the DASH manifest when the playback data lists none (TVNZ+
+    keeps its captions in a wvtt text track the playback JSON doesn't mention):
+    pull the track the way the video was pulled - the init plus every timeline
+    segment through _fetch_bytes - decode it with _wvtt_cues and save
+    subs.<lang>.srt. -> the files saved"""
+    tracks = _mpd_tracks(mpd_url, mpd_text)
+    if not tracks:
+        return []
+    saved = []
+    for t in [x for x in tracks["tracks"] if x["kind"] == "text"]:
+        if not t["reps"]:
+            continue
+        rid = t["reps"][0][0]
+        lang = (t.get("lang") or "en").split("-")[0].lower()
+        if not re.fullmatch(r"[a-z]{2,3}", lang or ""):
+            lang = "en"
+        forced = t.get("role") == "forced"
+        if t.get("times"):
+            starts = list(t["times"])
+            stamp = lambda at: _dash_url(t, rid, time_val=at)
+        else:
+            if not t["segdur"] or not t["timescale"]:
+                continue
+            total = int(round(tracks["duration"] * t["timescale"]))
+            starts = [t["start"] + i for i in range(max(1, -(-total // t["segdur"])))]
+            stamp = lambda at: _dash_url(t, rid, number=at)
+        log("The %s captions live on the manifest itself - pulling %d segment(s) ..."
+            % (lang, len(starts) + 1))
+        try:
+            data = bytearray(_fetch_bytes(_dash_url(t, rid), referer, log=log))
+            for i, at in enumerate(starts):
+                if stop and stop():
+                    return []
+                data += _fetch_bytes(stamp(at), referer, log=log)
+                if (i + 1) % 100 == 0:
+                    log("  captions: %d of %d segments." % (i + 1, len(starts)))
+        except Exception as e:
+            log("The manifest's caption track didn't come through: %s" % e)
+            continue
+        cues = _wvtt_cues(bytes(data))
+        if not cues:
+            log("The manifest's caption track carried no readable cues.")
+            continue
+        srt = os.path.join(work, "subs.%s%s.srt" % (lang, ".forced" if forced else ""))
+        with open(srt, "w", encoding="utf-8") as f:
+            for n, (a, b, text) in enumerate(cues, 1):
+                f.write("%d\n%s --> %s\n%s\n" % (n, _srt_stamp(a), _srt_stamp(b), text))
+        if srt_cues(srt):
             saved.append(srt)
         elif os.path.isfile(srt):
             os.remove(srt)
@@ -11512,6 +11692,16 @@ class App:
                         break
                     if src == url and manifest:
                         self.log("No subtitles on the page - checking the stream itself ...")
+                if not any(f.startswith("subs.") and f.lower().endswith(".srt")
+                           for f in os.listdir(work)) and prot and mpd_text \
+                        and media and not any(x.get("codec_type") == "subtitle"
+                                              for x in probe_media(media[0]).get("streams", [])):
+                    # TVNZ+ keeps its captions on the manifest's own wvtt text track,
+                    # which the playback data doesn't mention - pull them from there.
+                    got = fetch_dash_subs(manifest, mpd_text, work, self.log, url,
+                                          stop=lambda: self.stop_flag)
+                    if got:
+                        self.log("Pulled %d caption track(s) from the DASH manifest." % len(got))
         if o["subs"]:
             convert_subs_subtitleedit(work, self.log)
         subs = pick_subs([os.path.join(work, f) for f in os.listdir(work)]) if o["subs"] else []
