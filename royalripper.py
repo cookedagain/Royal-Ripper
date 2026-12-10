@@ -5408,7 +5408,9 @@ TVNZ_SHOW = re.compile(r"tvnz\.co\.nz/tvseries/([a-z0-9][a-z0-9-]*)(?:[/?#]|$)",
 TVNZ_EPISODE = re.compile(r"tvnz\.co\.nz/(?:player/)?tvepisode/([a-z0-9][a-z0-9-]*)", re.I)
 THREENOW_SHOW = re.compile(r"threenow\.co\.nz/shows/([a-z0-9-]+)/mac_sh_(\d+)(?:[/?#]|$)", re.I)
 THREENOW_EPISODE = re.compile(r"threenow\.co\.nz/shows/([a-z0-9-]+)/(?:episode-\d+/)?mac_sh_(\d+)"
-                              r"/mac_(\d+)", re.I)
+                              r"/([a-z0-9][a-z0-9_.-]*)", re.I)  # the last segment is the
+# episode's videoId verbatim - the catalogue hands out both "mac_<digits>" ids and
+# newer "M<digits>-<digits>" ones, so never assume the mac_ prefix.
 # One proxy for the whole TVNZ+ chain (list = mutable module state), plus the stream/CDN
 # hosts learned from an authorize reply at run time (its manifest and licence live on
 # ordinary-looking CDNs that only hand tokens to NZ addresses).
@@ -5870,7 +5872,7 @@ def threenow_resolve(url, log=lambda t: None):
                           "(addresses like threenow.co.nz/shows/<show>/episode-1/mac_sh_.../mac_...).")
         raise NZError("That's not a ThreeNow episode address Royal Ripper understands "
                       "(they look like threenow.co.nz/shows/<show>/episode-1/mac_sh_.../mac_...)")
-    slug, show_id, mac = m.groups()
+    slug, show_id, vid = m.groups()
     try:
         data = _api_json("%s/shows/%s" % (THREENOW_API, show_id), timeout=30)
     except Exception as e:
@@ -5878,7 +5880,7 @@ def threenow_resolve(url, log=lambda t: None):
     ep = sn = None
     for season in data.get("seasons") or []:
         for cand in season.get("episodes") or []:
-            if str(cand.get("videoId") or "") == "mac_" + mac:
+            if str(cand.get("videoId") or "") == vid:
                 ep, sn = cand, _nz_num(season.get("seasonNumber") or season.get("order"))
                 break
         if ep:
@@ -5922,7 +5924,7 @@ def threenow_resolve(url, log=lambda t: None):
     except Exception:
         mpd_text = None
     label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
-    info = {"id": "mac_" + mac, "title": label, "extractor": "threenow", "extractor_key": "ThreeNow",
+    info = {"id": vid, "title": label, "extractor": "threenow", "extractor_key": "ThreeNow",
             "webpage_url": url}
     if show:
         info["series"] = show
@@ -5932,7 +5934,7 @@ def threenow_resolve(url, log=lambda t: None):
         info["episode_number"] = en
     if ep.get("expiryDate") and not _nz_expired(ep.get("expiryDate"), 0):
         info["expiry_date"] = ep.get("expiryDate")
-    return {"fname": "%s [%s].mp4" % (nice_name(label), "mac_" + mac), "info": info,
+    return {"fname": "%s [%s].mp4" % (nice_name(label), vid), "info": info,
             "source": {"src": src, "key_systems": {"com.widevine.alpha": {"license_url": licence}}},
             "text_tracks": [t for t in (v.get("text_tracks") or []) if isinstance(t, dict)],
             "mpd_text": mpd_text}
