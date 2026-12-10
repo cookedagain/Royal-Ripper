@@ -11411,6 +11411,8 @@ class App:
                                         time.sleep(1.0)
                                 code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
                                                           on_tracks)
+                                if code != 0:
+                                    self.log("The downloader stopped (exit code %s)." % code)
                                 if code == 0:
                                     break
                         else:
@@ -11440,6 +11442,9 @@ class App:
                             if f.startswith("video") and f.lower().endswith(MEDIA_EXTS)
                             and not f.endswith(".small")),
                            key=os.path.getsize, reverse=True)
+            if code == 0 and not media:
+                self.log("The downloader reported success (exit code 0) but left no finished "
+                         "file in the work dir - treating the attempt as a failure.")
             if code == 0 and media:
                 got = video_height(media[0])
                 want = min(heights[0], cap) if heights and cap else (heights[0] if heights else 0)
