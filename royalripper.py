@@ -157,7 +157,7 @@ TEMPLATES = {
 DEFAULTS = {
     "outdir": os.path.join(BASE_DIR, "downloads"),
     "mode": "Video", "quality": "1080p", "container": "mp4", "audio_fmt": "mp3",
-    "template": "Title", "compat": True, "subs": True, "meta": True, "thumb": False,
+    "template": "Title", "compat": True, "subs": True, "sidesubs": True, "meta": True, "thumb": False,
     "playlist": True, "archive": False, "cookies": "None", "rate": "", "extra": "", "frags": "4",
     "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
     "advanced": False, "autoupdate": True, "recipes_off": "",
@@ -555,6 +555,7 @@ LANG3 = {"en": "eng", "fr": "fre", "de": "ger", "es": "spa", "it": "ita", "ja": 
          "zh": "chi", "ar": "ara", "hi": "hin", "vi": "vie", "el": "gre", "pt": "por", "ru": "rus",
          "nl": "dut", "tr": "tur", "th": "tha", "id": "ind", "pl": "pol", "sv": "swe", "da": "dan",
          "no": "nor", "fi": "fin", "he": "heb", "fa": "per", "tl": "tgl", "pa": "pan", "ta": "tam"}
+LANG2 = {three: two for two, three in LANG3.items()}  # eng -> en, for ".en.srt" sidecar names
 LANG_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "it": "Italian",
               "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "ar": "Arabic", "hi": "Hindi",
               "vi": "Vietnamese", "el": "Greek", "pt": "Portuguese", "ru": "Russian"}
@@ -4158,6 +4159,55 @@ def probe_media(path):
         return json.loads(r.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+
+
+def srt_sidecar_target(path, lang):
+    """Where a subtitle track's .srt sidecar lives: "Show [id].en.srt" next to the file.
+    An unknown/unspecified language gets the plain name - players pick "Show.srt" up too."""
+    stem = os.path.splitext(path)[0]
+    lang = (lang or "").strip().lower()
+    if lang in ("", "und"):
+        return stem + ".srt"
+    return "%s.%s.srt" % (stem, LANG2.get(lang, lang))
+
+
+def write_srt_sidecars(path, log=lambda t: None):
+    """One .srt per embedded subtitle track, written next to the finished file.
+
+    Players without mov_text/WebVTT-in-mp4 support (Windows Movies & TV, WMP) show nothing
+    for embedded subtitles even when the track carries the default flag - a sidecar file
+    plays everywhere. Bitmap subtitle formats (PGS/DVB) can't be converted and are skipped
+    with a note. -> number of sidecars written."""
+    ffmpeg = tool_path("ffmpeg")
+    if not ffmpeg or not os.path.isfile(path):
+        return 0
+    streams = [s for s in probe_media(path).get("streams", [])
+               if s.get("codec_type") == "subtitle"]
+    used, written = set(), 0
+    for i, s in enumerate(streams):
+        target = srt_sidecar_target(path, (s.get("tags") or {}).get("language"))
+        if target in used:  # two tracks in one language: Show.en.srt, Show.en.2.srt
+            base, k = target[:-4], 2
+            while "%s.%d.srt" % (base, k) in used:
+                k += 1
+            target = "%s.%d.srt" % (base, k)
+        used.add(target)
+        try:
+            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path,
+                                "-map", "0:s:%d" % i, "-c:s", "srt", target],
+                               capture_output=True, text=True, timeout=120,
+                               creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("Couldn't write %s: %s" % (os.path.basename(target), e))
+            continue
+        if os.path.isfile(target) and os.path.getsize(target) > 0:
+            written += 1
+            log("Wrote %s" % os.path.basename(target))
+        else:
+            detail = (r.stderr or "").strip().splitlines()
+            log("Couldn't write %s%s" % (os.path.basename(target),
+                                         ": " + detail[-1] if detail else " - ffmpeg wrote nothing"))
+    return written
 
 
 def _source_of(info):
@@ -8237,8 +8287,10 @@ class App:
         r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
         self.w_compat = ttk.Checkbutton(r, text="Prefer H.264/AAC", variable=self.v["compat"])
         self.w_compat.pack(side="left")
-        self.w_subs = ttk.Checkbutton(r, text="Subtitles (embed + .srt)", variable=self.v["subs"])
+        self.w_subs = ttk.Checkbutton(r, text="Subtitles (embed)", variable=self.v["subs"])
         self.w_subs.pack(side="left", padx=8)
+        self.w_sidesubs = ttk.Checkbutton(r, text="Sidecar .srt", variable=self.v["sidesubs"])
+        self.w_sidesubs.pack(side="left", padx=8)
         ttk.Checkbutton(r, text="Embed metadata", variable=self.v["meta"]).pack(side="left")
         ttk.Checkbutton(r, text="Embed thumbnail", variable=self.v["thumb"]).pack(side="left", padx=8)
         ttk.Checkbutton(r, text="Save thumbnail (.jpg)", variable=self.v["thumbfile"]).pack(side="left")
@@ -8319,7 +8371,7 @@ class App:
         video = self.v["mode"].get() == "Video"
         for w in (self.w_quality, self.w_container):
             w.configure(state="readonly" if video else "disabled")
-        for w in (self.w_compat, self.w_subs):
+        for w in (self.w_compat, self.w_subs, self.w_sidesubs):
             w.configure(state="normal" if video else "disabled")
         self.w_audio.configure(state="disabled" if video else "readonly")
 
@@ -8713,24 +8765,26 @@ class App:
         self.save_settings()
 
     def _write_sidecars(self, item):
-        """.nfo next to each finished file (after any re-encode, so the details match the file)."""
+        """.nfo and .srt sidecars next to each finished file (after any re-encode, so the details match)."""
         o = item["opts"]
         style = o.get("nfo", "Off")
-        if style == "Off":
-            return
         reencoded = set(item.get("reencoded") or [])
         for info in item.get("infos") or []:
             f = info.get("filepath")
-            if f and os.path.isfile(f) and f.lower().endswith(MEDIA_EXTS + (".flac", ".wav")):
+            if not (f and os.path.isfile(f) and f.lower().endswith(MEDIA_EXTS + (".flac", ".wav"))):
+                continue
+            if style != "Off":
                 if style.startswith("Scene") and os.path.normcase(os.path.abspath(f)) in reencoded:
                     # A scene .nfo labels the file WEB-DL (untouched from the site); a re-encoded
                     # file isn't one, so it gets no scene .nfo rather than a wrong label.
                     self.log("No scene .nfo for %s - it was re-encoded, so it isn't an untouched WEB-DL."
                              % os.path.basename(f))
-                    continue
-                out = write_nfo(f, info, style, self.log)
-                if out:
-                    self.log("Wrote %s" % os.path.basename(out))
+                else:
+                    out = write_nfo(f, info, style, self.log)
+                    if out:
+                        self.log("Wrote %s" % os.path.basename(out))
+            if o.get("sidesubs", True):
+                write_srt_sidecars(f, self.log)
 
     def _below_minimum(self, item, title, channel, best, swaps, seven):
         """If the best on offer is under the minimum quality, ask (or decide for watch-list runs).
