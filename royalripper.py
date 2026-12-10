@@ -1588,6 +1588,32 @@ def widevine_keys(pssh_b64, licence_url, log, page_url=None, extra_headers=None)
     return None
 
 
+def widevine_keys_patient(pssh_b64, licence_url, log, page_url=None, extra_headers=None,
+                          rounds=5, wait=45, stop=None):
+    """widevine_keys with patience for the licence edge's 502 bursts: the devices
+    get swept round after round (the banked cache is re-checked first every round -
+    a parallel download's grant counts), waiting |wait|s between rounds, so a
+    minutes-long storm costs announced minutes instead of the whole item. Each
+    successful grant is banked by widevine_keys, so the first win protects the
+    rest of the run. Returns the KID:KEY block, or None."""
+    for attempt in range(rounds):
+        if stop and stop():
+            return None
+        keys = widevine_keys_cached(pssh_b64)
+        if not keys:
+            keys = widevine_keys(pssh_b64, licence_url, log, page_url, extra_headers)
+        if keys:
+            return keys
+        if attempt < rounds - 1:
+            log("No Widevine keys yet (attempt %d of %d) - waiting %ds for the licence "
+                "server's rough patch to pass." % (attempt + 1, rounds, wait))
+            for _ in range(wait):
+                if stop and stop():
+                    return None
+                time.sleep(1.0)
+    return None
+
+
 # ---- Per-user protection with no key files: the user's own installed browser CDM ----
 # A static .wvd device can't sign for 7plus (the licence service checks the
 # challenge against the certified key, and a dumped device isn't it - see
@@ -11237,6 +11263,8 @@ class App:
                                 status("Decrypting", speed="", eta="")
                             elif "licence ok" in low:
                                 status("Keys granted", speed="", eta="")
+                            elif "rough patch" in low:
+                                status("Waiting for the licence server", speed="", eta="")
                             elif ("didn't answer" in low or "didn't come through" in low
                                   or "didn't work" in low or "trying the whole" in low):
                                 status("Retrying", speed="", eta="")
@@ -11252,8 +11280,9 @@ class App:
                             code = 0
                         else:
                             status("Getting keys", pct="")
-                            keys = widevine_keys(pssh, licence, prot_log, url,
-                                                 prot.get("licence_headers"))
+                            keys = widevine_keys_patient(pssh, licence, prot_log, url,
+                                                         prot.get("licence_headers"),
+                                                         stop=lambda: self.stop_flag)
                             if keys:
                                 keys_file = os.path.join(work, "widevine-keys.txt")
                                 with open(keys_file, "w", encoding="utf-8") as fh:
