@@ -514,7 +514,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.3.0")
+        self.assertEqual(rr.VERSION, "1.3.1")
 
 
 class EngineDownloadTests(unittest.TestCase):
@@ -2628,6 +2628,81 @@ class NM3u8LogTests(unittest.TestCase):
         crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
                  "file because it is being used by another process.")
         self.assertEqual(rr.split_nm3u8_log(crash), [crash])
+
+
+class NmTracksTests(unittest.TestCase):
+    """The queue row's live progress for N_m3u8DL-RE runs. The tool prints one bar
+    redraw per track glued straight onto the next with no newlines, and the audio/
+    subtitle bars sit at 0.00% until their turn - the old "every N.N% in the chunk"
+    scan let the idle 0.00 overwrite the video's real percentage, so TVNZ+ rows sat
+    on 0 forever. Bars are keyed on their track label instead."""
+
+    GLUED = ("Vid 1920x1080 | 4000 Kbps | Main ------------------------------ "
+             "12/456 2.63% 7.92MB/270.76MB1.31MBps00:02:52"
+             "Aud 128 Kbps | en | 2CH | Main   ------------------------------ "
+             "0/100 0.00% -    -    --:--:--"
+             "Sub en | wvtt | Subtitle         ------------------------------ "
+             "0/100 0.00% -    -    --:--:--")
+
+    def test_video_bar_drives_the_row(self):
+        tracks = rr.nm_tracks(self.GLUED)
+        self.assertEqual(dict((t[0], t[1:]) for t in tracks)["Vid"],
+                         (12, 456, 2.63, "1.31MB/s", "00:02:52"))
+        self.assertEqual(rr.nm_row_text(tracks),
+                         ("Downloading video 12/456", 2.63, "1.31MB/s", "00:02:52"))
+
+    def test_idle_tracks_do_not_drag_the_row_to_zero(self):
+        tracks = rr.nm_tracks(self.GLUED)
+        self.assertEqual(dict((t[0], t[1:]) for t in tracks)["Aud"],
+                         (0, 100, 0.0, "", ""))
+
+    def test_audio_takes_over_when_video_is_done(self):
+        bars = ("Vid 1920x1080 | 4000 Kbps | Main ------------------------------ "
+                "456/456 100.00% -    -    --:--:--"
+                "Aud 128 Kbps | en | 2CH | Main   ------------------------------ "
+                "37/100 37.00% -0.66MBps00:00:04")
+        row = rr.nm_row_text(rr.nm_tracks(bars))
+        self.assertEqual(row, ("Downloading audio 37/100", 37.0, "0.66MB/s", "00:00:04"))
+
+    def test_all_bars_done_means_merging(self):
+        bars = ("Vid 1920x1080 | 4000 Kbps | Main ------------------------------ "
+                "456/456 100.00% -    -    --:--:--"
+                "Aud 128 Kbps | en | 2CH | Main   ------------------------------ "
+                "100/100 100.00% -    -    --:--:--")
+        self.assertEqual(rr.nm_row_text(rr.nm_tracks(bars)), ("Merging segments", 100.0, "", ""))
+
+    def test_label_is_not_matched_mid_word(self):
+        # "Subtitle" carries "Sub" inside it and a listing line carries "cencVid" -
+        # neither may produce a phantom track
+        bars = ("Sub en | wvtt | Subtitle         ------------------------------ "
+                "0/100 0.00% -    -    --:--:--")
+        self.assertEqual([t[0] for t in rr.nm_tracks(bars)], ["Sub"])
+        self.assertEqual(rr.nm_tracks("Type: cencVid 1280x720 | 2992 Kbps"), [])
+
+    def test_just_started_speed_loses_its_minus(self):
+        bars = ("Vid 1920x1080 | 4000 Kbps | Main ------------------------------ "
+                "1/456 0.22% -0.00Bps00:53:15")
+        tracks = rr.nm_tracks(bars)
+        self.assertEqual(tracks[0][4], "0.00B/s")
+        self.assertEqual(tracks[0][5], "00:53:15")
+
+
+class NmPhaseTests(unittest.TestCase):
+    """The queue row should say what N_m3u8DL-RE is doing, not just a percentage."""
+
+    def test_known_log_lines_map_to_phases(self):
+        self.assertEqual(rr.nm_phase("12:04:26.296 INFO : Loading URL: https://x"), "Choosing streams")
+        self.assertEqual(rr.nm_phase("12:04:29.011 INFO : Parsing streams..."), "Choosing streams")
+        self.assertEqual(rr.nm_phase("12:04:29.134 WARN : Writing meta json"), "Reading the stream list")
+        self.assertEqual(rr.nm_phase("12:04:40.001 INFO : Start downloading video segments"),
+                         "Starting the download")
+        self.assertEqual(rr.nm_phase("12:05:10.001 INFO : Merging video segments into video.mp4"),
+                         "Merging segments")
+        self.assertEqual(rr.nm_phase("12:05:20.001 INFO : Decrypting video.mp4"), "Decrypting")
+        self.assertEqual(rr.nm_phase("12:05:30.001 INFO : Multiplexing video+audio"), "Muxing")
+
+    def test_unknown_lines_keep_the_old_label(self):
+        self.assertEqual(rr.nm_phase("12:04:26.296 INFO : N_m3u8DL-RE (Beta version) 20260628"), "")
 
 
 class FinalNameTests(unittest.TestCase):
