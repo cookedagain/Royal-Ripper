@@ -3282,9 +3282,13 @@ class NZSiteTests(unittest.TestCase):
     def test_threenow_urls_route(self):
         ep = "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314"
         m = rr.THREENOW_EPISODE.search(ep)
-        self.assertEqual(m.groups(), ("the-blame", "179659", "11890314"))
+        self.assertEqual(m.groups(), ("the-blame", "179659", "mac_11890314"))
         m = rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_9")
-        self.assertEqual(m.groups(), ("the-blame", "179659", "9"))
+        self.assertEqual(m.groups(), ("the-blame", "179659", "mac_9"))
+        # newer catalogue ids drop the mac_ prefix entirely (M<digits>-<digits>)
+        m = rr.THREENOW_EPISODE.search(
+            "https://www.threenow.co.nz/shows/7-days/episode-19/mac_sh_61183/M112814-671")
+        self.assertEqual(m.groups(), ("7-days", "61183", "M112814-671"))
         show = rr.THREENOW_SHOW.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659")
         self.assertEqual(show.groups(), ("the-blame", "179659"))
         self.assertIsNone(rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659"))
@@ -3444,6 +3448,37 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["info"]["episode_number"], 1)
         self.assertIn("S01E01 - Episode 1", out["info"]["title"])
         self.assertEqual(out["text_tracks"][0]["src"], "https://manifest.prod.boltdns.net/en.vtt")
+
+    def test_threenow_resolve_takes_m_style_video_ids(self):
+        saved_api, saved_open = rr._api_json, rr.open_site
+        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        self.addCleanup(setattr, rr, "open_site", saved_open)
+        catalogue = {"name": "7 Days", "seasons": [{"seasonNumber": 19, "episodes": [
+            {"videoId": "M112814-671", "externalMediaId": "6407856819999", "name": "Episode 19",
+             "episode": 19, "showTitle": "7 Days", "expiryDate": "2029-01-01T00:00:00Z"}]}]}
+        rr._api_json = lambda url, headers=None, timeout=15: catalogue if "/shows/" in url \
+            else self.brightcove_fixture()
+
+        class FakeRead:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        rr.open_site = lambda req, timeout, *a, **kw: FakeRead(b"<MPD/>")
+        out = rr.threenow_resolve(
+            "https://www.threenow.co.nz/shows/7-days/episode-19/mac_sh_61183/M112814-671")
+        self.assertEqual(out["info"]["id"], "M112814-671")
+        self.assertIn("[M112814-671]", out["fname"])
+        self.assertEqual(out["info"]["series"], "7 Days")
+        self.assertEqual(out["info"]["episode_number"], 19)
+        self.assertEqual(out["source"]["src"], "https://manifest.prod.boltdns.net/x/manifest.mpd")
 
     def test_threenow_resolve_words_a_gone_episode(self):
         saved_api = rr._api_json
