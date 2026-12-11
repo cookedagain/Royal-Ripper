@@ -3084,6 +3084,60 @@ class NmTracksTests(unittest.TestCase):
         self.assertEqual(tracks[0][5], "00:53:15")
 
 
+class SmoothProgressTests(unittest.TestCase):
+    """The row's speed and ETA ride a short rolling average instead of each
+    tool's last-instant guess, so the numbers stop jumping."""
+
+    def test_speed_and_eta_parsing(self):
+        self.assertEqual(rr._speed_value("5.20MiB/s"), 5.20 * 1024 ** 2)
+        self.assertEqual(rr._speed_value("1.31MB/s"), 1.31 * 1024 ** 2)
+        self.assertEqual(rr._speed_value("2.00GiB/s"), 2.0 * 1024 ** 3)
+        self.assertIsNone(rr._speed_value("Unknown B/s"))
+        self.assertIsNone(rr._speed_value(""))
+        self.assertEqual(rr._eta_value("00:03:12"), 192)
+        self.assertEqual(rr._eta_value("1:00:00"), 3600)
+        self.assertIsNone(rr._eta_value("-"))
+        self.assertIsNone(rr._eta_value(""))
+
+    def test_speed_and_eta_formatting(self):
+        self.assertEqual(rr._speed_text(5.20 * 1024 ** 2), "5.20MiB/s")
+        self.assertEqual(rr._speed_text(2.0 * 1024 ** 3), "2.00GiB/s")
+        self.assertEqual(rr._speed_text(0.75 * 1024 ** 3), "768.00MiB/s")
+        self.assertEqual(rr._speed_text(512), "512B/s")
+        self.assertEqual(rr._eta_text(192), "00:03:12")
+        self.assertEqual(rr._eta_text(-5), "00:00:00")
+
+    def test_the_window_averages_its_samples(self):
+        now = [0.0]
+        smooth = rr.SmoothProgress(clock=lambda: now[0])
+        for speed in ("1.00MiB/s", "2.00MiB/s", "3.00MiB/s"):
+            out = smooth.feed(speed, "00:01:00", "video")
+            now[0] += 1
+        self.assertEqual(out, ("2.00MiB/s", "00:01:00"))
+
+    def test_samples_older_than_the_window_drop_off(self):
+        now = [0.0]
+        smooth = rr.SmoothProgress(clock=lambda: now[0])
+        smooth.feed("1.00MiB/s", "00:09:00", "video")
+        now[0] += 20  # past the 15 s window: the early sample is gone
+        out = smooth.feed("3.00MiB/s", "00:03:00", "video")
+        self.assertEqual(out, ("3.00MiB/s", "00:03:00"))
+
+    def test_a_new_stage_clears_the_window(self):
+        now = [0.0]
+        smooth = rr.SmoothProgress(clock=lambda: now[0])
+        smooth.feed("1.00MiB/s", "00:09:00", "video")
+        out = smooth.feed("3.00MiB/s", "00:03:00", "audio")
+        self.assertEqual(out, ("3.00MiB/s", "00:03:00"))  # not dragged by video's numbers
+
+    def test_an_empty_sample_does_not_wipe_the_average(self):
+        now = [0.0]
+        smooth = rr.SmoothProgress(clock=lambda: now[0])
+        smooth.feed("2.00MiB/s", "00:02:00", "video")
+        out = smooth.feed("", "", "video")  # N_m3u8DL-RE redraws with '-' early on
+        self.assertEqual(out, ("2.00MiB/s", "00:02:00"))
+
+
 class NmPhaseTests(unittest.TestCase):
     """The queue row should say what N_m3u8DL-RE is doing, not just a percentage."""
 
