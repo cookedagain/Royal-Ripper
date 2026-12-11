@@ -3565,6 +3565,8 @@ FRIENDLY_ERRORS = (
     (r"only available for registered users|login required|account credentials|needs a signed-in|"
      r"you need to log in|please log in|sign in to",
      "Needs you to be signed in - use 'Sign in to a site', then Retry"),
+    (r"(?s)(?=.*\bwidevine)(?=.*http error 50[23]\b)",
+     "The site's licence server is having a rough patch - wait a few minutes, then Retry"),
     (r"\bdrm\b|widevine|playready", "This one is protected, so it can't be downloaded"),
     (r"tvnz.*only plays in new zealand|tvnz.*wouldn't start this episode|40050151|20106",
      "TVNZ+ only plays in New Zealand - set up your NZ connection in Tools > 'Per-site proxies ...'"),
@@ -3590,6 +3592,8 @@ FRIENDLY_ERRORS = (
     (r"http error 404|not found", "Not found - the episode may have expired or been removed"),
     (r"http error 429|too many requests", "The site is limiting you - wait a while, then Retry"),
     (r"http error 403|forbidden", "The site refused it - try Update yt-dlp, or sign in"),
+    (r"http error 50[23]\b|\bbad gateway\b",
+     "The site is having a rough patch on its end (bad gateway) - wait a few minutes, then Retry"),
     (r"timed out|timeout|connection reset|name resolution|getaddrinfo failed|network is unreachable|"
      r"connection refused|remote end closed",
      "Network problem - check the internet connection, then Retry"),
