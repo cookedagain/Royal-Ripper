@@ -3493,9 +3493,14 @@ class NZSiteTests(unittest.TestCase):
     def fake_tvnz_chain(self, authorize_body=None):
         """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
         saved_post, saved_open, saved_api = rr._tvnz_post, rr.open_site, rr._api_json
+        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
         self.addCleanup(setattr, rr, "open_site", saved_open)
         self.addCleanup(setattr, rr, "_api_json", saved_api)
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
+        rr.tvnz_harvest_firefox = lambda log=None: False  # the browser harvests stay offline
+        rr.tvnz_harvest_chromium = lambda log=None: False
         state = {"authorize": None, "register": None}
 
         def fake_post(url, body, headers=None):
@@ -3569,11 +3574,35 @@ class NZSiteTests(unittest.TestCase):
         self.assertIn("only plays in New Zealand", str(ctx.exception))
         self.assertIn("NZ connection", str(ctx.exception))
 
+    def test_tvnz_authorize_picks_up_a_browser_signin_when_it_has_none(self):
+        # a sign-in made in Firefox/Edge/Chrome since - no dialog visit needed
+        saved_load, saved_save = rr._load_json, rr._save_json
+        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
+        self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "_save_json", saved_save)
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
+        rr._load_json = lambda path, default=None: {}
+        rr._save_json = lambda path, data: None
+        self.fake_tvnz_chain()
+
+        def fake_firefox_harvest(log=None):
+            rr._load_json = lambda path, default=None: {"accessToken": "fresh", "contactID": "c-1"}
+            return True
+        rr.tvnz_harvest_firefox = fake_firefox_harvest
+        play = rr.tvnz_authorize("x")
+        self.assertEqual(play["contentUrl"], "https://vod.tvnz-cdn.example/manifest.mpd")
+
     def test_tvnz_signin_error_when_the_token_has_run_out(self):
         saved_post, saved_load = rr._tvnz_post, rr._load_json
+        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
         self.addCleanup(setattr, rr, "_load_json", saved_load)
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
         rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
+        rr.tvnz_harvest_firefox = lambda log=None: False
+        rr.tvnz_harvest_chromium = lambda log=None: False
         rr._tvnz_post = lambda url, body, headers=None: {
             "GetEntitlementsResponseMessage": {"responseCode": "0",
                                                "failureMessage": [{"errorCode": "111111111"}]}}
@@ -3663,17 +3692,21 @@ class NZSiteTests(unittest.TestCase):
 
     def test_tvnz_authorize_hands_the_edge_token_to_the_recipe(self):
         saved = (rr._tvnz_post, rr.open_site, rr._load_json, rr._save_json, rr._tvnz_device_jwt,
-                 rr._tvnz_tokens)
+                 rr._tvnz_tokens, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
         self.addCleanup(setattr, rr, "_tvnz_post", saved[0])
         self.addCleanup(setattr, rr, "open_site", saved[1])
         self.addCleanup(setattr, rr, "_load_json", saved[2])
         self.addCleanup(setattr, rr, "_save_json", saved[3])
         self.addCleanup(setattr, rr, "_tvnz_device_jwt", saved[4])
         self.addCleanup(setattr, rr, "_tvnz_tokens", saved[5])
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[6])
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[7])
         rr._tvnz_tokens = lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}
         rr._load_json = lambda path, default=None: {"deviceId": "D1", "secret": "S"}
         rr._save_json = lambda path, data: None
         rr._tvnz_device_jwt = lambda device_id, secret: "JWT"
+        rr.tvnz_harvest_firefox = lambda log=None: False
+        rr.tvnz_harvest_chromium = lambda log=None: False
         def fake_post(url, body, headers=None):
             if "/getEntitlements" in url:
                 return {"GetEntitlementsResponseMessage": {"ovatToken": "OV"}}
@@ -4754,6 +4787,8 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
             "_tvnz_tokens": lambda: {"accessToken": "at", "contactID": "c"},
             "_tvnz_post": tvnz_post,
             "_tvnz_device_jwt": lambda device_id, secret: "jwt",
+            "tvnz_harvest_firefox": lambda log=None: False,
+            "tvnz_harvest_chromium": lambda log=None: False,
         }
 
     def test_one_tunnel_cut_no_longer_skips_the_recipe(self):
@@ -4764,6 +4799,8 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
                     mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
+                    mock.patch.object(rr, "tvnz_harvest_firefox", self._patched(posts)["tvnz_harvest_firefox"]), \
+                    mock.patch.object(rr, "tvnz_harvest_chromium", self._patched(posts)["tvnz_harvest_chromium"]), \
                     mock.patch.object(rr, "TVNZ_DEVICE_FILE", os.path.join(d, "dev.json")):
                 play = rr.tvnz_authorize("some-episode")
             self.assertEqual(play.get("edgeToken"), "tok")
@@ -4778,6 +4815,9 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
             with mock.patch.object(rr, "open_site", self._ctx(3, calls)), \
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
+                    mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
+                    mock.patch.object(rr, "tvnz_harvest_firefox", self._patched(posts)["tvnz_harvest_firefox"]), \
+                    mock.patch.object(rr, "tvnz_harvest_chromium", self._patched(posts)["tvnz_harvest_chromium"]), \
                     mock.patch.object(rr, "TVNZ_DEVICE_FILE", os.path.join(d, "dev.json")):
                 with self.assertRaises(rr.NZError) as ctx:
                     rr.tvnz_authorize("some-episode")
@@ -4791,6 +4831,142 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
                 "(<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred "
                 "in violation of protocol (_ssl.c:1082)>)")
         self.assertTrue(rr.NET_RETRY_TEXT.search(text))
+
+
+class TestChromiumSignins(unittest.TestCase):
+    """Edge and Chrome as sign-in sources: the LevelDB localStorage reader, their cookie
+    state and how a sign-in is picked."""
+
+    @staticmethod
+    def _vint(n):
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+
+    def _log_bytes(self, entries):
+        """One LevelDB log file's bytes: a single record holding a WriteBatch of puts."""
+        batch = bytearray(b"\x00" * 12)
+        for key, value in entries:
+            batch.append(1)
+            batch += self._vint(len(key))
+            batch += key
+            batch += self._vint(len(value))
+            batch += value
+        return b"\x00\x00\x00\x00" + len(batch).to_bytes(2, "little") + b"\x01" + bytes(batch)
+
+    def test_varint(self):
+        self.assertEqual(rr._varint(b"\x00", 0), (0, 1))
+        self.assertEqual(rr._varint(b"\xc6\x01", 0), (198, 2))
+        self.assertEqual(rr._varint(b"\x80\x80\x01", 0), (16384, 3))
+
+    def test_snappy_literals_and_back_copies(self):
+        self.assertEqual(rr._snappy_decompress(b"\x04\x0cABCD"), b"ABCD")
+        self.assertEqual(rr._snappy_decompress(b"\x08\x04AB\x09\x02"), b"ABABABAB")
+        self.assertEqual(rr._snappy_decompress(b"\xc6\x01\xf0E" + b"x" * 70), b"x" * 70)
+
+    def test_leveldb_log_holds_the_writebatch(self):
+        key = b"_https://www.tvnz.co.nz\x00\x01" + "accessToken".encode("utf-16-le")
+        val = b"\x01" + "tok.en".encode("utf-16-le")
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "000003.log")
+            with open(path, "wb") as f:
+                f.write(self._log_bytes([(key, val)]))
+            self.assertEqual(rr._leveldb_log(path), [(key, val)])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_tvnz_harvest_chromium_reads_edge_or_chrome(self):
+        def key(name):
+            return b"_https://www.tvnz.co.nz\x00\x01" + name.encode("utf-16-le")
+
+        entries = [(key("accessToken"), b"\x01" + "AT.SI.GN".encode("utf-16-le")),
+                   (key("contactID"), b"\x01" + "c-9".encode("utf-16-le")),
+                   (key("deviceref"), b"\x01" + "dev-9".encode("utf-16-le")),
+                   (b"_https://www.msn.com\x00\x01" + "theme".encode("utf-16-le"), b"\x01x")]
+        root = tempfile.mkdtemp()
+        saved = (rr._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
+        self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
+        self.addCleanup(setattr, rr, "_save_json", saved[2])
+        leveldb = os.path.join(root, "Default", "Local Storage", "leveldb")
+        os.makedirs(leveldb)
+        with open(os.path.join(leveldb, "000003.log"), "wb") as f:
+            f.write(self._log_bytes(entries))
+        rr._chromium_roots = lambda: [("edge", root)]
+        rr.TVNZ_TOKEN_FILE = os.path.join(root, "tvnz-signin.json")
+        wrote = {}
+        rr._save_json = lambda path, data: wrote.setdefault(path, data)
+        self.assertTrue(rr.tvnz_harvest_chromium())
+        tokens = wrote[rr.TVNZ_TOKEN_FILE]
+        self.assertEqual(tokens["accessToken"], "AT.SI.GN")
+        self.assertEqual(tokens["contactID"], "c-9")
+        self.assertEqual(tokens["deviceId"], "dev-9")
+        self.assertIn("expiresAt", tokens)
+
+    def test_tvnz_harvest_chromium_says_no_without_a_signin(self):
+        saved = (rr._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
+        self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
+        self.addCleanup(setattr, rr, "_save_json", saved[2])
+        rr._chromium_roots = lambda: []
+        rr.TVNZ_TOKEN_FILE = "x.json"
+        wrote = []
+        rr._save_json = lambda path, data: wrote.append(path)
+        self.assertFalse(rr.tvnz_harvest_chromium())
+        self.assertEqual(wrote, [])
+
+    def test_chromium_cookie_names_exact_and_subdomains(self):
+        import sqlite3
+        prof = tempfile.mkdtemp()
+        try:
+            net = os.path.join(prof, "Network")
+            os.makedirs(net)
+            con = sqlite3.connect(os.path.join(net, "Cookies"))
+            con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT)")
+            con.executemany("INSERT INTO cookies VALUES (?, ?)", [
+                (".7plus.com.au", "glt_abc"), ("www.7plus.com.au", "anon"),
+                ("7plus.com.au", "bare"), ("example.com", "x")])
+            con.commit()
+            con.close()
+            exact = rr.chromium_cookie_names(prof, "7plus.com.au", exact=True)
+            self.assertEqual(sorted(exact), ["bare", "glt_abc"])
+            full = rr.chromium_cookie_names(prof, "7plus.com.au")
+            self.assertEqual(sorted(full), ["anon", "bare", "glt_abc"])
+        finally:
+            shutil.rmtree(prof, ignore_errors=True)
+
+    def test_chromium_signin_verdicts(self):
+        saved = (rr.chromium_profiles, rr.chromium_cookie_names)
+        self.addCleanup(setattr, rr, "chromium_profiles", saved[0])
+        self.addCleanup(setattr, rr, "chromium_cookie_names", saved[1])
+        rr.chromium_profiles = lambda browser: ["P1", "P2"]
+        rr.chromium_cookie_names = lambda profile, domain, exact=False: (
+            ["glt_x"] if profile == "P1" else [])
+        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "ready")
+        rr.chromium_cookie_names = lambda profile, domain, exact=False: ["lang"]
+        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "visited")
+        rr.chromium_cookie_names = lambda profile, domain, exact=False: []
+        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "no")
+        rr.chromium_profiles = lambda browser: []
+        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "noprofile")
+
+    def test_signin_browser_prefers_firefox_then_edge_then_chrome(self):
+        saved = (rr.firefox_state, rr.chromium_signin)
+        self.addCleanup(setattr, rr, "firefox_state", saved[0])
+        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        rr.firefox_state = lambda domain: "no"
+        rr.chromium_signin = lambda browser, domain: "ready" if browser == "chrome" else "no"
+        self.assertEqual(rr.signin_browser("sbs.com.au"), ("chrome", "ready"))
+        rr.firefox_state = lambda domain: "ready"
+        self.assertEqual(rr.signin_browser("sbs.com.au"), ("firefox", "ready"))
+        rr.firefox_state = lambda domain: "close_firefox"
+        rr.chromium_signin = lambda browser, domain: "no"
+        self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "close_firefox"))
 
 
 if __name__ == "__main__":
