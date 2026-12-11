@@ -166,6 +166,7 @@ DEFAULTS = {
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
+    "autoretry": False,
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -173,6 +174,7 @@ DEFAULTS = {
     "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
 }
+AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
 HISTORY_FILE = os.path.join(BASE_DIR, "history.jsonl")
 WATCH_FILE = os.path.join(BASE_DIR, "watchlist.json")
 LAST_WATCH_FILE = os.path.join(BASE_DIR, "bin", ".last-watch-check")
@@ -10298,6 +10300,8 @@ class App:
         ttk.Label(r, foreground="#888", wraplength=430, justify="left",
                   text=("which browser 'Sign in to a site' opens and checks first, and which "
                         "sign-in downloads pick up (Firefox, Edge or Chrome)")).pack(side="left")
+        ttk.Checkbutton(g, text="Retry a failed download once, about 10 minutes later",
+                        variable=self.v["autoretry"]).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -11008,6 +11012,37 @@ class App:
                 self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"), "Queued", "", "", ""))
         self._summary()
 
+    def _arm_auto_retry(self, iid, item, why):
+        """The one automatic second try for a failed download (Settings > General),
+        armed to fire about ten minutes later - site rough patches like a licence
+        server's 502 storm usually pass by then. Returns the row label, extended
+        when armed. The retried flag lives only in memory, so a fresh start of the
+        app lets an old failure try once again."""
+        if not item["opts"].get("autoretry") or item.get("retried") or item.get("live"):
+            return why
+        item["retried"] = True
+        self.log("Will auto-retry this once in about %d minutes." % (AUTO_RETRY_WAIT // 60))
+        timer = threading.Timer(AUTO_RETRY_WAIT, lambda: self.q.put(
+            ("call", lambda: self._auto_retry_due(iid))))
+        timer.daemon = True
+        timer.start()
+        return why + " - will retry once in about %d minutes" % (AUTO_RETRY_WAIT // 60)
+
+    def _auto_retry_due(self, iid):
+        """The auto-retry timer fired (on the window thread): requeue the item unless
+        the user has retried it themselves, removed it, or it isn't failed any more."""
+        item = self.items.get(iid)
+        if not item or item["status"] != "Failed":
+            return
+        item["status"] = "Queued"
+        if self.tree.exists(iid):
+            self.tree.item(iid, values=(item["url"], self.tree.set(iid, "mode"),
+                                        "Queued (auto-retry)", "", item.get("title", ""), ""))
+        self.log("Auto-retrying %s." % (item.get("title") or item["url"]))
+        self._summary()
+        if not self.running:
+            self.start()
+
     def _summary(self):
         if hasattr(self, "root"):
             self._save_queue_soon()
@@ -11521,6 +11556,7 @@ class App:
                 if result == "Failed":
                     why = label or friendly_error(self.item_lines) or "Failed - see the log"
                     self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
+                    why = self._arm_auto_retry(iid, item, why)
                     exp = item.get("expires")
                     if exp and exp - time.time() < 7 * 86400:
                         why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
