@@ -598,8 +598,7 @@ def ten_show_slug(url):
 
 def _http_text(url, timeout=30):
     return fetch_text(url, {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                      "Chrome/130.0 Safari/537.36", "Accept": "application/json, text/html;q=0.9, */*;q=0.8"},
+        "User-Agent": BROWSER_UA, "Accept": "application/json, text/html;q=0.9, */*;q=0.8"},
         timeout=timeout)
 
 
@@ -685,8 +684,7 @@ def ten_repair_episode(url, log=lambda t: None):
             import requests
             for page in pages:
                 r = requests.get(page, timeout=30, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+                    "User-Agent": BROWSER_UA,
                     "Accept": "application/json, text/html;q=0.9, */*;q=0.8"})
                 if r.status_code == 200:
                     return r.text
@@ -6876,8 +6874,7 @@ def prepare_app_update(info, log=print):
     unpacked = os.path.join(APP_UPDATE_DIR, "new")
     with zipfile.ZipFile(zpath) as z:
         for n in z.namelist():
-            rel = os.path.normpath(n)
-            if rel.startswith("..") or os.path.isabs(rel) or ":" in rel:  # never write outside the folder
+            if zip_member_parts(n) is None:  # never write outside the folder
                 raise RuntimeError("the release zip has an unsafe path in it: %s" % n)
         z.extractall(unpacked)
     found = glob.glob(os.path.join(unpacked, "royalripper.py")) + glob.glob(os.path.join(unpacked, "*", "royalripper.py"))
@@ -7558,6 +7555,19 @@ def verify_download(path, sum_url, asset_name, log, what):
         log("  %s verified against the publisher's SHA-256 checksum." % what)
 
 
+def zip_member_parts(name):
+    """A zip member's path split into its safe parts, or None when it would extract
+    outside the target folder (../, drive letters, absolute paths) - the one traversal
+    check shared by the app updater, the plugin installer and extract_zip_safe."""
+    name = name.replace("\\", "/")
+    if ":" in name or name.startswith("/"):
+        return None
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts) or not parts:
+        return None
+    return parts
+
+
 def extract_zip_safe(zpath, dest, max_total=2 << 30):
     """Extract a zip only after every member is proved to land inside dest (no ../, absolute
     paths or drive letters) and the total unpacked size is sane - zip bombs and traversal
@@ -7569,12 +7579,8 @@ def extract_zip_safe(zpath, dest, max_total=2 << 30):
                                % (total / 1e9, max_total / 1e9))
         targets = []
         for m in z.infolist():
-            name = m.filename.replace("\\", "/")
-            if ":" in name or name.startswith("/"):
-                raise RuntimeError("the zip holds a member that would extract outside the "
-                                   "folder: %s" % m.filename)
-            parts = [p for p in name.split("/") if p not in ("", ".")]
-            if any(p == ".." for p in parts) or not parts:
+            parts = zip_member_parts(m.filename)
+            if parts is None:
                 raise RuntimeError("the zip holds a member that would extract outside the "
                                    "folder: %s" % m.filename)
             targets.append((m, os.path.normpath(os.path.join(dest, *parts))))
@@ -7869,8 +7875,8 @@ def plugin_folder(full_name):
 
 
 def extract_plugin(zpath, dest, max_total=2 << 30):
-    """Copy the yt_dlp_plugins package out of a repo zip into dest, after the same safety
-    checks the app updater runs (size limit, no ../, no drive letters, no absolute paths -
+    """Copy the yt_dlp_plugins package out of a repo zip into dest, after the shared
+    zip_member_parts safety checks (size limit, no ../, no drive letters, no absolute paths -
     a crafted plugin zip can't write outside the plugin folder). Returns file count."""
     with zipfile.ZipFile(zpath) as z:
         infos = z.infolist()
@@ -7879,12 +7885,7 @@ def extract_plugin(zpath, dest, max_total=2 << 30):
             raise RuntimeError("the plugin zip unpacks to %.1f GB - more than the %.1f GB "
                                "safety limit" % (total / 1e9, max_total / 1e9))
         for m in infos:
-            name = m.filename.replace("\\", "/")
-            if ":" in name or name.startswith("/"):
-                raise RuntimeError("the plugin zip holds a member that would extract outside "
-                                   "the folder: %s" % m.filename)
-            parts = [p for p in name.split("/") if p not in ("", ".")]
-            if any(p == ".." for p in parts) or not parts:
+            if zip_member_parts(m.filename) is None:
                 raise RuntimeError("the plugin zip holds a member that would extract outside "
                                    "the folder: %s" % m.filename)
         names = [m.filename for m in infos if not m.filename.endswith("/")]
@@ -11166,9 +11167,14 @@ class App:
     def _offer_ffmpeg(self):
         self._check_tools()
 
+    def busy_note(self):
+        """The 'wait for the current job' note, shared by the actions that can't run
+        while a download or a tools job is in flight."""
+        messagebox.showinfo(APP_NAME, "Wait for the current job to finish first.")
+
     def tool_job(self, fn, then_ffmpeg=False, setup_done=False):
         if self.busy_tools or self.running:
-            messagebox.showinfo(APP_NAME, "Wait for the current job to finish first.")
+            self.busy_note()
             return
         self.busy_tools = True
 
@@ -11311,7 +11317,7 @@ class App:
     def diagnose_clicked(self):
         """Ask for a URL, list what the site offers for it, and save a shareable report."""
         if self.busy_tools or self.running:
-            return messagebox.showinfo(APP_NAME, "Wait for the current job to finish first.")
+            return self.busy_note()
         exe = tool_path("yt-dlp")
         if not exe:
             return self._check_tools()
@@ -11355,7 +11361,7 @@ class App:
             return self.tool_job(install_ytdlp)
         if self.busy_tools or self.running:
             if not quiet:
-                messagebox.showinfo(APP_NAME, "Wait for the current job to finish first.")
+                self.busy_note()
             return
         self.busy_tools = True
         channel = "nightly" if USE_NIGHTLY else "stable"
