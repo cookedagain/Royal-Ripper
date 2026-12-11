@@ -1473,12 +1473,31 @@ class FetchResilienceTests(unittest.TestCase):
 
         def fake(req, timeout=15):
             calls.append(req)
-            raise urllib.error.HTTPError("https://c/seg", 403, "forbidden", {}, None)
+            raise urllib.error.HTTPError("https://c/seg", 404, "gone", {}, io.BytesIO(b""))
 
         self.patch_open(fake)
         self.assertRaises(urllib.error.HTTPError, rr._fetch_bytes,
                           "https://c/seg", "https://p/")
         self.assertEqual(len(calls), 1)
+
+    def test_fetch_bytes_rides_out_a_403_wave(self):
+        calls, lines = [], []
+
+        def fake(req, timeout=15):
+            calls.append(req)
+            if len(calls) == 1:  # the CDN's refusal wave, gone by the next try
+                raise urllib.error.HTTPError("https://c/seg", 403, "forbidden",
+                                             {}, io.BytesIO(b""))
+            return contextlib.nullcontext(self.FakeResp(
+                200, [b"fine"], {"Content-Length": "4"}))
+
+        self.patch_open(fake)
+        self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/", log=lines.append),
+                         b"fine")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("refused the fetch (403)", lines[0])
+        self.assertIn("try 2 of 8", lines[0])
 
     def test_fetch_bytes_announces_its_retries_when_given_a_log(self):
         calls, lines = [], []
