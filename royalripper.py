@@ -158,7 +158,8 @@ DEFAULTS = {
     "outdir": os.path.join(BASE_DIR, "downloads"),
     "mode": "Video", "quality": "1080p", "container": "mp4", "audio_fmt": "mp3",
     "template": "Title", "compat": True, "subs": True, "sidesubs": True, "meta": True, "thumb": False,
-    "playlist": True, "archive": False, "cookies": "None", "rate": "", "extra": "", "frags": "4",
+    "playlist": True, "archive": False, "cookies": "None", "signin_browser": "Auto (Firefox first)",
+    "rate": "", "extra": "", "frags": "4",
     "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
     "advanced": False, "autoupdate": True, "recipes_off": "",
     "ten_season": False,  # on 10, a pasted episode link queues its whole season (opt-in)
@@ -5111,19 +5112,32 @@ def firefox_state(domain):
 
 
 BROWSER_LABEL = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}
+SIGNIN_BROWSER_CHOICES = ("Auto (Firefox first)", "Firefox", "Edge", "Chrome")
 
 
-def signin_browser(domain):
-    """Which browser holds a usable sign-in for a site: (browser, state), Firefox first -
-    the sign-in dialog walks people through it - then Edge, then Chrome. browser is None
-    when none of them is signed in (state then says what Firefox made of the site)."""
-    state = firefox_state(domain)
-    if state == "ready":
-        return "firefox", "ready"
-    for browser in ("edge", "chrome"):
-        if chromium_signin(browser, domain) == "ready":
+def signin_order(pref=None):
+    """The browsers to try a sign-in in, with the Settings > 'Sign-in browser' choice
+    first: Auto (Firefox first) keeps the long-standing Firefox, Edge, Chrome order -
+    the order the sign-in dialog teaches - and a named browser jumps the queue."""
+    if pref in SIGNIN_BROWSER_CHOICES[1:]:
+        first = pref.lower()
+        return (first,) + tuple(b for b in ("firefox", "edge", "chrome") if b != first)
+    return ("firefox", "edge", "chrome")
+
+
+def signin_browser(domain, pref=None):
+    """Which browser holds a usable sign-in for a site: (browser, state), tried in
+    Settings > 'Sign-in browser' order (see signin_order). browser is None when none
+    of them is signed in - state then says what the first browser in the order made
+    of the site, so 'close_firefox' still gets its close-Firefox coaching."""
+    first_state = "no"
+    for n, browser in enumerate(signin_order(pref)):
+        state = firefox_state(domain) if browser == "firefox" else chromium_signin(browser, domain)
+        if state == "ready":
             return browser, "ready"
-    return None, state
+        if n == 0:
+            first_state = state
+    return None, first_state
 
 
 # ------------------------------------------------------------ 1.0.8: keeping the tools up to date
@@ -8290,7 +8304,8 @@ def load_settings():
         s["cfg_ver"] = DEFAULTS["cfg_ver"]
     for k, choices in (("mode", ("Video", "Audio")), ("quality", QUALITIES), ("container", CONTAINERS),
                        ("audio_fmt", AUDIO_FORMATS), ("template", list(TEMPLATES)), ("frags", FRAGMENTS),
-                       ("cookies", BROWSERS), ("enc_codec", ENC_CODECS), ("enc_quality", ENC_QUALITY),
+                       ("cookies", BROWSERS), ("signin_browser", SIGNIN_BROWSER_CHOICES),
+                       ("enc_codec", ENC_CODECS), ("enc_quality", ENC_QUALITY),
                        ("enc_speed", ENC_SPEED), ("enc_resize", ENC_RESIZE), ("enc_audio", ENC_AUDIO),
                        ("enc_vendor", [""] + GPU_VENDORS), ("nfo", NFO_STYLES), ("min_quality", MIN_QUALITIES),
                        ("parallel", PARALLEL)):
@@ -9348,7 +9363,7 @@ class App:
             res["signin"] = "email + password set \u2713" if login else "not signed in \u2717 (needed)"
         else:
             _FF_CACHE.pop(domain, None)
-            browser, state = signin_browser(domain)
+            browser, state = signin_browser(domain, o.get("signin_browser"))
             if state == "ready":
                 res["signin"] = "%s \u2713" % BROWSER_LABEL[browser]
             elif state == "close_firefox":
@@ -10273,6 +10288,13 @@ class App:
         ttk.Checkbutton(g, text="On 10, a pasted episode link queues its whole season (not just that episode)",
                         variable=self.v["ten_season"]).pack(anchor="w", **pad)
         r = row(g)
+        ttk.Label(r, text="Sign-in browser").pack(side="left")
+        ttk.Combobox(r, textvariable=self.v["signin_browser"], state="readonly", width=21,
+                     values=list(SIGNIN_BROWSER_CHOICES)).pack(side="left", padx=4)
+        ttk.Label(r, foreground="#888", wraplength=430, justify="left",
+                  text=("which browser 'Sign in to a site' opens and checks first, and which "
+                        "sign-in downloads pick up (Firefox, Edge or Chrome)")).pack(side="left")
+        r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
         ttk.Label(r, text="between").pack(side="left")
@@ -10503,7 +10525,7 @@ class App:
             return next(x for x in SIGNIN_SITES if x[0] == site.get())
 
         def open_site():
-            for browser in ("firefox", "edge", "chrome"):
+            for browser in signin_order(self.v["signin_browser"].get()):
                 exe = {"firefox": firefox_exe, "edge": chromium_exe, "chrome": chromium_exe}[browser](browser)
                 if not exe:
                     continue
@@ -10520,6 +10542,7 @@ class App:
 
         def check():
             name, _, domain = chosen()
+            pref = self.v["signin_browser"].get()
             result.set("Checking Firefox, Edge and Chrome for a %s sign-in ..." % name)
 
             def work():
@@ -10545,7 +10568,7 @@ class App:
                     self.q.put(("call", show))
                     return
                 _FF_CACHE.pop(domain, None)
-                browser, state = signin_browser(domain)
+                browser, state = signin_browser(domain, pref)
 
                 def show():
                     if domain == "9now.com.au" and state in ("visited", "no", "noprofile"):
@@ -11557,7 +11580,7 @@ class App:
             (self.site_logins.get(site) if site else None)
         ff = firefox_site(item["url"])
         if ff and o.get("cookies", "None") == "None":
-            browser, state = signin_browser(ff)
+            browser, state = signin_browser(ff, o.get("signin_browser"))
             if state == "ready":
                 self.log("Using your %s sign-in for %s." % (BROWSER_LABEL[browser], FIREFOX_SITES[ff]))
                 o = item["opts"] = dict(o, cookies=browser)
