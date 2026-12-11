@@ -5022,6 +5022,47 @@ class TestChromiumSignins(unittest.TestCase):
         rr.chromium_signin = lambda browser, domain: "no"
         self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "close_firefox"))
 
+    def test_signin_order_orders_the_browsers(self):
+        self.assertEqual(rr.signin_order(None), ("firefox", "edge", "chrome"))
+        self.assertEqual(rr.signin_order("Auto (Firefox first)"), ("firefox", "edge", "chrome"))
+        self.assertEqual(rr.signin_order("Firefox"), ("firefox", "edge", "chrome"))
+        self.assertEqual(rr.signin_order("Edge"), ("edge", "firefox", "chrome"))
+        self.assertEqual(rr.signin_order("Chrome"), ("chrome", "firefox", "edge"))
+        self.assertEqual(rr.signin_order("Nonsense"), ("firefox", "edge", "chrome"))
+
+    def test_the_signin_browser_setting_is_a_known_choice(self):
+        self.assertIn(rr.DEFAULTS["signin_browser"], rr.SIGNIN_BROWSER_CHOICES)
+
+    def test_a_preferred_browser_is_asked_first_and_alone_when_it_wins(self):
+        saved = (rr.firefox_state, rr.chromium_signin)
+        self.addCleanup(setattr, rr, "firefox_state", saved[0])
+        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        seen = []
+        rr.firefox_state = lambda domain: seen.append("firefox") or "no"
+        rr.chromium_signin = lambda browser, domain: seen.append(browser) or (
+            "ready" if browser == "edge" else "no")
+        self.assertEqual(rr.signin_browser("sbs.com.au", "Edge"), ("edge", "ready"))
+        self.assertEqual(seen, ["edge"])
+
+    def test_an_unsigned_preferred_browser_falls_back_to_the_others(self):
+        saved = (rr.firefox_state, rr.chromium_signin)
+        self.addCleanup(setattr, rr, "firefox_state", saved[0])
+        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        seen = []
+        rr.firefox_state = lambda domain: seen.append("firefox") or "ready"
+        rr.chromium_signin = lambda browser, domain: seen.append(browser) or "no"
+        self.assertEqual(rr.signin_browser("sbs.com.au", "Chrome"), ("firefox", "ready"))
+        self.assertEqual(seen, ["chrome", "firefox"])
+
+    def test_the_first_browser_state_is_what_none_reports(self):
+        saved = (rr.firefox_state, rr.chromium_signin)
+        self.addCleanup(setattr, rr, "firefox_state", saved[0])
+        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        rr.firefox_state = lambda domain: "no"
+        rr.chromium_signin = lambda browser, domain: "no"
+        self.assertEqual(rr.signin_browser("sbs.com.au", "Chrome"), (None, "no"))
+        self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "no"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
