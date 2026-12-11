@@ -481,6 +481,19 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 rr.extract_zip_safe(z, os.path.join(d, "out"), max_total=10)
 
+    def test_zip_member_parts_shared_traversal_check(self):
+        """The one traversal check the updater, the plugin installer and extract_zip_safe
+        all share: safe members come back as their path parts, escape attempts as None."""
+        self.assertEqual(rr.zip_member_parts("a/b.txt"), ["a", "b.txt"])
+        self.assertEqual(rr.zip_member_parts("a\\b\\c.txt"), ["a", "b", "c.txt"])
+        self.assertEqual(rr.zip_member_parts("./a/./b.txt"), ["a", "b.txt"])
+        self.assertIsNone(rr.zip_member_parts("../evil.txt"))
+        self.assertIsNone(rr.zip_member_parts("a/../../evil.txt"))
+        self.assertIsNone(rr.zip_member_parts("a/../b.txt"))  # .. is rejected before normalizing
+        self.assertIsNone(rr.zip_member_parts("C:/evil.txt"))
+        self.assertIsNone(rr.zip_member_parts("/abs.txt"))
+        self.assertIsNone(rr.zip_member_parts(""))
+
     def test_checksum_from_sumfile(self):
         h = "a" * 64
         self.assertEqual(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "%s  x.zip\n" % h), h)
