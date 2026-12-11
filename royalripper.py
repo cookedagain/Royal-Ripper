@@ -10528,6 +10528,17 @@ class App:
         def chosen():
             return next(x for x in SIGNIN_SITES if x[0] == site.get())
 
+        def browser_state(domain, pref):
+            """(browser, state) for one site, checked now. TVNZ+'s sign-in is tokens
+            harvested from the browsers' local storage, so it harvests instead of
+            looking for cookies and reports browser 'tvnz'."""
+            if domain == "tvnz.co.nz":
+                had = tvnz_signin_state() == "ready"
+                got = tvnz_harvest_firefox(self.log) or tvnz_harvest_chromium(self.log)
+                return "tvnz", "ready" if (got or had) else "no"
+            _FF_CACHE.pop(domain, None)
+            return signin_browser(domain, pref)
+
         def open_site():
             for browser in signin_order(self.v["signin_browser"].get()):
                 exe = {"firefox": firefox_exe, "edge": chromium_exe, "chrome": chromium_exe}[browser](browser)
@@ -10550,32 +10561,16 @@ class App:
             result.set("Checking Firefox, Edge and Chrome for a %s sign-in ..." % name)
 
             def work():
-                if domain == "tvnz.co.nz":
-                    # TVNZ+ signs people in with a code from an email (browser-only), so the
-                    # check harvests its sign-in tokens out of the browser's localStorage
-                    # instead of looking for cookies.
-                    had = tvnz_signin_state() == "ready"
-                    got = tvnz_harvest_firefox(self.log) or tvnz_harvest_chromium(self.log)
-                    state = "ready" if (got or had) else "no"
+                browser, state = browser_state(domain, pref)
 
-                    def show():
+                def show():
+                    if domain == "tvnz.co.nz":
                         msg = ("TVNZ+ sign-in saved - all set. It lasts about a week; when a download "
                                "says it has run out, sign in again and press Check." if state == "ready"
                                else "No TVNZ+ sign-in found in Firefox, Edge or Chrome yet. Open TVNZ+ in "
                                     "your browser (step 1), sign in with the email code, close it, then "
                                     "press Check again.")
-                        try:
-                            result.set(msg)
-                        except tk.TclError:
-                            pass
-                        self.log("Sign-in check for %s: %s" % (name, state))
-                    self.q.put(("call", show))
-                    return
-                _FF_CACHE.pop(domain, None)
-                browser, state = signin_browser(domain, pref)
-
-                def show():
-                    if domain == "9now.com.au" and state in ("visited", "no", "noprofile"):
+                    elif domain == "9now.com.au" and state in ("visited", "no", "noprofile"):
                         # 9Now's sign-in lives inside the browser session and never reaches the
                         # cookie file Royal Ripper reads - and 9Now downloads don't need it anyway.
                         result.set("9Now downloads work without signing in - you're all set. "
@@ -10583,29 +10578,64 @@ class App:
                                    "can't see it in the browser's cookie file.)")
                         self.log("Sign-in check for %s: %s (sign-in not needed)" % (name, state))
                         return
-                    msg = {
-                        "ready": "Signed in to %s - all set. Royal Ripper will use it from now on." % name,
-                        "close_firefox": "Nearly there - your %s sign-in is in Firefox, but Firefox needs to be "
-                                         "closed before it can be used. Close every Firefox window, then press "
-                                         "Check again." % name,
-                        "visited": ("Your browser has been to 7plus, but it doesn't have 7plus's login cookie "
-                                    "that downloads need (so you'd only get 504p). Sign out of 7plus in your "
-                                    "browser, sign in again, close it, then press Check again."
-                                    if domain == "7plus.com.au" else
-                                    "Your browser has been to %s but isn't signed in. Sign in on the site, "
-                                    "close it, then press Check again." % name),
-                        "no": "No %s sign-in found in Firefox, Edge or Chrome yet. Do steps 1 and 2 first." % name,
-                        "noprofile": "Couldn't find Firefox, Edge or Chrome on this PC - open one once, then try again.",
-                    }[state]
-                    if state == "ready":
-                        self.v["cookies"].set(browser)
-                        self.save_settings()
-                        msg += " (Browser cookies is now set to %s.)" % BROWSER_LABEL[browser]
+                    else:
+                        msg = {
+                            "ready": "Signed in to %s - all set. Royal Ripper will use it from now on." % name,
+                            "close_firefox": "Nearly there - your %s sign-in is in Firefox, but Firefox needs to be "
+                                             "closed before it can be used. Close every Firefox window, then press "
+                                             "Check again." % name,
+                            "visited": ("Your browser has been to 7plus, but it doesn't have 7plus's login cookie "
+                                        "that downloads need (so you'd only get 504p). Sign out of 7plus in your "
+                                        "browser, sign in again, close it, then press Check again."
+                                        if domain == "7plus.com.au" else
+                                        "Your browser has been to %s but isn't signed in. Sign in on the site, "
+                                        "close it, then press Check again." % name),
+                            "no": "No %s sign-in found in Firefox, Edge or Chrome yet. Do steps 1 and 2 first." % name,
+                            "noprofile": "Couldn't find Firefox, Edge or Chrome on this PC - open one once, then try again.",
+                        }[state]
+                        if state == "ready":
+                            self.v["cookies"].set(browser)
+                            self.save_settings()
+                            msg += " (Browser cookies is now set to %s.)" % BROWSER_LABEL[browser]
                     try:
                         result.set(msg)
                     except tk.TclError:
                         pass
                     self.log("Sign-in check for %s: %s" % (name, state))
+                self.q.put(("call", show))
+            threading.Thread(target=work, daemon=True).start()
+
+        def check_all():
+            """One click that checks every site and says which browser (if any) carries
+            each sign-in - a read-only report; it never changes the cookies setting."""
+            pref = self.v["signin_browser"].get()
+            result.set("Checking every site - this reads each browser's cookies, so it can "
+                       "take a few seconds ...")
+
+            def work():
+                lines = []
+                for name, _, domain in SIGNIN_SITES:
+                    if domain == "10.com.au":
+                        lines.append("%s - uses your 10 email and password (below)" % name)
+                        continue
+                    browser, state = browser_state(domain, pref)
+                    if state == "ready":
+                        lines.append("%s - %ssigned in \u2713" % (
+                            name, BROWSER_LABEL[browser] + ": " if browser in BROWSER_LABEL else ""))
+                    elif name == "9Now" and state in ("visited", "no", "noprofile"):
+                        lines.append("%s - downloads work without signing in \u2713" % name)
+                    elif state == "close_firefox":
+                        lines.append("%s - signed in, but close Firefox first" % name)
+                    elif state == "noprofile":
+                        lines.append("%s - no Firefox, Edge or Chrome found" % name)
+                    elif state == "visited":
+                        lines.append("%s - visited the site but not signed in" % name)
+                    else:
+                        lines.append("%s - not signed in yet" % name)
+
+                def show():
+                    result.set("\n".join(lines))
+                    self.log("Sign-in check, all sites: " + "  |  ".join(lines))
                 self.q.put(("call", show))
             threading.Thread(target=work, daemon=True).start()
 
@@ -10689,6 +10719,7 @@ class App:
         b = ttk.Frame(win)
         b.pack(fill="x", padx=14, pady=(0, 14))
         ttk.Button(b, text="Get Firefox", command=lambda: open_url("https://www.mozilla.org/firefox/")).pack(side="left")
+        ttk.Button(b, text="Check all sites", command=check_all).pack(side="left", padx=6)
         ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
 
     # ---- problem report
