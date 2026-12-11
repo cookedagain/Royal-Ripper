@@ -3662,6 +3662,317 @@ def firefox_signin(domain, root=None):
     return best
 
 
+# ---------------------------------------------------- Edge and Chrome sign-ins, automatically
+# Chromium's browsers keep their cookies in an sqlite database (the values are encrypted,
+# but the names carry the sign-in state) and their localStorage in a folder of LevelDB
+# files that read straight off disk - neither browser needs closing first.
+
+_LDB_MAGICS = (b"\x57\xfb\x80\x8b\x24\x75\x47\xdb",   # the tail Chromium's LevelDB writes
+               b"\x5f\x4d\x9b\x1b\xb8\x47\x47\xdb")   # upstream leveldb's
+
+
+def chromium_exe(browser):
+    """Path to Microsoft Edge or Google Chrome, or None."""
+    exe = "msedge.exe" if browser == "edge" else "chrome.exe"
+    if IS_WIN:
+        try:
+            import winreg
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\%s" % exe) as k:
+                        path = (winreg.QueryValue(k, None) or "").strip('"')
+                        if os.path.isfile(path):
+                            return path
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        dirs = {"edge": (("ProgramFiles(x86)", ("Microsoft", "Edge", "Application")),
+                         ("ProgramFiles", ("Microsoft", "Edge", "Application"))),
+                "chrome": (("ProgramFiles", ("Google", "Chrome", "Application")),
+                           ("ProgramFiles(x86)", ("Google", "Chrome", "Application")),
+                           ("LOCALAPPDATA", ("Google", "Chrome", "Application")))}[browser]
+        for env, parts in dirs:
+            base = os.environ.get(env)
+            path = os.path.join(base, *parts) if base else ""
+            if path and os.path.isfile(path):
+                return path
+        return None
+    return shutil.which(exe[:-4])
+
+
+def _chromium_roots():
+    """Where the installed Chromium browsers keep their profiles ('edge'/'chrome' -> folder)."""
+    local = os.environ.get("LOCALAPPDATA") or ""
+    out = []
+    for browser, parts in (("edge", ("Microsoft", "Edge", "User Data")),
+                           ("chrome", ("Google", "Chrome", "User Data"))):
+        root = os.path.join(local, *parts) if local else ""
+        if root and os.path.isdir(root):
+            out.append((browser, root))
+    return out
+
+
+def _varint(buf, pos):
+    """A LevelDB varint: little-endian, seven bits at a time."""
+    out = 0
+    shift = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        out |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return out, pos
+        shift += 7
+
+
+def _snappy_decompress(data):
+    """The snappy dialect Chromium's LevelDB writes: an uncompressed-length varint, then
+    literal runs and back-copies."""
+    _, pos = _varint(data, 0)
+    out = bytearray()
+    while pos < len(data):
+        tag = data[pos]
+        pos += 1
+        kind = tag & 3
+        if kind == 0:  # a literal run - its length rides on the tag or in bytes after it
+            ln = (tag >> 2) + 1
+            if tag >= 240:
+                extra = (tag >> 2) - 59
+                ln = int.from_bytes(data[pos:pos + extra], "little") + 1
+                pos += extra
+            out += data[pos:pos + ln]
+            pos += ln
+        else:  # a back-copy of something already written out
+            if kind == 1:
+                ln = 4 + ((tag >> 2) & 7)
+                offset = ((tag >> 5) << 8) | data[pos]
+                pos += 1
+            elif kind == 2:
+                ln = 1 + (tag >> 2)
+                offset = int.from_bytes(data[pos:pos + 2], "little")
+                pos += 2
+            else:
+                ln = 1 + (tag >> 2)
+                offset = int.from_bytes(data[pos:pos + 4], "little")
+                pos += 4
+            start = len(out) - offset
+            for i in range(ln):
+                out.append(out[start + i])
+    return bytes(out)
+
+
+def _leveldb_block(buf, off, size):
+    """The (key, value) pairs of one LevelDB block; its trailing byte says if it's compressed."""
+    data = buf[off:off + size]
+    if buf[off + size] == 1:
+        data = _snappy_decompress(data)
+    elif buf[off + size] != 0:
+        return []
+    # four trailing bytes count the restart points; the entries end just before them
+    end = len(data) - 4 - 4 * int.from_bytes(data[-4:], "little")
+    entries, last = [], b""
+    pos = 0
+    while pos < end:
+        shared, pos = _varint(data, pos)
+        non_shared, pos = _varint(data, pos)
+        vlen, pos = _varint(data, pos)
+        key = last[:shared] + data[pos:pos + non_shared]
+        pos += non_shared
+        entries.append((key, data[pos:pos + vlen]))
+        pos += vlen
+        last = key
+    return entries
+
+
+def _leveldb_table(path):
+    """Every (key, value) a LevelDB table file (.ldb) holds."""
+    try:
+        with open(path, "rb") as f:
+            buf = f.read()
+    except OSError:
+        return []
+    if len(buf) < 52 or buf[-8:] not in _LDB_MAGICS:
+        return []
+    foot = buf[-48:]  # metaindex handle, index handle, padding, magic
+    _, p = _varint(foot, 0)
+    _, p = _varint(foot, p)
+    idx_off, p = _varint(foot, p)
+    idx_sz, p = _varint(foot, p)
+    out = []
+    try:
+        for _, handle in _leveldb_block(buf, idx_off, idx_sz):
+            off, p2 = _varint(handle, 0)
+            size, p2 = _varint(handle, p2)
+            out += _leveldb_block(buf, off, size)
+    except IndexError:  # a torn read beats a crash
+        return out
+    return out
+
+
+def _writebatch(batch):
+    """The (key, value) writes inside one LevelDB WriteBatch record (12 header bytes first)."""
+    if len(batch) < 12:
+        return []
+    out = []
+    pos = 12
+    while pos < len(batch):
+        op = batch[pos]
+        pos += 1
+        if op == 0:
+            _, pos = _varint(batch, pos)
+        elif op == 1:
+            klen, pos = _varint(batch, pos)
+            key = batch[pos:pos + klen]
+            pos += klen
+            vlen, pos = _varint(batch, pos)
+            out.append((key, batch[pos:pos + vlen]))
+            pos += vlen
+        else:
+            break
+    return out
+
+
+def _leveldb_log(path):
+    """Every (key, value) a LevelDB write-ahead log (.log) holds; records can straddle its
+    32 KiB blocks, so their pieces are stitched together first."""
+    try:
+        with open(path, "rb") as f:
+            buf = f.read()
+    except OSError:
+        return []
+    out = []
+    pos = 0
+    frag = b""
+    while pos + 7 <= len(buf):
+        left = 32768 - (pos % 32768)
+        if left < 7:  # a block's tail is too small for another record header
+            pos += left
+            continue
+        ln = int.from_bytes(buf[pos + 4:pos + 6], "little")
+        typ = buf[pos + 6]
+        payload = buf[pos + 7:pos + 7 + ln]
+        pos += 7 + ln
+        if typ == 1:
+            batch, frag = payload, payload
+        elif typ == 2:
+            frag = payload
+            continue
+        elif typ == 3:
+            frag = frag + payload
+            continue
+        elif typ == 4:
+            batch, frag = frag + payload, b""
+        else:  # 0: filler after a compaction - everything behind it is dead
+            frag = b""
+            continue
+        out += _writebatch(batch)
+    return out
+
+
+def _ls_name(tail):
+    """The localStorage name at the end of a record key - Chromium writes these as UTF-16."""
+    if tail and len(tail) % 2 == 0:
+        t = tail.decode("utf-16-le", "replace")
+        if "\x00" not in t:
+            return t
+    return tail.decode("latin-1", "replace")
+
+
+def _ls_value(raw):
+    """A localStorage value's first byte marks its encoding: 0 = one-byte chars, 1 = UTF-16."""
+    if raw and raw[0] == 1:
+        return raw[1:].decode("utf-16-le", "replace")
+    if raw and raw[0] == 0:
+        return raw[1:].decode("latin-1", "replace")
+    return raw.decode("latin-1", "replace")
+
+
+def chromium_ls_records():
+    """(origin, name, value) for every localStorage entry Edge and Chrome hold. Each entry's
+    record key is '_<origin>\\x00\\x01<name>'."""
+    for _, root in _chromium_roots():
+        for prof in sorted(glob.glob(os.path.join(root, "*"))):
+            ls = os.path.join(prof, "Local Storage", "leveldb")
+            if not os.path.isdir(ls):
+                continue
+            for name in sorted(os.listdir(ls)):
+                path = os.path.join(ls, name)
+                try:
+                    recs = _leveldb_table(path) if name.endswith(".ldb") else \
+                        _leveldb_log(path) if name.endswith(".log") else []
+                except Exception:
+                    recs = []
+                for key, val in recs:
+                    sep = key.find(b"\x00\x01")
+                    if sep < 0:
+                        continue
+                    origin = key[:sep].decode("latin-1", "replace")
+                    yield origin.lstrip("_"), _ls_name(key[sep + 2:]), _ls_value(val)
+
+
+def chromium_profiles(browser):
+    """The profile folders Edge or Chrome keep ('Default', 'Profile 1', ...)."""
+    root = dict(_chromium_roots()).get(browser)
+    return [p for p in sorted(glob.glob(os.path.join(root, "*")))
+            if os.path.isdir(p) and os.path.isfile(os.path.join(p, "Preferences"))] if root else []
+
+
+def chromium_cookie_names(profile, domain, exact=False):
+    """Cookie names an Edge/Chrome profile holds for a site, read from a copy of its cookie
+    database (exact: only cookies for the site itself, not its subdomains - what yt-dlp sends)."""
+    import sqlite3
+    src = next((os.path.join(profile, *sub) for sub in (("Network", "Cookies"), ("Cookies",))
+                if os.path.isfile(os.path.join(profile, *sub))), "")
+    if not src:
+        return []
+    tmp = tempfile.mkdtemp(prefix="royalripper_cr_")
+    try:
+        shutil.copy2(src, os.path.join(tmp, "Cookies"))
+        for suffix in ("-journal", "-wal"):
+            if os.path.isfile(src + suffix):
+                shutil.copy2(src + suffix, os.path.join(tmp, "Cookies" + suffix))
+        con = sqlite3.connect(os.path.join(tmp, "Cookies"))
+        try:
+            if exact:
+                rows = con.execute(
+                    "SELECT name FROM cookies WHERE host_key = ? OR host_key = ?",
+                    (domain, "." + domain)).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT name FROM cookies WHERE host_key = ? OR host_key = ? OR host_key LIKE ?",
+                    (domain, "." + domain, "%." + domain)).fetchall()
+            return [r[0] for r in rows]
+        finally:
+            con.close()
+    except Exception:
+        return []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def chromium_signin(browser, domain):
+    """How Edge or Chrome stands with a site - the same verdicts as firefox_signin, minus
+    'close_firefox': their cookie database is readable while the browser is open.
+    'ready'      signed in
+    'visited'    the browser has been to the site but isn't signed in
+    'no'         nothing for that site     'noprofile'  no browser profile found"""
+    profiles = chromium_profiles(browser)
+    if not profiles:
+        return "noprofile"
+    need = SIGNIN_COOKIE.get(domain)
+    signed = (lambda names: any(need.match(n) for n in names)) if need else \
+        (lambda names: any(AUTH_COOKIE.search(n) for n in names))
+    best = "no"
+    for prof in profiles:
+        names = chromium_cookie_names(prof, domain, exact=bool(need))
+        if signed(names):
+            return "ready"
+        if names and best == "no":
+            best = "visited"
+    return best
+
+
 # ------------------------------------------------------------ problem report
 def tool_version(name):
     path = tool_path(name)
@@ -4732,6 +5043,22 @@ def firefox_state(domain):
     return state
 
 
+BROWSER_LABEL = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}
+
+
+def signin_browser(domain):
+    """Which browser holds a usable sign-in for a site: (browser, state), Firefox first -
+    the sign-in dialog walks people through it - then Edge, then Chrome. browser is None
+    when none of them is signed in (state then says what Firefox made of the site)."""
+    state = firefox_state(domain)
+    if state == "ready":
+        return "firefox", "ready"
+    for browser in ("edge", "chrome"):
+        if chromium_signin(browser, domain) == "ready":
+            return browser, "ready"
+    return None, state
+
+
 # ------------------------------------------------------------ 1.0.8: keeping the tools up to date
 TOOL_VERSIONS_FILE = os.path.join(BIN_DIR, ".tool-versions.json")
 TOOL_UPDATE_FILE = os.path.join(BIN_DIR, ".last-tool-update")
@@ -5565,7 +5892,6 @@ def tvnz_harvest_firefox(log=lambda t: None):
     code from an email, which only a browser can do). Reads a copy of Firefox's
     localStorage database and saves the two identifiers Royal Ripper needs. -> True if new
     tokens were saved."""
-    import base64
     import sqlite3
     saved = False
     for prof in firefox_profiles():
@@ -5595,18 +5921,44 @@ def tvnz_harvest_firefox(log=lambda t: None):
         at = rows.get("accessToken") or ""
         if not at:
             continue
-        tokens = {"accessToken": at, "contactID": rows.get("contactID") or "",
-                  "deviceId": rows.get("deviceref") or ""}
-        try:  # the access token is a signed blob whose middle part says when it runs out
-            mid = at.split(".")[1]
-            payload = json.loads(base64.urlsafe_b64decode(mid + "=" * (-len(mid) % 4)).decode("utf-8", "replace"))
-            tokens["expiresAt"] = float(payload.get("exp") or 0)
-        except Exception:
-            tokens["expiresAt"] = time.time() + 6 * 24 * 3600
-        _save_json(TVNZ_TOKEN_FILE, tokens)
+        _save_json(TVNZ_TOKEN_FILE, _tvnz_tokens_from(
+            at, rows.get("contactID") or "", rows.get("deviceref") or ""))
         saved = True
         break
     return saved
+
+
+def _tvnz_tokens_from(at, contact, device_ref):
+    """The sign-in tokens to save from a browser's identifiers. The access token is a signed
+    blob whose middle part says when it runs out."""
+    import base64
+
+    tokens = {"accessToken": at, "contactID": contact, "deviceId": device_ref}
+    try:
+        mid = at.split(".")[1]
+        payload = json.loads(base64.urlsafe_b64decode(mid + "=" * (-len(mid) % 4)).decode("utf-8", "replace"))
+        tokens["expiresAt"] = float(payload.get("exp") or 0)
+    except Exception:
+        tokens["expiresAt"] = time.time() + 6 * 24 * 3600
+    return tokens
+
+
+def tvnz_harvest_chromium(log=lambda t: None):
+    """Pick up the TVNZ+ sign-in the user made in Edge or Chrome - the same three
+    identifiers tvnz_harvest_firefox reads out of Firefox's localStorage, here from the
+    browsers' Local Storage files. -> True if new tokens were saved."""
+    found = {}
+    for origin, name, value in chromium_ls_records():
+        if "tvnz" in origin.lower() and name in ("accessToken", "contactID", "deviceref"):
+            found.setdefault(origin, {})[name] = value
+    for rows in found.values():
+        at = rows.get("accessToken") or ""
+        if not at:
+            continue
+        _save_json(TVNZ_TOKEN_FILE, _tvnz_tokens_from(
+            at, rows.get("contactID") or "", rows.get("deviceref") or ""))
+        return True
+    return False
 
 
 def _tvnz_device_jwt(device_id, secret):
@@ -5649,6 +6001,12 @@ def tvnz_authorize(content_id, log=lambda t: None):
     captions. Raises TVNZSigninError / TVNZGeoError / NZError, worded for people."""
     tokens = _tvnz_tokens()
     at, contact = tokens.get("accessToken") or "", tokens.get("contactID") or ""
+    if not (at and contact) or tvnz_signin_state() != "ready":
+        # a sign-in made in a browser since - or a token that has run out - can be picked
+        # up from Firefox, Edge or Chrome without bothering anyone
+        if tvnz_harvest_firefox(log) or tvnz_harvest_chromium(log):
+            tokens = _tvnz_tokens()
+            at, contact = tokens.get("accessToken") or "", tokens.get("contactID") or ""
     if not (at and contact):
         raise TVNZSigninError("TVNZ+ needs a one-time sign-in - use 'Sign in to a site' > TVNZ+")
     ent = _tvnz_post(TVNZ_EV + "/getEntitlements", {
@@ -6884,8 +7242,8 @@ def needs_account_hint(url, o, login):
                 "Tools > Site login. After one successful run the session is remembered on this PC.")
     if "tvnz.co.nz" in url.lower() and tvnz_signin_state() != "ready":
         return ("Note: TVNZ+ needs a one-time sign-in. Use 'Sign in to a site' > TVNZ+: open the site "
-                "in Firefox, sign in with the code TVNZ emails you, close Firefox, press Check. It also "
-                "needs your own NZ connection (Tools > 'Per-site proxies ...').")
+                "in Firefox, Edge or Chrome, sign in with the code TVNZ emails you, close the browser, "
+                "press Check. It also needs your own NZ connection (Tools > 'Per-site proxies ...').")
     return None
 
 
@@ -8923,16 +9281,21 @@ class App:
             res["signin"] = "email + password set \u2713" if login else "not signed in \u2717 (needed)"
         else:
             _FF_CACHE.pop(domain, None)
-            state = firefox_state(domain)
-            res["signin"] = {"ready": "Firefox \u2713", "close_firefox": "Firefox (close it) !",
-                             "visited": "not signed in \u2717", "no": "not signed in \u2717",
-                             "noprofile": "no Firefox"}.get(state, state)
-            if domain == "9now.com.au" and state in ("visited", "no"):
+            browser, state = signin_browser(domain)
+            if state == "ready":
+                res["signin"] = "%s \u2713" % BROWSER_LABEL[browser]
+            elif state == "close_firefox":
+                res["signin"] = "Firefox (close it) !"
+            elif state == "noprofile":
+                res["signin"] = "no Firefox, Edge or Chrome"
+            else:
+                res["signin"] = "not signed in \u2717"
+            if domain == "9now.com.au" and state in ("visited", "no", "noprofile"):
                 # 9Now keeps its sign-in inside the browser session - it never lands in the
                 # cookie file Royal Ripper reads, and yt-dlp's 9Now downloads don't use it.
                 res["signin"] = "sign-in not needed \u2713"
             if state == "ready" and o.get("cookies", "None") == "None":
-                o = dict(o, cookies="firefox")
+                o = dict(o, cookies=browser)
         std = tool_path("yt-dlp")
         if not std:
             res["result"] = "yt-dlp isn't installed yet"
@@ -10057,8 +10420,8 @@ class App:
         win.resizable(False, False)
         ttk.Label(win, wraplength=460, justify="left", text=(
             "Some sites only let signed-in accounts download. For SBS, 9Now, 7plus, iView and TVNZ+ "
-            "Royal Ripper uses your sign-in from Firefox (it never sees that password; TVNZ+ signs you "
-            "in with a code it emails you). 10 needs your email and password instead.")
+            "Royal Ripper uses your sign-in from Firefox, Edge or Chrome (it never sees that password; "
+            "TVNZ+ signs you in with a code it emails you). 10 needs your email and password instead.")
             ).pack(anchor="w", padx=14, pady=(14, 8))
         names = [n for n, _, _ in SIGNIN_SITES]
         site = tk.StringVar(value=preset if preset in names else names[0])
@@ -10073,36 +10436,40 @@ class App:
             return next(x for x in SIGNIN_SITES if x[0] == site.get())
 
         def open_site():
-            ff = firefox_exe()
-            if not ff:
-                result.set("Firefox isn't installed. It's the browser that works best with Royal Ripper - "
-                           "press 'Get Firefox', install it, then come back here.")
+            for browser in ("firefox", "edge", "chrome"):
+                exe = {"firefox": firefox_exe, "edge": chromium_exe, "chrome": chromium_exe}[browser](browser)
+                if not exe:
+                    continue
+                try:
+                    subprocess.Popen([exe, chosen()[1]])
+                    result.set("%s is opening %s. Sign in there (usually 'Sign in' at the top right), "
+                               "then close %s completely and press step 3."
+                               % (BROWSER_LABEL[browser], chosen()[0], BROWSER_LABEL[browser]))
+                except OSError as e:
+                    result.set("Couldn't open %s: %s" % (BROWSER_LABEL[browser], e))
                 return
-            try:
-                subprocess.Popen([ff, chosen()[1]])
-                result.set("Firefox is opening %s. Sign in there (usually 'Sign in' at the top right), "
-                           "then close Firefox completely and press step 3." % chosen()[0])
-            except OSError as e:
-                result.set("Couldn't open Firefox: %s" % e)
+            result.set("Firefox, Edge or Chrome isn't installed. Firefox works best with Royal Ripper - "
+                       "press 'Get Firefox', install it, then come back here.")
 
         def check():
             name, _, domain = chosen()
-            result.set("Checking Firefox for your %s sign-in ..." % name)
+            result.set("Checking Firefox, Edge and Chrome for a %s sign-in ..." % name)
 
             def work():
                 if domain == "tvnz.co.nz":
                     # TVNZ+ signs people in with a code from an email (browser-only), so the
-                    # check harvests its sign-in tokens out of Firefox's localStorage instead
-                    # of looking for cookies.
+                    # check harvests its sign-in tokens out of the browser's localStorage
+                    # instead of looking for cookies.
                     had = tvnz_signin_state() == "ready"
-                    got = tvnz_harvest_firefox(self.log)
+                    got = tvnz_harvest_firefox(self.log) or tvnz_harvest_chromium(self.log)
                     state = "ready" if (got or had) else "no"
 
                     def show():
                         msg = ("TVNZ+ sign-in saved - all set. It lasts about a week; when a download "
                                "says it has run out, sign in again and press Check." if state == "ready"
-                               else "No TVNZ+ sign-in found in Firefox yet. Open TVNZ+ in Firefox (step 1), "
-                                    "sign in with the email code, close Firefox, then press Check again.")
+                               else "No TVNZ+ sign-in found in Firefox, Edge or Chrome yet. Open TVNZ+ in "
+                                    "your browser (step 1), sign in with the email code, close it, then "
+                                    "press Check again.")
                         try:
                             result.set(msg)
                         except tk.TclError:
@@ -10110,15 +10477,16 @@ class App:
                         self.log("Sign-in check for %s: %s" % (name, state))
                     self.q.put(("call", show))
                     return
-                state = firefox_signin(domain)
+                _FF_CACHE.pop(domain, None)
+                browser, state = signin_browser(domain)
 
                 def show():
-                    if domain == "9now.com.au" and state in ("visited", "no"):
+                    if domain == "9now.com.au" and state in ("visited", "no", "noprofile"):
                         # 9Now's sign-in lives inside the browser session and never reaches the
                         # cookie file Royal Ripper reads - and 9Now downloads don't need it anyway.
                         result.set("9Now downloads work without signing in - you're all set. "
                                    "(9Now keeps its sign-in inside the browser session, so Royal Ripper "
-                                   "can't see it in Firefox's cookie file.)")
+                                   "can't see it in the browser's cookie file.)")
                         self.log("Sign-in check for %s: %s (sign-in not needed)" % (name, state))
                         return
                     msg = {
@@ -10126,19 +10494,19 @@ class App:
                         "close_firefox": "Nearly there - your %s sign-in is in Firefox, but Firefox needs to be "
                                          "closed before it can be used. Close every Firefox window, then press "
                                          "Check again." % name,
-                        "visited": ("Firefox has been to 7plus, but it doesn't have 7plus's login cookie that "
-                                    "downloads need (so you'd only get 504p). Sign out of 7plus in Firefox, sign in "
-                                    "again, close Firefox, then press Check again."
+                        "visited": ("Your browser has been to 7plus, but it doesn't have 7plus's login cookie "
+                                    "that downloads need (so you'd only get 504p). Sign out of 7plus in your "
+                                    "browser, sign in again, close it, then press Check again."
                                     if domain == "7plus.com.au" else
-                                    "Firefox has been to %s but isn't signed in. Sign in on the site, close "
-                                    "Firefox, then press Check again." % name),
-                        "no": "No %s sign-in found in Firefox yet. Do steps 1 and 2 first." % name,
-                        "noprofile": "Couldn't find Firefox's settings on this PC - open Firefox once, then try again.",
+                                    "Your browser has been to %s but isn't signed in. Sign in on the site, "
+                                    "close it, then press Check again." % name),
+                        "no": "No %s sign-in found in Firefox, Edge or Chrome yet. Do steps 1 and 2 first." % name,
+                        "noprofile": "Couldn't find Firefox, Edge or Chrome on this PC - open one once, then try again.",
                     }[state]
                     if state == "ready":
-                        self.v["cookies"].set("firefox")
+                        self.v["cookies"].set(browser)
                         self.save_settings()
-                        msg += " (Browser cookies is now set to Firefox.)"
+                        msg += " (Browser cookies is now set to %s.)" % BROWSER_LABEL[browser]
                     try:
                         result.set(msg)
                     except tk.TclError:
@@ -10150,8 +10518,8 @@ class App:
         holder = ttk.Frame(win)
         holder.pack(fill="x", padx=14, pady=6)
         steps = ttk.Frame(holder)
-        ttk.Button(steps, text="1.  Open the site in Firefox", command=open_site).pack(fill="x", pady=2)
-        ttk.Label(steps, text="2.  Sign in on the site, then close Firefox").pack(anchor="w", pady=4)
+        ttk.Button(steps, text="1.  Open the site in your browser", command=open_site).pack(fill="x", pady=2)
+        ttk.Label(steps, text="2.  Sign in on the site, then close the browser").pack(anchor="w", pady=4)
         ttk.Button(steps, text="3.  Check my sign-in", command=check).pack(fill="x", pady=2)
 
         # 10: email + password (yt-dlp can't use a browser sign-in for 10)
@@ -11122,10 +11490,10 @@ class App:
             (self.site_logins.get(site) if site else None)
         ff = firefox_site(item["url"])
         if ff and o.get("cookies", "None") == "None":
-            state = firefox_state(ff)
+            browser, state = signin_browser(ff)
             if state == "ready":
-                self.log("Using your Firefox sign-in for %s." % FIREFOX_SITES[ff])
-                o = item["opts"] = dict(o, cookies="firefox")
+                self.log("Using your %s sign-in for %s." % (BROWSER_LABEL[browser], FIREFOX_SITES[ff]))
+                o = item["opts"] = dict(o, cookies=browser)
             elif state == "close_firefox":
                 self.log("Your %s sign-in is in Firefox, but Firefox is open so it can't be read yet - close "
                          "Firefox and Retry for the best quality." % FIREFOX_SITES[ff])
