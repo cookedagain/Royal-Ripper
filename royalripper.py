@@ -5146,6 +5146,20 @@ def signin_browser(domain, pref=None):
     return None, first_state
 
 
+def signin_state(domain, pref=None, log=lambda t: None):
+    """(browser, state) for one sign-in site, checked now - the one checker that the
+    sign-in dialog's Check and Check-all buttons and the Sign-in status dialog all
+    share, browser preference included. TVNZ+'s sign-in is tokens harvested from the
+    browsers' local storage, so it harvests instead of looking for cookies and
+    reports browser 'tvnz'."""
+    if domain == "tvnz.co.nz":
+        had = tvnz_signin_state() == "ready"
+        got = tvnz_harvest_firefox(log) or tvnz_harvest_chromium(log)
+        return "tvnz", "ready" if (got or had) else "no"
+    _FF_CACHE.pop(domain, None)  # a cached verdict would hide a sign-in made a moment ago
+    return signin_browser(domain, pref)
+
+
 # ------------------------------------------------------------ 1.0.8: keeping the tools up to date
 TOOL_VERSIONS_FILE = os.path.join(BIN_DIR, ".tool-versions.json")
 TOOL_UPDATE_FILE = os.path.join(BIN_DIR, ".last-tool-update")
@@ -9594,6 +9608,7 @@ class App:
             for name, _, domain in SIGNIN_SITES:
                 tv.insert("", "end", iid=name, values=(name, "checking ..."))
             note.set("Browser cookies is set to: %s" % self.v["cookies"].get())
+            pref = self.v["signin_browser"].get()  # read on the window thread, before the worker starts
 
             def work():
                 for name, _, domain in SIGNIN_SITES:
@@ -9603,14 +9618,23 @@ class App:
                         text = "\u2713 email + password %s" % how if how else \
                             "\u2717 not signed in - 10 needs your email + password (double-click)"
                     else:
-                        _FF_CACHE.pop(domain, None)
-                        st = firefox_state(domain)
-                        text = {"ready": "\u2713 signed in (Firefox)",
-                                "close_firefox": "! signed in, but close Firefox so it can be read",
-                                "visited": ("\u2717 missing 7plus's login cookie - sign out and in again in Firefox (max 504p until then)"
-                                            if domain == "7plus.com.au" else "\u2717 not signed in (Firefox has visited)"),
-                                "no": "\u2717 not signed in", "noprofile": "\u2717 Firefox not found"}.get(st, st)
-                    self.q.put(("call", lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None))
+                        browser, state = signin_state(domain, pref, self.log)
+                        if state == "ready":
+                            text = ("\u2713 TVNZ+ sign-in saved (tokens on this PC)" if browser == "tvnz"
+                                    else "\u2713 signed in (%s)" % BROWSER_LABEL[browser])
+                        elif name == "9Now" and state in ("visited", "no", "noprofile"):
+                            text = "\u2713 downloads work without signing in"
+                        elif state == "close_firefox":
+                            text = "! signed in, but close Firefox so it can be read"
+                        elif state == "visited":
+                            text = ("\u2717 missing 7plus's login cookie - sign out and in again "
+                                    "(max 504p until then)" if domain == "7plus.com.au"
+                                    else "\u2717 not signed in (a browser has visited)")
+                        elif state == "noprofile":
+                            text = "\u2717 no Firefox, Edge or Chrome found"
+                        else:
+                            text = "\u2717 not signed in"
+                        self.q.put(("call", lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None))
             threading.Thread(target=work, daemon=True).start()
         tv.bind("<Double-1>", lambda e: self.signin_dialog(preset=tv.identify_row(e.y) or None))
         ttk.Label(win, textvariable=note, foreground="#888").pack(anchor="w", padx=10)
@@ -10532,17 +10556,6 @@ class App:
         def chosen():
             return next(x for x in SIGNIN_SITES if x[0] == site.get())
 
-        def browser_state(domain, pref):
-            """(browser, state) for one site, checked now. TVNZ+'s sign-in is tokens
-            harvested from the browsers' local storage, so it harvests instead of
-            looking for cookies and reports browser 'tvnz'."""
-            if domain == "tvnz.co.nz":
-                had = tvnz_signin_state() == "ready"
-                got = tvnz_harvest_firefox(self.log) or tvnz_harvest_chromium(self.log)
-                return "tvnz", "ready" if (got or had) else "no"
-            _FF_CACHE.pop(domain, None)
-            return signin_browser(domain, pref)
-
         def open_site():
             for browser in signin_order(self.v["signin_browser"].get()):
                 exe = {"firefox": firefox_exe, "edge": chromium_exe, "chrome": chromium_exe}[browser](browser)
@@ -10565,7 +10578,7 @@ class App:
             result.set("Checking Firefox, Edge and Chrome for a %s sign-in ..." % name)
 
             def work():
-                browser, state = browser_state(domain, pref)
+                browser, state = signin_state(domain, pref, self.log)
 
                 def show():
                     if domain == "tvnz.co.nz":
@@ -10622,7 +10635,7 @@ class App:
                     if domain == "10.com.au":
                         lines.append("%s - uses your 10 email and password (below)" % name)
                         continue
-                    browser, state = browser_state(domain, pref)
+                    browser, state = signin_state(domain, pref, self.log)
                     if state == "ready":
                         lines.append("%s - %ssigned in \u2713" % (
                             name, BROWSER_LABEL[browser] + ": " if browser in BROWSER_LABEL else ""))
