@@ -2269,6 +2269,10 @@ def _post_licence(url, data, headers, timeout=30, tries=3, wait=1.5, log=None):
     raise last if last is not None else RuntimeError("the licence server never answered")
 
 
+# ---- MPD playlists and CENC boxes: parsing and decrypting the segments -----------
+# The manifest's Period/AdaptationSet tree becomes flat tracks; each segment's
+# boxes give the IV and subsamples that the CDM decrypts sample-set by sample-set.
+
 class _Box:
     __slots__ = ("type", "start", "body", "end")
 
@@ -2848,6 +2852,10 @@ def _decrypt_segment(body, track_id, iv_size, kid, cdm, host, kind, n,
     raise RuntimeError("the %s stream's segment %d never decrypted" % (kind, n))
 
 
+# ---- the built-in downloader: fetch, decrypt and stitch the segments -------------
+# The whole protected download for one episode: pick the tracks, pull segments
+# in parallel, decrypt each in memory and let N_m3u8DL-RE stitch and mux them.
+
 def frag_threads(o):
     """How many segments the hosted route fetches at once: the Fragments
     option, which until now only sized the external downloaders."""
@@ -3289,6 +3297,10 @@ def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=Non
     return None
 
 
+# ---- DASH subtitles: WebVTT in the manifest, .srt on disk ------------------------
+# Captions arrive as WebVTT inside the DASH manifest (or the playback response);
+# they're parsed to cues and stamped out as .srt sidecars the mux can embed.
+
 def fetch_text_tracks(tracks, work, ffmpeg, log, page_url=None):
     """Save a playback response's captions as subs.<lang>.srt files the mux can embed."""
     saved = []
@@ -3503,6 +3515,10 @@ def fetch_dash_subs(mpd_url, mpd_text, work, log, referer, stop=None):
     return saved
 
 
+# ---- already-downloaded archive and per-site engine choice -----------------------
+# An episode's stable id decides whether it's already in the archive; the
+# per-site engine table decides which downloader each site defaults to.
+
 def archive_id(info):
     ek, vid = info.get("extractor_key") or info.get("extractor"), info.get("id")
     return ("%s %s" % (ek.lower(), vid)) if ek and vid else None
@@ -3610,7 +3626,7 @@ def friendly_error(lines):
     return None
 
 
-# ------------------------------------------------------------ Firefox sign-in
+# ------------------------------------------------------------ Firefox profiles and cookies on disk
 SIGNIN_SITES = (("SBS On Demand", "https://www.sbs.com.au/ondemand", "sbs.com.au"),
                 ("10", "https://10.com.au", "10.com.au"),
                 ("9Now", "https://www.9now.com.au", "9now.com.au"),
@@ -5091,7 +5107,7 @@ def convert_subs_subtitleedit(folder, log=lambda t: None):
     return made
 
 
-# ------------------------------------------------------------ Firefox sign-in, automatically
+# ------------------------------------------------------------ sign-in verdicts, per browser and site
 FIREFOX_SITES = {"7plus.com.au": "7plus", "sbs.com.au": "SBS On Demand", "9now.com.au": "9Now",
                  "abc.net.au": "ABC iView"}
 _FF_CACHE = {}
