@@ -84,10 +84,11 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
   503 used to collapse into "This one is protected, so it can't be downloaded" - the
   row now says "The site's licence server is having a rough patch - wait a few minutes,
   then Retry", because the stream was never the problem.
-- **Sidecar .srt files by default.** Next to "Subtitles (embed)" there's a "Sidecar
-  .srt" tick (on by default): every download also saves its subtitles as
+- **Sidecar .srt files when you want them.** Next to "Subtitles (embed)" there's a
+  "Sidecar .srt" tick: when it's on, every download also saves its subtitles as
   "Title.en.srt" beside the video, for players and Plex setups that don't read
-  embedded tracks. Untick it if you only want the embedded ones.
+  embedded tracks. Embedding stays on by default and the sidecar starts off - tick
+  it if your player needs the separate file.
 - **The CDN's 403 refusal waves are ridden out.** A busy CDN edge refuses segments in
   short bursts - during validation TVNZ+ went through patches that 403'd one segment
   every few seconds for a minute at a time, and each refusal used to throw away the
@@ -495,11 +496,13 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 - **Subtitle check:** after a download, the subtitles are checked against the episode length.
   If they stop early, have a big gap or are very thin, the row says "subtitles look
   incomplete" and the log says why (it's usually the site's own file).
-- **Sidecar .srt:** every finished download also gets a plain `.srt` file per subtitle track
-  ("Show [id].en.srt" next to the video), because some players (Windows Movies & TV, Windows
-  Media Player) don't show embedded subtitles even though the file carries them. Players
-  that already handle embedded tracks ignore the extra file. Turn it off with the
-  "Sidecar .srt" checkbox.
+- **Sidecar .srt:** when "Sidecar .srt" is ticked (main window options row, next to
+  "Subtitles (embed)"; off by default), every finished download also gets a plain
+  `.srt` file per subtitle track ("Show [id].en.srt" next to the video), because some
+  players (Windows Movies & TV, Windows Media Player) don't show embedded subtitles
+  even though the file carries them. Players that already handle embedded tracks
+  ignore the extra file. Embedded subtitles are always on by default - that's the
+  separate "Subtitles (embed)" tick.
 - **Leaving soon:** when a site says when an episode expires, the log shows "Available until
   ...". If one fails and leaves within a week, you get a notification and the row shows
   the date. Most sites don't publish this, so you'll only see it sometimes.

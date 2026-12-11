@@ -157,7 +157,7 @@ TEMPLATES = {
 DEFAULTS = {
     "outdir": os.path.join(BASE_DIR, "downloads"),
     "mode": "Video", "quality": "1080p", "container": "mp4", "audio_fmt": "mp3",
-    "template": "Title", "compat": True, "subs": True, "sidesubs": True, "meta": True, "thumb": False,
+    "template": "Title", "compat": True, "subs": True, "sidesubs": False, "meta": True, "thumb": False,
     "playlist": True, "archive": False, "cookies": "None", "signin_browser": "Auto (Firefox first)",
     "rate": "", "extra": "", "frags": "4",
     "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
@@ -9335,7 +9335,7 @@ class App:
                     out = write_nfo(f, info, style, self.log)
                     if out:
                         self.log("Wrote %s" % os.path.basename(out))
-            if o.get("sidesubs", True):
+            if o.get("sidesubs"):
                 write_srt_sidecars(f, self.log)
 
     def _below_minimum(self, item, title, channel, best, swaps, seven):
