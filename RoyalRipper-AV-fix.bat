@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 title Royal Ripper - antivirus fix
-rem RoyalRipper-bat-version: 1.3.1
+rem RoyalRipper-bat-version: 1.3.2
 
 rem ============================================================================
 rem  Royal Ripper - antivirus false-positive fix
