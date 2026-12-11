@@ -5098,5 +5098,74 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertIsNone(rr.friendly_error(["nothing recognisable here"]))
 
 
+class AutoRetryTests(unittest.TestCase):
+    """A failed download gets one automatic second try about ten minutes later when
+    Settings > General says so - site rough patches (a licence server's 502 storm)
+    usually pass by then, and nobody has to babysit the Retry button."""
+
+    @staticmethod
+    def _app():
+        return SimpleNamespace(
+            log=lambda t: None, items={}, running=False,
+            q=SimpleNamespace(put=lambda *a: None),
+            tree=SimpleNamespace(exists=lambda i: False,
+                                 item=lambda *a, **k: None,
+                                 set=lambda *a, **k: ""),
+            start=lambda: None, _summary=lambda: None)
+
+    def setUp(self):
+        self.timers = timers = []
+        saved = rr.threading.Timer
+
+        class FakeTimer:
+            def __init__(self, wait, fn):
+                self.wait, self.fn, self.daemon = wait, fn, False
+
+            def start(self):
+                timers.append(self)
+
+        rr.threading.Timer = FakeTimer
+        self.addCleanup(setattr, rr.threading, "Timer", saved)
+
+    def test_a_failed_item_is_armed_once(self):
+        app, item = self._app(), {"opts": {"autoretry": True}}
+        why = rr.App._arm_auto_retry(app, "i1", item, "Network problem")
+        self.assertEqual(why, "Network problem - will retry once in about 10 minutes")
+        self.assertTrue(item["retried"])
+        self.assertEqual([(t.wait, t.daemon) for t in self.timers], [(rr.AUTO_RETRY_WAIT, True)])
+        self.assertEqual(rr.App._arm_auto_retry(app, "i1", item, "Still bad"), "Still bad")
+        self.assertEqual(len(self.timers), 1)  # armed once, never a chain of retries
+
+    def test_off_by_default_and_never_for_live_recordings(self):
+        self.assertIs(rr.DEFAULTS["autoretry"], False)
+        app = self._app()
+        self.assertEqual(rr.App._arm_auto_retry(app, "i1", {"opts": {}}, "boom"), "boom")
+        self.assertEqual(rr.App._arm_auto_retry(app, "i2", {"opts": {"autoretry": True}, "live": True},
+                                                "boom"), "boom")
+        self.assertEqual(self.timers, [])
+
+    def test_the_timer_posts_its_requeue_for_the_window_thread(self):
+        app, posted = self._app(), []
+        app.q = SimpleNamespace(put=posted.append)
+        rr.App._arm_auto_retry(app, "i1", {"opts": {"autoretry": True}}, "boom")
+        self.timers[0].fn()
+        self.assertEqual([(m[0], callable(m[1])) for m in posted], [("call", True)])
+
+    def test_the_requeue_only_takes_a_still_failed_item(self):
+        app = self._app()
+        started = []
+        app.start = lambda: started.append(1)
+        item = app.items.setdefault("i1", {"url": "https://example/ep", "title": "Ep 1",
+                                           "status": "Failed"})
+        rr.App._auto_retry_due(app, "i1")
+        self.assertEqual(item["status"], "Queued")
+        self.assertEqual(started, [1])  # the queue had drained, so a worker starts
+        app.running = True
+        rr.App._auto_retry_due(app, "i1")  # not Failed any more - untouched
+        self.assertEqual(item["status"], "Queued")
+        rr.App._auto_retry_due(app, "i9")  # removed from the queue meanwhile
+        self.assertEqual(started, [1])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
