@@ -5064,5 +5064,39 @@ class TestChromiumSignins(unittest.TestCase):
         self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "no"))
 
 
+class FriendlyErrorTests(unittest.TestCase):
+    """A licence server answering 502 to everything should read as 'their rough patch,
+    retry later' - not as 'protected, can't be downloaded' just because the Widevine
+    round logs mention Widevine."""
+
+    STORM = ["L3.txt didn't work: HTTP Error 502: Bad Gateway",
+             "No Widevine keys yet (attempt 1 of 5) - waiting 45s for the licence "
+             "server's rough patch to pass."]
+
+    def test_a_widevine_502_storm_says_licence_server(self):
+        self.assertEqual(rr.friendly_error(self.STORM),
+                         "The site's licence server is having a rough patch - wait a few "
+                         "minutes, then Retry")
+
+    def test_the_storm_wins_over_the_protected_message(self):
+        # order in the table: the storm entry sits above the widevine entry on purpose
+        self.assertNotEqual(rr.friendly_error(self.STORM),
+                            "This one is protected, so it can't be downloaded")
+
+    def test_protected_without_a_502_still_says_protected(self):
+        self.assertEqual(rr.friendly_error(["The stream is protected with Widevine"]),
+                         "This one is protected, so it can't be downloaded")
+        self.assertEqual(rr.friendly_error(self.STORM[:1]),  # a bare 502 line, no widevine
+                         "The site is having a rough patch on its end (bad gateway) - wait "
+                         "a few minutes, then Retry")
+
+    def test_other_http_errors_are_unaffected(self):
+        self.assertEqual(rr.friendly_error(["ERROR: HTTP Error 404: Not Found"]),
+                         "Not found - the episode may have expired or been removed")
+        self.assertEqual(rr.friendly_error(["ERROR: HTTP Error 429: Too Many Requests"]),
+                         "The site is limiting you - wait a while, then Retry")
+        self.assertIsNone(rr.friendly_error(["nothing recognisable here"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
