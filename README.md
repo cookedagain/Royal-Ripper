@@ -27,6 +27,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.3.2](#new-in-132) ·
 [New in 1.3.1](#new-in-131) ·
 [New in 1.2.3](#new-in-123) ·
 [New in 1.2.2](#new-in-122) ·
@@ -57,6 +58,50 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.3.2
+
+- **Pick the sign-in browser.** Settings > General has a "Sign-in browser" choice -
+  Auto (Firefox first), Firefox, Edge or Chrome. It decides which browser 'Sign in to a
+  site' opens and checks first, and which browser's sign-in a download picks up. The
+  site-status dialog and "Check all sites" honour it too - they used to probe Firefox
+  only, so a sign-in living in Edge or Chrome was reported as "not signed in".
+- **"Check all sites"** in the sign-in window: one click that checks every site and
+  reports which browser (if any) carries each sign-in. Read-only - it never changes
+  your cookies setting.
+- **A failed download can retry itself.** Tick "Retry a failed download once, about
+  10 minutes later" in Settings > General, and a download that fails for a passing
+  reason (a licence server's 502 storm, a CDN hiccup) is quietly re-queued about ten
+  minutes later - the row shows "Queued (auto-retry)" while it waits, and it still
+  counts as your one retry, not a loop. The re-queued row also keeps its Speed column
+  clean now instead of carrying the episode title there.
+- **Steady speed and ETA.** Both download tools recompute their speed and ETA from the
+  last instant, so the row's numbers jumped around. A rolling 15-second average tames
+  them while still following real changes within a few seconds, and the average resets
+  whenever the download changes stage (video to audio, a new part) so a fresh stage
+  reports its own numbers.
+- **A licence-server rough patch says so.** A Widevine download that died on a 502 or
+  503 used to collapse into "This one is protected, so it can't be downloaded" - the
+  row now says "The site's licence server is having a rough patch - wait a few minutes,
+  then Retry", because the stream was never the problem.
+- **Sidecar .srt files by default.** Next to "Subtitles (embed)" there's a "Sidecar
+  .srt" tick (on by default): every download also saves its subtitles as
+  "Title.en.srt" beside the video, for players and Plex setups that don't read
+  embedded tracks. Untick it if you only want the embedded ones.
+- **The CDN's 403 refusal waves are ridden out.** A busy CDN edge refuses segments in
+  short bursts - during validation TVNZ+ went through patches that 403'd one segment
+  every few seconds for a minute at a time, and each refusal used to throw away the
+  whole attempt and restart it from segment 1. A 403 now rides the same retries a cut
+  body always did, so a rough patch costs a few seconds instead of the download.
+- Under the hood: the sign-in state check is one shared helper (the dialog, the
+  per-row check and Check-all-sites all read the same truth), the three zip-safety
+  checks are one `zip_member_parts()` predicate, the three hardcoded browser UA
+  strings are one `BROWSER_UA`, background work and window-thread call-backs go
+  through `App.bg()` / `App.ui()` instead of 24 hand-rolled thread starts and 34
+  raw queue posts, the worker loop's six identical retry blocks became one
+  `attempt()` closure, and the section markers through the protected-download code
+  now say what each stretch actually does.
+- The offline suite stands at 373 green - 47 more tests than 1.3.1 shipped with.
 
 ## New in 1.3.1
 
