@@ -1238,6 +1238,73 @@ def nm_row_text(tracks):
     return None
 
 
+# ------------------------------------------------- 1.3.2: steady speed and ETA
+# Both download tools recompute their speed and ETA from the last instant on
+# every redraw, so the row's numbers jump around. A short rolling average tames
+# them without hiding a real change for long.
+
+_SPEED_FACTORS = (("T", 1024 ** 4), ("G", 1024 ** 3), ("M", 1024 ** 2), ("K", 1024))
+
+
+def _speed_value(text):
+    """A speed string like '5.20MiB/s' or '1.31MB/s' as bytes per second, or None."""
+    m = re.search(r"([\d.]+)\s*([KMGT])i?B/s\b", text or "")
+    if not m:
+        return None
+    return float(m.group(1)) * dict(_SPEED_FACTORS)[m.group(2)]
+
+
+def _eta_value(text):
+    """An ETA string like '00:03:12' as seconds, or None."""
+    m = re.search(r"\b(\d{1,3}):(\d{2}):(\d{2})\b", text or "")
+    if not m:
+        return None
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+
+
+def _speed_text(value):
+    """Bytes per second back as a row-friendly string."""
+    for letter, factor in _SPEED_FACTORS:
+        if value >= factor:
+            return "%.2f%siB/s" % (value / factor, letter)
+    return "%.0fB/s" % value
+
+
+def _eta_text(seconds):
+    """Seconds back as 00:12:34."""
+    seconds = max(0, int(seconds))
+    return "%02d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+
+
+class SmoothProgress:
+    """A rolling window average for one download's speed and ETA. Feed every raw
+    pair; the answer is the mean of the last WINDOW seconds of samples, so the
+    row stays steady while still following real changes within a few seconds.
+    The window clears whenever the stage label changes (video -> audio, a new
+    part), because those restart the download's own maths."""
+
+    WINDOW = 15.0
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.samples = []  # (time, bytes per second or None, eta seconds or None)
+        self.stage = None
+
+    def feed(self, speed, eta, stage=None):
+        now = self.clock()
+        if stage != self.stage:
+            self.stage = stage
+            self.samples = []
+        sp, et = _speed_value(speed), _eta_value(eta)
+        if sp is not None or et is not None:
+            self.samples.append((now, sp, et))
+        self.samples = [t for t in self.samples if now - t[0] <= self.WINDOW]
+        speeds = [s for _, s, _ in self.samples if s is not None]
+        etas = [e for _, _, e in self.samples if e is not None]
+        return (_speed_text(sum(speeds) / len(speeds)) if speeds else "",
+                _eta_text(sum(etas) / len(etas)) if etas else "")
+
+
 def nm_phase(line):
     """A short 'what is it doing now' label for a N_m3u8DL-RE log line, or ''.
 
@@ -11665,6 +11732,7 @@ class App:
     def _run_ytdlp(self, args, iid, o, title=None):
         """Run a yt-dlp download, feeding progress and stages to the queue row. -> (code, errors)"""
         errors, tail, told, phase, parts, last_post = 0, "", None, None, 0, 0.0
+        smooth = SmoothProgress()
         try:
             try:
                 self._set_proc(popen(args))
@@ -11690,6 +11758,7 @@ class App:
                         last_post = now
                         phase = "Downloading"
                         label = "Downloading" + (" part %d" % parts if parts > 1 else "")
+                        speed, eta = smooth.feed(speed, eta, "part %d" % parts)
                         if ptitle and iid in self.items:
                             self.items[iid]["title"] = title or ptitle
                         self.q.put(("item", iid, {"title": tail + (title or ptitle), "pct": pct_txt,
@@ -12051,6 +12120,7 @@ class App:
                                                  proxy=proxy_for(src), heights=heights,
                                                  cap=cap, ff=tool_path("ffmpeg"))
                         last = [0.0]
+                        smooth = SmoothProgress()
 
                         def on_pct(v):
                             if abs(v - last[0]) >= 0.5 or v >= 100:
@@ -12060,8 +12130,10 @@ class App:
                         def on_tracks(tracks):
                             row = nm_row_text(tracks)
                             if row:
+                                speed, eta = smooth.feed(
+                                    row[2], row[3], re.sub(r"\s+\d+/\d+$", "", row[0]))
                                 status(row[0], pct="%.1f%%" % row[1],
-                                       speed=row[2], eta=row[3])
+                                       speed=speed, eta=eta)
 
                         def nm_log(line):
                             self.log(line)
