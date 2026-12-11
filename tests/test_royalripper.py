@@ -1876,6 +1876,8 @@ class DiagnoseLoginTests(unittest.TestCase):
             tabs=types.SimpleNamespace(select=lambda *a: None),
             q=types.SimpleNamespace(put=lambda *a: None),
             root=None)
+        fake.ui = rr.App.ui.__get__(fake)  # the report open posts through the pump
+        fake.bg = rr.App.bg.__get__(fake)
         rr.App.diagnose_clicked(fake)  # must not raise NameError
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "10.com.au")
@@ -2441,6 +2443,7 @@ class LoginConfigLifetimeTests(unittest.TestCase):
         app = SimpleNamespace(items={}, q=SimpleNamespace(put=lambda *a: None),
                               log=lambda t: None, proc=None,
                               _set_proc=lambda p: setattr(app, "proc", p))
+        app.ui = rr.App.ui.__get__(app)
         args = rr.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
         saved_popen = rr.popen
         rr.popen = lambda a, **k: FakeProc()
@@ -2862,6 +2865,7 @@ class AlreadyDownloadedSidecarsTests(unittest.TestCase):
             stop_flag=False, q=SimpleNamespace(put=lambda *a: None),
             log=lambda t: None, proc=None, item_lines=[], _capture=fake_capture)
         app._run_recipe = rr.App._run_recipe.__get__(app)
+        app.ui = rr.App.ui.__get__(app)
         patcher = mock.patch.object(rr, "recipe_for",
                                     lambda url: ("example.com", {"name": "FakeRecipe"}))
         patcher.start()
@@ -5118,13 +5122,16 @@ class AutoRetryTests(unittest.TestCase):
 
     @staticmethod
     def _app():
-        return SimpleNamespace(
+        app = SimpleNamespace(
             log=lambda t: None, items={}, running=False,
             q=SimpleNamespace(put=lambda *a: None),
             tree=SimpleNamespace(exists=lambda i: False,
                                  item=lambda *a, **k: None,
                                  set=lambda *a, **k: ""),
             start=lambda: None, _summary=lambda: None)
+        app._requeue_row = rr.App._requeue_row.__get__(app)  # the real helper, on the fake
+        app.ui = rr.App.ui.__get__(app)
+        return app
 
     def setUp(self):
         self.timers = timers = []
@@ -5166,12 +5173,17 @@ class AutoRetryTests(unittest.TestCase):
 
     def test_the_requeue_only_takes_a_still_failed_item(self):
         app = self._app()
-        started = []
+        started, rows = [], []
         app.start = lambda: started.append(1)
+        app.tree = SimpleNamespace(exists=lambda i: True,
+                                   item=lambda iid, values: rows.append((iid, values)),
+                                   set=lambda *a, **k: "yt-dlp")
         item = app.items.setdefault("i1", {"url": "https://example/ep", "title": "Ep 1",
                                            "status": "Failed"})
         rr.App._auto_retry_due(app, "i1")
         self.assertEqual(item["status"], "Queued")
+        self.assertEqual(rows, [("i1", ("https://example/ep", "yt-dlp", "Queued (auto-retry)",
+                                        "", "", ""))])  # note lives in Status, speed stays blank
         self.assertEqual(started, [1])  # the queue had drained, so a worker starts
         app.running = True
         rr.App._auto_retry_due(app, "i1")  # not Failed any more - untouched

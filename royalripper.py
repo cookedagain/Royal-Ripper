@@ -8970,7 +8970,7 @@ class App:
                 self.q.put(done + (fn(), None))
             except Exception as e:
                 self.q.put(done + (None, e))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     def _tab_changed(self, event=None):
         """First visit to the Plugins tab: show the saved list, re-scan GitHub if it's stale."""
@@ -9282,8 +9282,8 @@ class App:
                 except Exception as e:
                     found, where = [], "error"
                     self.log("Search on %s failed: %s" % (chan, e))
-                self.q.put(("call", lambda: got(chan, found, where)))
-            threading.Thread(target=work, daemon=True).start()
+                self.ui(lambda: got(chan, found, where))
+            self.bg(work)
         tv.bind("<Double-1>", lambda ev: pick())
         b = ttk.Frame(win)
         b.pack(fill="x", padx=10, pady=(4, 10))
@@ -9336,7 +9336,7 @@ class App:
             choice = "skip"
         if choice is None:
             ans, done = {}, threading.Event()
-            self.q.put(("call", lambda: self._ask_low(title, channel, best, want, why, ans, done)))
+            self.ui(lambda: self._ask_low(title, channel, best, want, why, ans, done))
             while not done.wait(0.5):
                 if self.stop_flag:
                     return "Stopped before download"
@@ -9484,8 +9484,8 @@ class App:
                             tv.item(chan, values=(chan, res["signin"], res["episode"], res["quality"], res["result"]))
                         except tk.TclError:
                             pass
-                    self.q.put(("call", show))
-                threading.Thread(target=work, daemon=True).start()
+                    self.ui(show)
+                self.bg(work)
 
         def copy():
             text = "\n".join("%s: %s | %s | %s | %s" % (c, r["signin"], r["episode"], r["quality"], r["result"])
@@ -9530,7 +9530,7 @@ class App:
             try:
                 path = make_problem_report(lines, item=item)
             except Exception as e:
-                self.q.put(("call", lambda e=e: messagebox.showerror(APP_NAME, "Couldn't make the report: %s" % e)))
+                self.ui(lambda e=e: messagebox.showerror(APP_NAME, "Couldn't make the report: %s" % e))
                 return
 
             def done():
@@ -9538,8 +9538,8 @@ class App:
                 self._offer_issue(path, "Saved a report for this download in the Royal Ripper folder:\n\n%s\n\n"
                                         "It has everything Royal Ripper logged for it (passwords and your user "
                                         "name are removed)." % os.path.basename(path), item=item)
-            self.q.put(("call", done))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(done)
+        self.bg(work)
 
     # ---- 1.0.8: antivirus helper
     def antivirus_dialog(self, names=None, reason=""):
@@ -9635,8 +9635,8 @@ class App:
                             text = "\u2717 no Firefox, Edge or Chrome found"
                         else:
                             text = "\u2717 not signed in"
-                        self.q.put(("call", lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None))
-            threading.Thread(target=work, daemon=True).start()
+                        self.ui(lambda n=name, t=text: tv.item(n, values=(n, t)) if tv.exists(n) else None)
+            self.bg(work)
         tv.bind("<Double-1>", lambda e: self.signin_dialog(preset=tv.identify_row(e.y) or None))
         ttk.Label(win, textvariable=note, foreground="#888").pack(anchor="w", padx=10)
         b = ttk.Frame(win)
@@ -9732,7 +9732,7 @@ class App:
                 self.q.put(("log", "Tool update - %s" % b))
             if force and not done:
                 self.q.put(("log", "All helper tools are up to date." if not bad else "Tool check finished."))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     # ---- 1.0.8: first-start progress window
     def _setup_window(self, labels):
@@ -9774,7 +9774,7 @@ class App:
         def out(text):
             m = re.match(r"^\s+(\d+)% of ([\d.]+) MB", text)
             if m:
-                self.q.put(("call", lambda: self._setup_update(label, int(m.group(1)), "%s%% of %s MB" % m.groups())))
+                self.ui(lambda: self._setup_update(label, int(m.group(1)), "%s%% of %s MB" % m.groups()))
             else:
                 log(text)
         return out
@@ -9801,11 +9801,11 @@ class App:
             try:
                 entries = list_entries(exe, url, o, self.log)
             except Exception as e:
-                self.q.put(("call", lambda e=e: (self.status.set("Ready"), messagebox.showerror(
-                    APP_NAME, "Couldn't read the episodes on that page:\n\n%s" % e))))
+                self.ui(lambda e=e: (self.status.set("Ready"), messagebox.showerror(
+                    APP_NAME, "Couldn't read the episodes on that page:\n\n%s" % e)))
                 return
-            self.q.put(("call", lambda: (self._summary(), self._pick_window(url, entries, o))))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(lambda: (self._summary(), self._pick_window(url, entries, o)))
+        self.bg(work)
 
     def _pick_window(self, url, entries, o):
         if not entries:
@@ -9999,7 +9999,7 @@ class App:
                 item["infos"] = [{"filepath": final, "title": live["name"], "webpage_url": item["url"],
                                   "upload_date": time.strftime("%Y%m%d")}]
                 self._write_sidecars(item)
-                self.q.put(("call", lambda: self._finished_file(iid, item, live["name"])))
+                self.ui(lambda: self._finished_file(iid, item, live["name"]))
                 if not stopped and o.get("notify", True):
                     notify(APP_NAME, "Recording finished: %s" % live["name"], o.get("sound", True))
             except Exception as e:
@@ -10008,7 +10008,7 @@ class App:
                 self.log("Live recording failed: %s" % e)
             self.live_procs.pop(iid, None)
             self.q.put(("item", iid, {"status": shown, **({"pct": "100%"} if item["status"] == "Done" else {})}))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     def stop_live(self, iid):
         self.live_stop.add(iid)
@@ -10214,8 +10214,8 @@ class App:
             after = count()
             msg = "%s: %d episode(s) already out - only new ones will be downloaded." % (entry["name"], after - before)
             self.log("Watch list: " + msg)
-            self.q.put(("call", lambda: self.w_status.set(msg)))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(lambda: self.w_status.set(msg))
+        self.bg(work)
 
     def watch_remove(self):
         drop = {int(i) for i in self.w_tree.selection()}
@@ -10265,7 +10265,7 @@ class App:
                         refresh_banked_keys(self.log)
                     finally:
                         write_stamp(stamp)
-                threading.Thread(target=job, daemon=True).start()
+                self.bg(job)
         finally:
             self.root.after(3600 * 1000, self._auto_keys_refresh)
 
@@ -10430,8 +10430,8 @@ class App:
                         tv.insert("", "end", iid=label, values=(label, state))
                 except tk.TclError:  # Settings was closed meanwhile
                     pass
-            self.q.put(("call", show))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(show)
+        self.bg(work)
 
     def _detect_hw(self, text_var):
         text_var.set("Checking this PC's CPU and graphics card (test-encoding a few frames on each) ...")
@@ -10441,7 +10441,7 @@ class App:
                 hw = detect_hardware()
                 vendor, codec, why = recommend_encoder(hw)
             except Exception as e:
-                self.q.put(("call", lambda e=e: text_var.set("Couldn't check the hardware: %s" % e)))
+                self.ui(lambda e=e: text_var.set("Couldn't check the hardware: %s" % e))
                 return
             working = [enc for enc, ok in hw["works"].items() if ok]
 
@@ -10454,8 +10454,8 @@ class App:
                     ", ".join(working) or "none", why))
                 self.log("Hardware check: %s | %s | %s" % (hw["cpu"], ", ".join(hw["gpus"]) or "no graphics card",
                                                           ", ".join(working)))
-            self.q.put(("call", show))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(show)
+        self.bg(work)
 
     # ---- sign-in helper
     def proxies_dialog(self):
@@ -10506,7 +10506,7 @@ class App:
                     except tk.TclError:
                         pass
                 win.after(0, show)
-            threading.Thread(target=work, daemon=True).start()
+            self.bg(work)
 
         ttk.Button(nzrow, text="Test", command=test_nz).pack(side="left")
 
@@ -10620,8 +10620,8 @@ class App:
                     except tk.TclError:
                         pass
                     self.log("Sign-in check for %s: %s" % (name, state))
-                self.q.put(("call", show))
-            threading.Thread(target=work, daemon=True).start()
+                self.ui(show)
+            self.bg(work)
 
         def check_all():
             """One click that checks every site and says which browser (if any) carries
@@ -10654,8 +10654,8 @@ class App:
                 def show():
                     result.set("\n".join(lines))
                     self.log("Sign-in check, all sites: " + "  |  ".join(lines))
-                self.q.put(("call", show))
-            threading.Thread(target=work, daemon=True).start()
+                self.ui(show)
+            self.bg(work)
 
         holder = ttk.Frame(win)
         holder.pack(fill="x", padx=14, pady=6)
@@ -10712,8 +10712,8 @@ class App:
                     except tk.TclError:
                         pass
                     self.log("10 sign-in: %s" % (state if state in ("ok", "bad") else "not checked (%s)" % state))
-                self.q.put(("call", show))
-            threading.Thread(target=work, daemon=True).start()
+                self.ui(show)
+            self.bg(work)
 
         def forget_10():
             forget_login("10.com.au")
@@ -10749,7 +10749,7 @@ class App:
             try:
                 path = make_problem_report(lines)
             except Exception as e:
-                self.q.put(("call", lambda e=e: messagebox.showerror(APP_NAME, "Couldn't make the report: %s" % e)))
+                self.ui(lambda e=e: messagebox.showerror(APP_NAME, "Couldn't make the report: %s" % e))
                 return
 
             def done():
@@ -10757,8 +10757,8 @@ class App:
                 self._offer_issue(path, "Saved a problem report in the Royal Ripper folder:\n\n%s\n\n"
                                         "Your passwords, email and Windows user name are not in it."
                                         % os.path.basename(path))
-            self.q.put(("call", done))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(done)
+        self.bg(work)
 
     # ---- 1.0.8: report on GitHub
     def _offer_issue(self, path, saved_text, item=None):
@@ -10785,14 +10785,14 @@ class App:
                 info = check_app_update()
             except Exception as e:
                 if force:
-                    self.q.put(("call", lambda e=e: messagebox.showwarning(
-                        APP_NAME, "Couldn't check GitHub for an update:\n\n%s" % e)))
+                    self.ui(lambda e=e: messagebox.showwarning(
+                        APP_NAME, "Couldn't check GitHub for an update:\n\n%s" % e))
                 else:
                     self.q.put(("log", "Couldn't check GitHub for a %s update (%s) - will try again later." % (APP_NAME, e)))
                 return
             write_stamp(LAST_APP_CHECK_FILE)
-            self.q.put(("call", lambda: self._app_update_found(info, force)))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(lambda: self._app_update_found(info, force))
+        self.bg(work)
         if not force:
             self.root.after(3600 * 1000, self._auto_app_check)
 
@@ -10844,9 +10844,9 @@ class App:
             try:
                 script = prepare_app_update(info, lambda t: self.q.put(("log", t)))
             except Exception as e:
-                self.q.put(("call", lambda e=e: messagebox.showerror(
+                self.ui(lambda e=e: messagebox.showerror(
                     APP_NAME, "Couldn't get the update:\n\n%s\n\nYou can download it from the release page "
-                    "instead." % e)))
+                    "instead." % e))
                 return
 
             def go():
@@ -10859,8 +10859,8 @@ class App:
                     return messagebox.showerror(APP_NAME, "Couldn't start the update: %s" % e)
                 self.log("Closing to install the update ...")
                 self.on_close()
-            self.q.put(("call", go))
-        threading.Thread(target=work, daemon=True).start()
+            self.ui(go)
+        self.bg(work)
 
     # ---- finished rows
     def _row_file(self, iid):
@@ -10920,11 +10920,20 @@ class App:
                 self._start_live(iid)
             return
         if it and it["status"] != "Working":
-            it["status"] = "Queued"
-            self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"), "Queued", "", "", ""))
+            self._requeue_row(iid)
             self._summary()
 
     # ---- small helpers
+    def bg(self, fn):
+        """Run fn on its own daemon thread - the one way fire-and-forget background
+        work starts."""
+        threading.Thread(target=fn, daemon=True).start()
+
+    def ui(self, fn):
+        """Run fn on the window thread: the pump queue delivers it to the widget code,
+        where a crash in one ui job can't take a worker down."""
+        self.q.put(("call", fn))
+
     def log(self, text):
         if is_noisy_warning(text):
             return  # yt-dlp prints this on every run of the site - the app fetches subs itself
@@ -11019,11 +11028,21 @@ class App:
                 del self.items[iid]
         self._summary()
 
+    def _requeue_row(self, iid, status="Queued", row_text=None):
+        """Put a row back in the waiting state: the item's status is set and the row
+        shows it in the Status column with progress, speed and ETA cleared. row_text
+        lets the row carry a note ('Queued (auto-retry)') while the item's real status
+        stays 'Queued' so the worker will claim it."""
+        it = self.items[iid]
+        it["status"] = status
+        if self.tree.exists(iid):
+            self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"),
+                                        row_text or status, "", "", ""))
+
     def retry_failed(self):
         for iid, it in self.items.items():
             if it["status"] in ("Failed", "Stopped") and not it.get("live"):
-                it["status"] = "Queued"
-                self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"), "Queued", "", "", ""))
+                self._requeue_row(iid)
         self._summary()
 
     def _arm_auto_retry(self, iid, item, why):
@@ -11036,8 +11055,8 @@ class App:
             return why
         item["retried"] = True
         self.log("Will auto-retry this once in about %d minutes." % (AUTO_RETRY_WAIT // 60))
-        timer = threading.Timer(AUTO_RETRY_WAIT, lambda: self.q.put(
-            ("call", lambda: self._auto_retry_due(iid))))
+        timer = threading.Timer(AUTO_RETRY_WAIT, lambda: self.ui(
+            lambda: self._auto_retry_due(iid)))
         timer.daemon = True
         timer.start()
         return why + " - will retry once in about %d minutes" % (AUTO_RETRY_WAIT // 60)
@@ -11048,10 +11067,7 @@ class App:
         item = self.items.get(iid)
         if not item or item["status"] != "Failed":
             return
-        item["status"] = "Queued"
-        if self.tree.exists(iid):
-            self.tree.item(iid, values=(item["url"], self.tree.set(iid, "mode"),
-                                        "Queued (auto-retry)", "", item.get("title", ""), ""))
+        self._requeue_row(iid, "Queued", "Queued (auto-retry)")
         self.log("Auto-retrying %s." % (item.get("title") or item["url"]))
         self._summary()
         if not self.running:
@@ -11108,9 +11124,9 @@ class App:
                 install_selfcheck(lambda t: self.q.put(("log", t)))
             except Exception as e:
                 self.q.put(("log", "The install check couldn't finish: %s" % e))
-            self.q.put(("call", self._install_check_done))
+            self.ui(self._install_check_done)
 
-        threading.Thread(target=job, daemon=True).start()
+        self.bg(job)
 
     def _install_check_done(self):
         self._install_checking = False
@@ -11132,7 +11148,7 @@ class App:
         extras = [(label, globals()[fn]) for label, name, fn in EXTRA_TOOLS if not tool_path(name)] if IS_WIN else []
         missing = [(label, globals()[fn]) for label, name, fn in self.SETUP_TOOLS if not tool_path(name)]
         if extras and not missing:
-            threading.Thread(target=install_extras, args=(lambda t: self.q.put(("log", t)),), daemon=True).start()
+            self.bg(lambda: install_extras(lambda t: self.q.put(("log", t))))
         if not missing:
             self.log("Ready. yt-dlp: " + tool_path("yt-dlp"))
             if SWITCH_TO_NIGHTLY and tool_path("yt-dlp") == os.path.join(BIN_DIR, "yt-dlp" + EXE):
@@ -11154,13 +11170,13 @@ class App:
             if extras:
                 write_stamp(EXTRA_RETRY_FILE)
             for label, fn in jobs:
-                self.q.put(("call", lambda l=label: self._setup_update(l, 0, "downloading ...")))
+                self.ui(lambda l=label: self._setup_update(l, 0, "downloading ..."))
                 try:
                     fn(self._progress_log(label, log))
-                    self.q.put(("call", lambda l=label: self._setup_update(l, 100, "\u2713 done")))
+                    self.ui(lambda l=label: self._setup_update(l, 100, "\u2713 done"))
                 except Exception as e:  # keep going: one tool failing shouldn't stop the rest
                     log("Couldn't get %s: %s" % (label, e))
-                    self.q.put(("call", lambda l=label: self._setup_update(l, None, "\u2717 failed (see log)")))
+                    self.ui(lambda l=label: self._setup_update(l, None, "\u2717 failed (see log)"))
             vanished_tools()  # remember what's installed now
         self.tool_job(job, setup_done=True)
 
@@ -11184,7 +11200,7 @@ class App:
             except Exception as e:  # network errors, no build for this OS, etc.
                 self.log("Failed: %s" % e)
             self.q.put(("tools_done", then_ffmpeg, setup_done))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     def _nightly_changed(self):
         global USE_NIGHTLY
@@ -11343,7 +11359,7 @@ class App:
             except Exception as e:
                 self.log("Diagnose failed: %s" % e)
             self.q.put(("tools_done", False))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     def build_exe_clicked(self):
         if messagebox.askyesno(
@@ -11386,7 +11402,7 @@ class App:
             except OSError as e:
                 self.log("Update failed: %s" % e)
             self.q.put(("tools_done", False))
-        threading.Thread(target=work, daemon=True).start()
+        self.bg(work)
 
     def _auto_update(self):
         """Sites change often, so check for a newer yt-dlp once a day, in the background."""
@@ -11430,7 +11446,7 @@ class App:
         self.running, self.stop_flag = True, False
         self.b_start.configure(state="disabled")
         self.b_stop.configure(state="normal")
-        threading.Thread(target=self._worker, args=(exe,), daemon=True).start()
+        self.bg(lambda: self._worker(exe))
 
     def stop(self):
         self.stop_flag = True
@@ -11473,138 +11489,131 @@ class App:
                 self.run_stats[key] = self.run_stats.get(key, 0) + value
 
     def _worker_loop(self, exe):
-        if True:
-            while not self.stop_flag:
-                iid = self._next()
-                if iid is None:
-                    break
-                item = self.items.get(iid)
-                if item is None:  # removed from the queue a moment ago
-                    continue
-                free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
-                try:
-                    need = float(item["opts"].get("min_free_gb") or 0)
-                except ValueError:
-                    pass
-                if free is not None and need > 0 and free < need:
-                    msg = ("The save drive has only %.1f GB free (the limit in Settings is %g GB), so the queue "
-                           "is paused. Free up some space or pick another save folder, then press Start." % (free, need))
-                    self.log(msg)
-                    self.q.put(("item", iid, {"status": "Waiting - drive low on space"}))
-                    self.q.put(("call", lambda m=msg: messagebox.showwarning(APP_NAME, m)))
-                    if item["opts"].get("notify", True):
-                        notify(APP_NAME, "Paused - the save drive is nearly full", item["opts"].get("sound", True))
-                    item["status"] = "Queued"
-                    self.stop_flag = True
-                    break
-                item["status"] = "Working"
-                self.q.put(("item", iid, {"status": "Starting"}))
-                label = None
-                self.item_lines = []
-                self.item_log = ["%s  %s" % (time.strftime("%H:%M:%S"), item["url"])]
-                item.pop("sub_warn", None)
-                item["files"] = []
-                item["infos"] = []
-                item["started"] = time.time()
-                try:
-                    self.cert_failed = False
-                    result, errors, *extra = self._run_item(exe, iid, item)
-                    label = extra[0] if extra else None
-                    if result == "Failed" and self.cert_failed and not USE_SYSTEM_CERTS and not self.stop_flag:
-                        self._use_system_certs()
-                        self.log("Retrying with Windows' certificate checks ...")
-                        self.cert_failed = False
-                        result, errors, *extra = self._run_item(exe, iid, item)
-                        label = extra[0] if extra else None
-                        if result == "Failed" and self.cert_failed:
-                            self.log("Still failing the security check. If the error says 'expired' or "
-                                     "'not yet valid', fix this PC's date and time. Otherwise turn off "
-                                     "your antivirus's HTTPS/web scanning for a moment and try again.")
-                    text = "\n".join(self.item_lines or [])
-                    if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
-                        self.log("A file was briefly locked (often the antivirus finishing its scan) - "
-                                 "trying the download once more; it resumes where it left off.")
-                        self.cert_failed = False
-                        result, errors, *extra = self._run_item(exe, iid, item)
-                        label = extra[0] if extra else None
-                    elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
-                        self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
-                        for _ in range(24):
-                            if self.stop_flag:
-                                break
-                            time.sleep(0.5)
-                        self.cert_failed = False
-                        result, errors, *extra = self._run_item(exe, iid, item)
-                        label = extra[0] if extra else None
-                    elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
-                          and SBS_REGISTERED_TEXT.search(text)
-                          and item["opts"].get("cookies", "None") != "None"):
-                        self.log("SBS says this needs a signed-in account even though cookies were sent "
-                                 "(the saved session may have expired) - trying once without them ...")
-                        saved_cookies = item["opts"].get("cookies", "None")
-                        item["opts"]["cookies"] = "None"
-                        self.cert_failed = False
-                        result, errors, *extra = self._run_item(exe, iid, item)
-                        label = extra[0] if extra else None
-                        item["opts"]["cookies"] = saved_cookies
-                    if result == "Done" and not self.stop_flag:
-                        bad = verify_media(item.get("files") or [], self.log)
-                        if bad and not self.stop_flag:
-                            self.log("%s may be incomplete - downloading once more ..." %
-                                     ", ".join(os.path.basename(b) for b in bad))
-                            self.cert_failed = False
-                            result, errors, *extra = self._run_item(exe, iid, item)
-                            label = extra[0] if extra else None
-                            if result == "Done" and verify_media(item.get("files") or [], self.log):
-                                result = "Failed"
-                                label = ("The downloaded file doesn't check out (it may be incomplete) "
-                                         "- Retry to try again")
-                    if result == "Done" and not self.stop_flag:
-                        result, label = self._encode_item(iid, item, label)
-                    if result == "Done":
-                        self._write_sidecars(item)
-                    if result == "Done":
-                        self._check_item_subs(item)
-                except Exception as e:  # e.g. the save folder's drive was unplugged
-                    self.log("Couldn't download %s: %s" % (item["url"], e))
-                    if is_virus_block(e):
-                        self.q.put(("call", lambda e=e: self.antivirus_dialog(reason=str(e))))
-                    result, errors = "Failed", 0
-                self.proc = None
-                item["status"] = result
-                if result == "Failed":
-                    why = label or friendly_error(self.item_lines) or "Failed - see the log"
-                    self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
-                    why = self._arm_auto_retry(iid, item, why)
-                    exp = item.get("expires")
-                    if exp and exp - time.time() < 7 * 86400:
-                        why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
-                        notify(APP_NAME, "%s failed and leaves the site %s - retry before then" % (
-                            item.get("title") or "An episode", time.strftime("%a %d %b", time.localtime(exp))),
-                            item["opts"].get("sound", True))
-                    shown = why + "  - double-click for a report"
-                elif result == "Done":
-                    shown = label or ("Done \u2713 - subtitles look incomplete" if item.get("sub_warn") else "Done \u2713")
-                else:
-                    shown = label or result
-                item["shown"] = shown
-                item["log"] = self.item_log or []
-                self.item_lines = None
-                self.item_log = None
-                self._bump("done" if result == "Done" else "failed" if result == "Failed" else "other")
-                watch = item["opts"].get("watch")
-                got = [f for f in item.get("files") or [] if os.path.exists(f)]
-                if result == "Done" and got:
-                    self.q.put(("call", lambda i=iid, it=item: self._finished_file(i, it)))
-                    if watch:
-                        self._bump("new", item.get("title") or os.path.basename(got[0]))
-                        self.q.put(("call", lambda w=watch, n=len(got): self._watch_got(w, n)))
-                if watch and result == "Done" and not got:  # nothing new for this show: tidy the row away
-                    self.q.put(("call", lambda i=iid: (self.tree.delete(i) if self.tree.exists(i) else None,
-                                                       self.items.pop(i, None), self._summary())))
-                    continue
-                self.q.put(("item", iid, {"status": shown, "speed": "", "eta": "",
-                                          **({"pct": "100%"} if result == "Done" else {})}))
+        while not self.stop_flag:
+            iid = self._next()
+            if iid is None:
+                break
+            item = self.items.get(iid)
+            if item is None:  # removed from the queue a moment ago
+                continue
+            free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
+            try:
+                need = float(item["opts"].get("min_free_gb") or 0)
+            except ValueError:
+                pass
+            if free is not None and need > 0 and free < need:
+                msg = ("The save drive has only %.1f GB free (the limit in Settings is %g GB), so the queue "
+                       "is paused. Free up some space or pick another save folder, then press Start." % (free, need))
+                self.log(msg)
+                self.q.put(("item", iid, {"status": "Waiting - drive low on space"}))
+                self.ui(lambda m=msg: messagebox.showwarning(APP_NAME, m))
+                if item["opts"].get("notify", True):
+                    notify(APP_NAME, "Paused - the save drive is nearly full", item["opts"].get("sound", True))
+                item["status"] = "Queued"
+                self.stop_flag = True
+                break
+            item["status"] = "Working"
+            self.q.put(("item", iid, {"status": "Starting"}))
+            label = None
+            self.item_lines = []
+            self.item_log = ["%s  %s" % (time.strftime("%H:%M:%S"), item["url"])]
+            item.pop("sub_warn", None)
+            item["files"] = []
+            item["infos"] = []
+            item["started"] = time.time()
+
+            def attempt():
+                self.cert_failed = False
+                result, errors, *extra = self._run_item(exe, iid, item)
+                return result, errors, (extra[0] if extra else None)
+
+            try:
+                result, errors, label = attempt()
+                if result == "Failed" and self.cert_failed and not USE_SYSTEM_CERTS and not self.stop_flag:
+                    self._use_system_certs()
+                    self.log("Retrying with Windows' certificate checks ...")
+                    result, errors, label = attempt()
+                    if result == "Failed" and self.cert_failed:
+                        self.log("Still failing the security check. If the error says 'expired' or "
+                                 "'not yet valid', fix this PC's date and time. Otherwise turn off "
+                                 "your antivirus's HTTPS/web scanning for a moment and try again.")
+                text = "\n".join(self.item_lines or [])
+                if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
+                    self.log("A file was briefly locked (often the antivirus finishing its scan) - "
+                             "trying the download once more; it resumes where it left off.")
+                    result, errors, label = attempt()
+                elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
+                    self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
+                    for _ in range(24):
+                        if self.stop_flag:
+                            break
+                        time.sleep(0.5)
+                    result, errors, label = attempt()
+                elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
+                      and SBS_REGISTERED_TEXT.search(text)
+                      and item["opts"].get("cookies", "None") != "None"):
+                    self.log("SBS says this needs a signed-in account even though cookies were sent "
+                             "(the saved session may have expired) - trying once without them ...")
+                    saved_cookies = item["opts"].get("cookies", "None")
+                    item["opts"]["cookies"] = "None"
+                    result, errors, label = attempt()
+                    item["opts"]["cookies"] = saved_cookies
+                if result == "Done" and not self.stop_flag:
+                    bad = verify_media(item.get("files") or [], self.log)
+                    if bad and not self.stop_flag:
+                        self.log("%s may be incomplete - downloading once more ..." %
+                                 ", ".join(os.path.basename(b) for b in bad))
+                        result, errors, label = attempt()
+                        if result == "Done" and verify_media(item.get("files") or [], self.log):
+                            result = "Failed"
+                            label = ("The downloaded file doesn't check out (it may be incomplete) "
+                                     "- Retry to try again")
+                if result == "Done" and not self.stop_flag:
+                    result, label = self._encode_item(iid, item, label)
+                if result == "Done":
+                    self._write_sidecars(item)
+                if result == "Done":
+                    self._check_item_subs(item)
+            except Exception as e:  # e.g. the save folder's drive was unplugged
+                self.log("Couldn't download %s: %s" % (item["url"], e))
+                if is_virus_block(e):
+                    self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
+                result, errors = "Failed", 0
+            self.proc = None
+            item["status"] = result
+            if result == "Failed":
+                why = label or friendly_error(self.item_lines) or "Failed - see the log"
+                self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
+                why = self._arm_auto_retry(iid, item, why)
+                exp = item.get("expires")
+                if exp and exp - time.time() < 7 * 86400:
+                    why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
+                    notify(APP_NAME, "%s failed and leaves the site %s - retry before then" % (
+                        item.get("title") or "An episode", time.strftime("%a %d %b", time.localtime(exp))),
+                        item["opts"].get("sound", True))
+                shown = why + "  - double-click for a report"
+            elif result == "Done":
+                shown = label or ("Done \u2713 - subtitles look incomplete" if item.get("sub_warn") else "Done \u2713")
+            else:
+                shown = label or result
+            item["shown"] = shown
+            item["log"] = self.item_log or []
+            self.item_lines = None
+            self.item_log = None
+            self._bump("done" if result == "Done" else "failed" if result == "Failed" else "other")
+            watch = item["opts"].get("watch")
+            got = [f for f in item.get("files") or [] if os.path.exists(f)]
+            if result == "Done" and got:
+                self.ui(lambda i=iid, it=item: self._finished_file(i, it))
+                if watch:
+                    self._bump("new", item.get("title") or os.path.basename(got[0]))
+                    self.ui(lambda w=watch, n=len(got): self._watch_got(w, n))
+            if watch and result == "Done" and not got:  # nothing new for this show: tidy the row away
+                self.ui(lambda i=iid: (self.tree.delete(i) if self.tree.exists(i) else None,
+                                       self.items.pop(i, None), self._summary()))
+                continue
+            self.q.put(("item", iid, {"status": shown, "speed": "", "eta": "",
+                                      **({"pct": "100%"} if result == "Done" else {})}))
 
     def _encode_item(self, iid, item, label):
         """Re-encode this item's newly downloaded videos if Settings > Encoding says so."""
@@ -11754,8 +11763,8 @@ class App:
                     raise  # a download/mux hiccup, not an engine problem - report it honestly
                 BAD_ENGINES.add(exe)
                 if is_virus_block(e):
-                    self.q.put(("call", lambda n=os.path.basename(exe), e=e: self.antivirus_dialog(
-                        names=[n], reason=str(e))))
+                    self.ui(lambda n=os.path.basename(exe), e=e: self.antivirus_dialog(
+                        names=[n], reason=str(e)))
                 self.log("The %s engine won't start on this PC (%s) - using the standard yt-dlp instead. "
                          "If your antivirus quarantined it, restore it or set this site to 'standard yt-dlp' "
                          "in Settings > Tools & engines." % (eng[0], str(e).split(".")[0]))
