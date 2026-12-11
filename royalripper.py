@@ -2471,9 +2471,10 @@ def _fetch_bytes(url, referer, timeout=60, log=None):
     """GET the whole body, surviving the mid-connection cuts CDNs hand out (TVNZ+'s
     origin truncates roughly every third response - IncompleteRead, SSL EOF). A cut
     body resumes with a Range request from where it stopped, so a rough patch costs
-    a few tail fetches instead of full restarts that invite more throttling. Each
-    retry is announced through |log| when the caller passes one, so a long rough
-    patch never looks like a hang."""
+    a few tail fetches instead of full restarts that invite more throttling. A 403 -
+    the CDN's short refusal waves on a busy edge - rides the same retries; a 404 is
+    a real answer and comes straight back. Each retry is announced through |log|
+    when the caller passes one, so a long rough patch never looks like a hang."""
     base = {"User-Agent": BROWSER_UA, "Referer": referer}
     buf = bytearray()
     last = None
@@ -2504,12 +2505,17 @@ def _fetch_bytes(url, referer, timeout=60, log=None):
         except urllib.error.HTTPError as e:
             if e.code == 416 and buf:  # "range past the end": we hold the whole body
                 return bytes(buf)
-            raise  # real answers (403/404) aren't truncations - let the caller see them
+            if e.code != 403:  # a missing segment is a real answer - let the caller see it
+                raise
+            last = e  # a 403 is the CDN's short refusal wave on a busy edge - ride it out
         except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
             last = e
         if attempt < 7:
             if log:
-                if buf:
+                if isinstance(last, urllib.error.HTTPError):
+                    log("The CDN refused the fetch (%s) - retrying (try %d of 8)."
+                        % (last.code, attempt + 2))
+                elif buf:
                     log("The CDN cut the fetch at %d bytes - resuming from there "
                         "(try %d of 8)." % (len(buf), attempt + 2))
                 else:
