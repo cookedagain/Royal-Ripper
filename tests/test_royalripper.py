@@ -5167,5 +5167,44 @@ class AutoRetryTests(unittest.TestCase):
         self.assertEqual(started, [1])
 
 
+class SigninStateTests(unittest.TestCase):
+    """One shared checker answers the sign-in dialog's Check and Check-all buttons and
+    the Sign-in status dialog alike, browser preference included."""
+
+    def test_tvnz_reports_harvested_tokens(self):
+        saved = (rr.tvnz_signin_state, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
+        self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
+        asked = []
+        rr.tvnz_signin_state = lambda: asked.append("state") or "idle"
+        rr.tvnz_harvest_firefox = lambda log: asked.append("firefox") or {"token": "t"}
+        rr.tvnz_harvest_chromium = lambda log: asked.append("chrome")
+        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
+        self.assertEqual(asked, ["state", "firefox"])  # firefox's tokens win, chrome never asked
+
+    def test_tvnz_without_tokens_anywhere(self):
+        saved = (rr.tvnz_signin_state, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
+        self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
+        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
+        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
+        rr.tvnz_signin_state = lambda: "idle"
+        rr.tvnz_harvest_firefox = lambda log: None
+        rr.tvnz_harvest_chromium = lambda log: None
+        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "no"))
+        rr.tvnz_signin_state = lambda: "ready"  # tokens saved by an earlier harvest still count
+        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
+
+    def test_other_sites_go_through_the_browser_order(self):
+        saved = rr.signin_browser
+        self.addCleanup(setattr, rr, "signin_browser", saved)
+        rr._FF_CACHE["sbs.com.au"] = (time.time(), "stale")
+        seen = []
+        rr.signin_browser = lambda domain, pref=None: seen.append((domain, pref)) or ("edge", "ready")
+        self.assertEqual(rr.signin_state("sbs.com.au", "Edge"), ("edge", "ready"))
+        self.assertEqual(seen, [("sbs.com.au", "Edge")])
+        self.assertNotIn("sbs.com.au", rr._FF_CACHE)  # a stale cached verdict is dropped first
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
