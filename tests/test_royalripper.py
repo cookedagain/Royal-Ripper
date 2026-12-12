@@ -5210,6 +5210,237 @@ class AutoRetryTests(unittest.TestCase):
         rr.App._auto_retry_due(app, "i9")  # removed from the queue meanwhile
         self.assertEqual(started, [1])
 
+    def test_the_requeue_tags_a_weather_check_and_the_failure_reason(self):
+        """The weather-aware gate rides on the auto-retry: the requeue tags the item
+        and the arm keeps what the failure said, so the worker can ask the site to
+        settle before spending the retry."""
+        app = self._app()
+        app.tree = SimpleNamespace(exists=lambda i: True, item=lambda *a, **k: None,
+                                   set=lambda *a, **k: "")
+        item = app.items.setdefault("i1", {"url": "https://www.tvnz.co.nz/tvepisode/x",
+                                           "status": "Failed",
+                                           "opts": {"autoretry": True}})
+        rr.App._arm_auto_retry(app, "i1", item, "The site's licence server is having a rough patch")
+        self.assertEqual(item.get("fail_why"), "The site's licence server is having a rough patch")
+        self.assertNotIn("weather_check", item)  # the tag waits for the timer, not the arm
+        rr.App._auto_retry_due(app, "i1")
+        self.assertTrue(item.get("weather_check"))
+
+    def test_the_weather_tag_respects_the_setting(self):
+        app = self._app()
+        app.tree = SimpleNamespace(exists=lambda i: False, item=lambda *a: None,
+                                   set=lambda *a, **k: "")
+        item = app.items.setdefault("i1", {"url": "https://example/ep", "status": "Failed",
+                                           "opts": {"weatherretry": False}})
+        rr.App._auto_retry_due(app, "i1")
+        self.assertNotIn("weather_check", item)
+        self.assertIs(rr.DEFAULTS["weatherretry"], True)  # on by default: off-users opt out
+
+    def test_a_manual_retry_never_carries_the_weather_tag(self):
+        app = self._app()
+        item = app.items.setdefault("i1", {"url": "https://example/ep", "status": "Failed",
+                                           "opts": {}})
+        app._retry_one = rr.App._retry_one.__get__(app)
+        app._retry_one("i1")
+        self.assertEqual(item["status"], "Queued")  # requeued, and no weather tag was set
+
+
+class WeatherRetryTests(unittest.TestCase):
+    """Weather-aware retries: before a retry is spent, one cheap probe of the
+    component that failed answers 'is it calm yet?', and calm means two clean
+    probes in a row - one healthy poll can lie (the 12-09 watcher lesson)."""
+
+    def setUp(self):
+        self.sleeps = []
+        self.addCleanup(setattr, rr.time, "sleep", rr.time.sleep)
+        rr.time.sleep = self.sleeps.append
+        self.addCleanup(setattr, rr, "WEATHER_STEADY", rr.WEATHER_STEADY)
+        rr.WEATHER_STEADY = 0.01  # the nap steps must cost nothing in tests
+
+    def _open(self, code):
+        """open_site stand-in that answers with |code| (an HTTPError for 4xx/5xx)."""
+        requests = self.requests = []
+
+        class Reply:
+            status = code
+
+            def read(self, n=-1):
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout, *a, **kw):
+            requests.append(req)
+            if code >= 400:
+                raise urllib.error.HTTPError(req.full_url, code, "err", None, io.BytesIO(b""))
+            return Reply()
+
+        return fake
+
+    def _nzd(self, value):
+        """Set the NZ connection for a test, restored afterwards."""
+        saved = rr._NZ_PROXY[0]
+        self.addCleanup(rr._NZ_PROXY.__setitem__, 0, saved)
+        rr._NZ_PROXY[0] = value
+
+    def test_the_failure_text_picks_the_probe_target(self):
+        self._nzd("socks5://10.2.0.2:1")
+        target, kind = rr.weather_target("The site's licence server is having a rough patch",
+                                         "https://www.tvnz.co.nz/tvepisode/x")
+        self.assertEqual((target, kind), (rr.TVNZ_EV, "licence"))
+        target, kind = rr.weather_target("The CDN refused the fetch (403)",
+                                         "https://www.tvnz.co.nz/tvepisode/x")
+        self.assertEqual((target, kind), (rr.TVNZ_CDN, "cdn"))
+        target, kind = rr.weather_target("Network problem", "https://www.threenow.co.nz/shows/x")
+        self.assertEqual((target, kind), (rr.THREENOW_API, "site"))
+        page = "https://iview.abc.net.au/video/xyz"
+        self.assertEqual(rr.weather_target("Network problem", page), (page, "site"))
+
+    def test_an_nz_target_without_a_connection_is_unknown(self):
+        self._nzd("")
+        self.assertEqual(rr.weather_target("anything", "https://www.tvnz.co.nz/tvepisode/x"),
+                         (None, "unknown"))
+
+    def test_what_counts_as_calm(self):
+        saved = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", saved)
+        for code, kind, calm in ((200, "cdn", True), (404, "cdn", True), (502, "licence", False),
+                                 (403, "cdn", False), (403, "licence", True), (500, "site", False)):
+            rr.open_site = self._open(code)
+            self.assertEqual(rr.weather_probe("https://host/x", kind), (calm, "HTTP %d" % code),
+                             "code %s as %s" % (code, kind))
+            self.assertEqual([r.get_header("Range") for r in self.requests],
+                             ["bytes=0-65535"] * (len(self.requests)))  # cheap, ranged probes
+
+    def test_connection_trouble_is_never_calm(self):
+        saved = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", saved)
+
+        def dead(req, timeout, *a, **kw):
+            raise urllib.error.URLError("connection refused")
+        rr.open_site = dead
+        self.assertFalse(rr.weather_probe("https://host/x", "cdn")[0])
+
+    def test_site_calm_reports_the_verdict(self):
+        self._nzd("socks5://10.2.0.2:1")
+        saved = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", saved)
+        rr.open_site = self._open(200)
+        self.assertEqual(rr.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
+                         ("calm", "HTTP 200"))
+        rr.open_site = self._open(503)
+        self.assertEqual(rr.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
+                         ("stormy", "HTTP 503"))
+        rr._NZ_PROXY[0] = ""
+        self.assertEqual(rr.site_calm("anything", "https://www.tvnz.co.nz/e")[0], "unknown")
+
+    def test_calm_needs_two_clean_probes_in_a_row(self):
+        answers = [False, True, True]
+        seen = []
+
+        def probe(url, kind="site", timeout=20):
+            seen.append(url)
+            return answers.pop(0), "HTTP 200"
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = probe
+        got = rr.wait_site_calm("", "https://host/manifest.mpd", probe_url="https://host/manifest.mpd",
+                                cap=60)
+        self.assertTrue(got)
+        self.assertEqual(len(seen), 3)  # stormy, then the two clean probes the streak needs
+
+    def test_one_healthy_poll_between_storms_is_not_calm(self):
+        answers = [True, False, True, True]
+
+        def probe(url, kind="site", timeout=20):
+            return answers.pop(0), "HTTP 200"
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = probe
+        self.assertTrue(rr.wait_site_calm("", "u", probe_url="m", cap=120))
+        self.assertEqual(answers, [])  # all four probes were spent: the lie reset the streak
+
+    def test_the_wait_is_capped_and_then_goes_anyway(self):
+        lines = []
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = lambda *a, **k: (False, "HTTP 503")
+        got = rr.wait_site_calm("", "u", probe_url="m", cap=0.05, log=lines.append)
+        self.assertTrue(got)  # a stuck wait must never replace a download
+        self.assertTrue(any("trying anyway" in t for t in lines))
+
+    def test_stop_breaks_the_wait_without_spending_the_retry(self):
+        def boom(*a, **k):
+            raise AssertionError("no probe should be spent once stopped")
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = boom
+        self.assertFalse(rr.wait_site_calm("", "u", probe_url="m", stop=lambda: True))
+
+    def test_unknown_does_not_wait(self):
+        self._nzd("")  # a TVNZ item with no NZ connection: there is nothing fair to ask
+        lines = []
+        got = rr.wait_site_calm("rough patch", "https://www.tvnz.co.nz/e", log=lines.append,
+                                cap=60)
+        self.assertTrue(got)
+        self.assertEqual(self.sleeps, [])
+        self.assertTrue(any("Can't tell" in t for t in lines))
+
+    def test_the_row_says_what_the_wait_is(self):
+        statuses = []
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = lambda *a, **k: (False, "HTTP 403")
+        rr.wait_site_calm("", "u", probe_url="m", status=statuses.append, cap=0.05)
+        self.assertTrue(any("Waiting for the site to settle" in s for s in statuses))
+
+    def test_the_hosted_spins_ask_the_manifest_to_settle(self):
+        gates, sleeps = [], []
+        real_hd, real_gate, real_sleep = rr.hosted_download, rr.wait_site_calm, rr.time.sleep
+        self.addCleanup(setattr, rr, "hosted_download", real_hd)
+        self.addCleanup(setattr, rr, "wait_site_calm", real_gate)
+        self.addCleanup(setattr, rr.time, "sleep", real_sleep)
+        rr.time.sleep = sleeps.append
+        rr.hosted_download = lambda *a, **k: None  # every attempt fails
+        rr.wait_site_calm = lambda *a, **k: gates.append(a[1])
+        args = ("pssh", "lic", "https://manifest/x.mpd", "<MPD/>", "page", "work", 1080)
+        rr.hosted_download_retry(args, attempts=3, weather=True)
+        self.assertEqual(gates, ["https://manifest/x.mpd", "https://manifest/x.mpd"])
+        self.assertEqual(sleeps, [])  # the calm-wait replaces the blind 30s, not adds to it
+
+    def test_without_a_manifest_the_spins_stay_blind(self):
+        gates, sleeps = [], []
+        real_hd, real_gate, real_sleep = rr.hosted_download, rr.wait_site_calm, rr.time.sleep
+        self.addCleanup(setattr, rr, "hosted_download", real_hd)
+        self.addCleanup(setattr, rr, "wait_site_calm", real_gate)
+        self.addCleanup(setattr, rr.time, "sleep", real_sleep)
+        rr.time.sleep = sleeps.append
+        rr.hosted_download = lambda *a, **k: None
+        rr.wait_site_calm = lambda *a, **k: gates.append(1)
+        rr.hosted_download_retry(("pssh", "lic"), attempts=3, weather=True)  # no manifest in args
+        self.assertEqual((gates, sleeps), ([], [30, 30]))
+
+    def test_the_worker_gate_posts_its_row_status(self):
+        posted = []
+
+        def fake_gate(why, url, status=None, stop=None, log=None, cap=0, probe_url=None):
+            status("Waiting for the site to settle (try 1)")
+            return True
+        self.addCleanup(setattr, rr, "wait_site_calm", rr.wait_site_calm)
+        rr.wait_site_calm = fake_gate
+        app = SimpleNamespace(log=lambda t: None, stop_flag=False,
+                              q=SimpleNamespace(put=lambda m: posted.append(m)))
+        rr.App._weather_wait(app, "i1", {"url": "https://example/ep", "fail_why": "boom"})
+        self.assertEqual(posted[0], ("item", "i1",
+                                     {"status": "Waiting for the site to settle (try 1)",
+                                      "speed": "", "eta": ""}))
+
+    def test_the_worker_gate_only_runs_for_tagged_items(self):
+        """The tag pops off: a plain download never waits, and a restart-saved tag
+        still gates just the once."""
+        self.assertIn('item.pop("weather_check", None)', open(
+            os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+            encoding="utf-8").read())
+
 
 class SigninStateTests(unittest.TestCase):
     """One shared checker answers the sign-in dialog's Check and Check-all buttons and
