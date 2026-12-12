@@ -3330,6 +3330,265 @@ def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=Non
     return None
 
 
+# ---- the slice crawler: the third bite of the cherry ------------------------------
+# When the device route and the hosted route have both lost to the site's
+# weather, the 256 KiB slice crawl that landed Taskmaster NZ S07E10 (12-09/12-10,
+# docs\_brute_tvnz.py: whole-segment transfers kept dying, audio-sized ones never
+# did, and every segment fetched in 256 KiB slices landed - 230 of them, zero
+# failures) runs as a route of its own, so a storm costs minutes instead of the
+# episode. It never signs a licence of its own: the keys the routes above it
+# banked are the ones it decrypts with.
+
+CRAWL_CHUNK = 262144  # 256 KiB per request - the size that rode the tunnel out
+
+
+def _fetch_slice(url, referer, dst, chunk=CRAWL_CHUNK, tries=14, should_stop=None,
+                 log=None):
+    """One segment, fetched in |chunk|-sized Range slices streamed straight to
+    disk: a cut banks the bytes it delivered, and every request is short-lived
+    like the audio-sized requests that never get cut. The half-fetched segment
+    waits beside its destination as <dst>.part, so a restart resumes it.
+    _fetch_bytes' bounded-range sibling (same opener, same 403 patience).
+    -> True when the segment is complete on disk."""
+    part = dst + ".part"
+    base = {"User-Agent": BROWSER_UA, "Referer": referer}
+    last = None
+    for attempt in range(tries):
+        if should_stop and should_stop():
+            return False
+        try:
+            size = os.path.getsize(part) if os.path.exists(part) else 0
+            headers = dict(base)
+            headers["Range"] = "bytes=%d-%d" % (size, size + chunk - 1)
+            with open_site(urllib.request.Request(url, headers=headers), timeout=45) as r:
+                status = getattr(r, "status", None) or 200
+                total = None
+                cr = (r.headers.get("Content-Range") or "") if r.headers else ""
+                if "/" in cr:
+                    tail = cr.rsplit("/", 1)[-1]
+                    if tail.isdigit():
+                        total = int(tail)
+                got = 0
+                # a 206 continues the part; a 200 means the Range was ignored -
+                # the whole body follows, so the part starts over
+                with open(part, "ab" if (status == 206 and size) else "wb") as f:
+                    while True:
+                        if should_stop and should_stop():
+                            return False
+                        piece = r.read(1 << 16)
+                        if not piece:
+                            break
+                        f.write(piece)  # banked even if the cut comes now
+                        got += len(piece)
+            size = os.path.getsize(part)
+            if status == 200 or (total and size >= total):
+                os.replace(part, dst)
+                return True
+            if got < chunk:
+                # a clean short slice: confirm with an open-ended range - a 416
+                # says the part already holds the whole segment
+                try:
+                    h = dict(base)
+                    h["Range"] = "bytes=%d-" % size
+                    with open_site(urllib.request.Request(url, headers=h), timeout=45) as r2:
+                        st2 = getattr(r2, "status", None) or 200
+                        with open(part, "ab" if st2 == 206 else "wb") as f2:
+                            while True:
+                                piece = r2.read(1 << 16)
+                                if not piece:
+                                    break
+                                f2.write(piece)
+                    continue  # more came - the next pass slices from the new size
+                except urllib.error.HTTPError as e2:
+                    if e2.code == 416:
+                        os.replace(part, dst)
+                        return True
+                    last = e2
+                    time.sleep(_segment_retry_wait(e2))
+                except (http.client.HTTPException, urllib.error.URLError, OSError) as e2:
+                    last = e2
+                    time.sleep(_segment_retry_wait(e2))
+            # a full slice received: if more remains, the next pass asks for it
+        except urllib.error.HTTPError as e:
+            if e.code == 416:  # range past the end - the part is whole
+                if os.path.exists(part):
+                    os.replace(part, dst)
+                else:
+                    open(dst, "wb").close()  # a 416 with nothing banked: an empty resource
+                return True
+            last = e
+            time.sleep(_segment_retry_wait(e))
+        except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
+            last = e
+            time.sleep(_segment_retry_wait(e))
+    if log:
+        log("The CDN kept cutting this segment's slices%s - the crawl gave up on it."
+            % (": %s" % last if last else ""))
+    return False
+
+
+def _slice_crawl(manifest_url, mpd_text, page_url, work, best=0, log=None,
+                 status=None, should_stop=None, prefer_ad=False,
+                 chunk=CRAWL_CHUNK):
+    """The slice crawler as a route: both downloader routes lost to the site's
+    weather, so the manifest's video and audio segments are fetched in 256 KiB
+    slices into their own work subdir (resume across restarts), concatenated,
+    and decrypted with the keys the routes above banked - ffmpeg's job, the same
+    decrypt the .wvd device route hands over. Row phases say exactly what is
+    crawling. -> [work\\video.mp4] on success, None on any skip or failure."""
+    log = log or (lambda t: None)
+
+    def say(msg):
+        log(msg)
+        return msg
+
+    tracks = _mpd_tracks(manifest_url, mpd_text)
+    if not tracks:
+        return None
+    vids = [t for t in tracks["tracks"] if t["kind"] == "video"]
+    auds = [t for t in tracks["tracks"] if t["kind"] == "audio"]
+    if not vids or not auds:
+        return None
+    ffmpeg = tool_path("ffmpeg")
+    if not ffmpeg:
+        say("No ffmpeg for the slice crawler's decrypt - the download stays lost.")
+        return None
+    vtrack = _main_video_track(vids)
+    atrack = pick_audio_track(auds, prefer_ad=prefer_ad, log=log)
+    vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
+    vrep = next((r for r in vcands if r[1] <= best), vcands[-1]) if best else vcands[0]
+    arep = max(atrack["reps"], key=lambda r: r[2])
+
+    def seg_count(t):
+        if t.get("times"):
+            return len(t["times"])
+        if not t["segdur"] or not t["timescale"]:
+            return 0
+        total = int(round(tracks["duration"] * t["timescale"]))
+        return max(1, -(-total // t["segdur"]))
+
+    vcount, acount = seg_count(vtrack), seg_count(atrack)
+    if not vcount or not acount:
+        return None
+    origin = (origin_of(page_url) or "").rstrip("/")
+    if not origin:
+        return None
+    referer = origin + "/"
+
+    # the keys: banked by the routes above (a grant lands in the cache the
+    # moment widevine_keys wins one) - the crawler never signs a licence itself
+    try:
+        cache = _load_json(_keys_cache_file(), {}) or {}
+    except Exception:
+        cache = {}
+    crawl = os.path.join(work, "crawl")
+    picked = []
+    for track, rep, want, init_name in ((vtrack, vrep[0], b"encv", "video"),
+                                        (atrack, arep[0], b"enca", "audio")):
+        tdir = os.path.join(crawl, init_name)
+        os.makedirs(tdir, exist_ok=True)
+        ipath = os.path.join(tdir, "init.mp4")
+        if os.path.exists(ipath):  # a restart picks the init up where it left it
+            with open(ipath, "rb") as f:
+                init = f.read()
+        else:
+            try:
+                init = _fetch_bytes(_dash_url(track, rep), referer=referer)
+            except Exception as e:
+                say("The slice crawler couldn't read the %s stream's init segment (%s)."
+                    % (init_name, e))
+                return None
+            with open(ipath, "wb") as f:
+                f.write(init)
+        try:
+            info = _init_track(init, want)
+        except ValueError:
+            info = (0, 0, None)  # a clear stream: nothing to decrypt, no key needed
+        except Exception as e:
+            say("The slice crawler couldn't read the %s stream's init segment (%s)."
+                % (init_name, e))
+            return None
+        match = _track_key_id(info[2], list(cache), None) if info[2] else None
+        kid = match.hex() if match else None  # the cache is keyed by the hex id
+        key = (cache.get(kid) or {}).get("key") if kid else None
+        if info[2] and not key:
+            say("No keys banked for the slice crawler (the %s stream's key id isn't "
+                "in the cache) - the download stays lost." % init_name)
+            return None
+        picked.append((track, rep, key, init_name, tdir))
+
+    say("Both downloaders lost to the site's weather - trying the slow steady way.")
+    total = float(vcount + acount)
+    done_n = [0]
+
+    def prog(kind, count, n):
+        if status:
+            pct = 100.0 * done_n[0] / total if total else 0.0
+            status("Crawling segments %s %d/%d" % (kind, n, count),
+                   pct="%.1f%%" % pct, speed="", eta="")
+
+    for track, rep, _key, name, tdir in picked:
+        count = vcount if name == "video" else acount
+        prog(name, count, 0)
+        for n in range(count):
+            if should_stop and should_stop():
+                return None
+            dst = os.path.join(tdir, "seg_%06d.m4s" % n)
+            if not os.path.exists(dst):
+                if track.get("times"):
+                    url = _dash_url(track, rep, time_val=track["times"][n])
+                else:
+                    url = _dash_url(track, rep, track["start"] + n)
+                if not _fetch_slice(url, referer, dst, chunk=chunk,
+                                    should_stop=should_stop):
+                    say("The slice crawler lost a %s segment - the download stays "
+                        "lost." % name)
+                    return None
+            done_n[0] += 1
+            prog(name, count, n + 1)
+
+    # concatenate init + segments per track, then the device route's decrypt tail:
+    # ffmpeg takes one -decryption_key per encrypted input and writes the finished
+    # file where the usual mux tail expects it
+    args = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    for _track, _rep, key, name, tdir in picked:
+        enc = os.path.join(crawl, "%s_enc.mp4" % name)
+        with open(enc, "wb") as out:
+            for f in ["init.mp4"] + sorted(f for f in os.listdir(tdir)
+                                           if f.startswith("seg_")):
+                with open(os.path.join(tdir, f), "rb") as src:
+                    shutil.copyfileobj(src, out, 1 << 22)
+        if key:
+            args += ["-decryption_key", key]
+        args += ["-i", enc]
+    merged = os.path.join(work, "video.mp4")
+    args += ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+             "-movflags", "+faststart", merged]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=1800, creationflags=NO_WINDOW)
+    except Exception as e:
+        say("The slice crawler's decrypt didn't run (%s)." % e)
+        return None
+    if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
+        say("The slice crawler's decrypt didn't come off (%s)."
+            % ((r.stderr.strip().splitlines() or ["?"])[-1]))
+        return None
+    for _track, _rep, _key, name, tdir in picked:  # the crawl's scratch: spent
+        shutil.rmtree(os.path.join(crawl, name), ignore_errors=True)
+        try:
+            os.remove(os.path.join(crawl, "%s_enc.mp4" % name))
+        except OSError:
+            pass
+    try:
+        os.rmdir(crawl)
+    except OSError:
+        pass
+    log("The slice crawler landed it: %d video and %d audio segments, decrypted "
+        "with the banked keys." % (vcount, acount))
+    return [merged]
+
+
 # ---- DASH subtitles: WebVTT in the manifest, .srt on disk ------------------------
 # Captions arrive as WebVTT inside the DASH manifest (or the playback response);
 # they're parsed to cues and stamped out as .srt sidecars the mux can embed.
@@ -13083,6 +13342,17 @@ class App:
             self.log("The other options didn't work - keeping N_m3u8DL-RE's download.")
             os.replace(fallback_small, fallback_small[:-6])
             media = [fallback_small[:-6]]
+        if not media and prot and pssh and mpd_text:
+            # third bite of the cherry: the slice crawler, run only when every
+            # downloader route above has lost - it needs the keys those routes
+            # banked, decrypts with them, and hands the finished file to the
+            # same mux tail every route shares
+            got = _slice_crawl(manifest, mpd_text, url, work, best=best, log=self.log,
+                               status=status, should_stop=lambda: self.stop_flag,
+                               prefer_ad=bool(o.get("audiodesc")))
+            if got:
+                self._journal_note(item, route="slice crawler")
+                media = got
         if not media:
             return "Failed", 1
 
