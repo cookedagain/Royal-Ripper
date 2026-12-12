@@ -1409,6 +1409,10 @@ PHASE_EXPLAIN = tuple(
          "The site's servers looked busy, so the app is waiting for a calm moment "
          "before trying again (weather-aware retries). It moves on by itself once "
          "the site answers briskly."),
+        ("Waiting for the next episode",
+         "This is the watch list checking a show: its next episode is dated ahead "
+         "on the site, so the check noted the air date and left it off the queue. "
+         "It queues at the first check after that day - the watch tab shows when."),
         (("Downloading video ", "Downloading audio "),
          "The stream's segments are coming down, one by one. The speed comes and "
          "goes with the site's mood; a long stay on one number means a rough patch "
@@ -7156,6 +7160,90 @@ def threenow_show_episodes(show_id, slug="", log=lambda t: None):
     return out
 
 
+# ---- air dates: what the watch list waits for ---------------------------------------
+# ThreeNow's catalogue dates every episode (availableDate, else airedDate, written
+# like 2026-12-10T20:59:00+13:00). A watch check holds an episode dated after today
+# and notes it on the watch entry instead of queueing a download the site can't
+# serve yet; the first check after the date queues it. Every other site - and any
+# read that fails - behaves exactly as it did before air dates.
+
+def _air_day(value):
+    """The 'YYYY-MM-DD' inside a site's air-date string, or '' when it carries
+    no date that parses."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", str(value or ""))
+    if not m:
+        return ""
+    try:
+        time.strptime(m.group(1), "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return m.group(1)
+
+
+def _pretty_day(day):
+    """'Sat 14 Nov' for a 'YYYY-MM-DD' air date - the raw text when it won't parse."""
+    try:
+        return time.strftime("%a %d %b", time.strptime(day, "%Y-%m-%d"))
+    except (ValueError, TypeError):
+        return day or ""
+
+
+def threenow_air_dates(show_id, log=lambda t: None):
+    """{videoId: 'YYYY-MM-DD'} - the day each of a ThreeNow show's episodes goes
+    up, from the same catalogue the episode list reads (availableDate when the
+    episode has one, else airedDate). {} when the catalogue can't be read, so the
+    watch list keeps yesterday's behavior."""
+    try:
+        data = _api_json("%s/shows/%s" % (THREENOW_API, show_id), timeout=30)
+    except Exception as e:
+        log("  (couldn't read ThreeNow's air dates: %s)" % e)
+        return {}
+    out = {}
+    for season in data.get("seasons") or []:
+        for ep in season.get("episodes") or []:
+            vid = str(ep.get("videoId") or "")
+            day = _air_day(ep.get("availableDate") or ep.get("airedDate"))
+            if vid and day:
+                out[vid] = day
+    return out
+
+
+def hold_future_episodes(eps, dates, today):
+    """Split a show's episode list the air-time aware way: (keep, held). |held|
+    are the episodes dated after |today| ({'label', 'ep', 'date'}, earliest
+    first); the rest queue on as always, and an episode without a date always
+    keeps - a site that doesn't say never holds anything back."""
+    keep, held = [], []
+    for label, url, sn, en in eps:
+        day = dates.get(url.rsplit("/", 1)[-1]) or ""
+        if day and day > today:
+            held.append({"label": label, "ep": url, "date": day})
+        else:
+            keep.append((label, url, sn, en))
+    held.sort(key=lambda h: h["date"])
+    return keep, held
+
+
+def expect_air_note(held):
+    """Plain words for what the watch list is waiting for, earliest date first."""
+    day = _pretty_day(held[0]["date"])
+    if len(held) == 1:
+        return "%s airs %s - will queue it then." % (held[0]["label"], day)
+    return "%d new episodes air from %s - will queue them then." % (len(held), day)
+
+
+def air_due(entries, today=None):
+    """True when a watch entry is waiting for an episode whose air day has
+    arrived - that is the catch-up check on next start (the site's own listing
+    still decides what actually queues)."""
+    day = today or time.strftime("%Y-%m-%d")
+    for w in entries or []:
+        d = (w.get("expect_air") or {}).get("date") or ""
+        if d and d <= day:
+            return True
+    return False
+
+
 def threenow_resolve(url, log=lambda t: None):
     """Everything the protected route needs for a ThreeNow episode - works from any country:
     the site's geo wall lives in its player, not its APIs."""
@@ -11061,8 +11149,12 @@ class App:
     def _fill_watch(self):
         self.w_tree.delete(*self.w_tree.get_children())
         for n, w in enumerate(self.watch):
+            last = w.get("last", "never")
+            ea = w.get("expect_air") or {}
+            if ea.get("date"):  # the premiere the watch list is waiting for
+                last += " - next airs %s" % _pretty_day(ea["date"])
             self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
-                                                               w.get("last", "never"), w.get("got", 0)))
+                                                              last, w.get("got", 0)))
 
     def watch_add(self):
         url = self.w_url.get().strip()
@@ -11155,8 +11247,11 @@ class App:
 
     def _auto_watch(self):
         try:
-            if self.watch and self.v["watch_daily"].get() and stamp_age(LAST_WATCH_FILE) > 20 * 3600 \
-                    and tool_path("yt-dlp") and not self.busy_tools:
+            # the daily engine stays as it was; an entry waiting for an episode
+            # whose air day has arrived gets its catch-up check on next start
+            if self.watch and tool_path("yt-dlp") and not self.busy_tools and (
+                    air_due(self.watch) or (self.v["watch_daily"].get()
+                                            and stamp_age(LAST_WATCH_FILE) > 20 * 3600)):
                 self.watch_check(auto=True)
         finally:
             self.root.after(3600 * 1000, self._auto_watch)
@@ -11183,6 +11278,39 @@ class App:
                 w["got"] = int(w.get("got", 0)) + n
         save_watch(self.watch)
         self._fill_watch()
+
+    def _watch_expect_air(self, name, held):
+        """Record what a watch entry is waiting for: the next unaired episode of
+        its show (|held| earliest first, from the show's own listing). No dates
+        worth waiting for drops the note - old entries never had one."""
+        for w in self.watch:
+            if (w.get("name") or w["url"]) == name:
+                if held:
+                    w["expect_air"] = {"ep": held[0]["ep"], "date": held[0]["date"],
+                                       "label": held[0]["label"]}
+                else:
+                    w.pop("expect_air", None)
+        save_watch(self.watch)
+        self._fill_watch()
+
+    def _watch_hold_unaired(self, o, show_id, eps):
+        """The air-time aware half of a watch check on a ThreeNow show page:
+        episodes the catalogue dates after today wait instead of queueing a
+        download the site can't serve yet. A manual queue (no watch name) takes
+        them all, as always. -> (episodes to queue now, the note or '')."""
+        name = o.get("watch")
+        if not name:
+            return eps, ""
+        dates = threenow_air_dates(show_id, self.log)
+        if not dates:
+            return eps, ""  # no readable dates: exactly the old behavior
+        keep, held = hold_future_episodes(eps, dates, time.strftime("%Y-%m-%d"))
+        self.ui(lambda w=name, h=held: self._watch_expect_air(w, h))  # the note now says what this listing says
+        if not held:
+            return keep, ""
+        note = expect_air_note(held)
+        self.log("Watch list: %s" % note)
+        return keep, note
 
     # ---- settings window
     def settings_dialog(self):
@@ -12889,9 +13017,13 @@ class App:
             self.log("\nThreeNow show page: %s - listing its episodes ..." % item["url"])
             eps = threenow_show_episodes(m.group(2), m.group(1), self.log)
             if eps:
-                self._queue_after(iid, [u for _, u, _, _ in eps])
-                self.log("Queued %d episode(s): %s" % (len(eps), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in eps)))
-                return "Done", 0, "Queued %d episodes" % len(eps)
+                keep, note = self._watch_hold_unaired(o, m.group(2), eps)
+                if keep:
+                    self._queue_after(iid, [u for _, u, _, _ in keep])
+                    self.log("Queued %d episode(s): %s" % (len(keep), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in keep)))
+                    return "Done", 0, "Queued %d episodes" % len(keep)
+                if note:  # every episode is dated ahead: the check did its job
+                    return "Done", 0, "Waiting for the next episode"
             self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
                      "paste its own address instead.")
             return "Failed", 1, "Show page - no episodes found"
