@@ -5795,6 +5795,212 @@ class DecodeVerifyTests(unittest.TestCase):
             self.assertTrue(detail)
 
 
+class SiteChangedTests(unittest.TestCase):
+    """The site-changed detector: re-queueing an episode the archive already has is a
+    deliberate act, so the app downloads it again and compares content - identical
+    means yours is kept, changed means it says exactly what changed and asks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sitechanged-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.outdir = os.path.join(self.tmp, "out")
+        self.work = os.path.join(self.outdir, ".work")
+        os.makedirs(self.work)
+        self.final = os.path.join(self.outdir, "Ep 1.mp4")
+        self.new_final = os.path.join(self.work, "Ep 1.mp4")
+        with open(self.final, "wb") as f:
+            f.write(b"the copy you already had")
+        with open(self.new_final, "wb") as f:
+            f.write(b"the site's new copy")
+        self.info = {"webpage_url": "https://www.threenow.co.nz/e", "id": "123",
+                     "extractor_key": "ThreeNow"}
+
+    def _app(self, choice=None, stop=False):
+        logs = []
+        app = SimpleNamespace(log=logs.append, stop_flag=stop, history=[], _logs=logs)
+        app.ui = lambda fn: fn()
+
+        def ask(title, why, old, new, ans, done):
+            if choice:
+                ans.update(choice=choice)
+                done.set()
+        app._ask_site_changed = ask
+        return app
+
+    def _old_fp(self, **over):
+        fp = {"duration": 2702.0, "size": 24, "video": {"codec": "h264", "w": 1920, "h": 1080},
+              "audio": {"codec": "aac", "rate": "48000"}}
+        fp.update(over)
+        return fp
+
+    def _run(self, app, item):
+        return rr.App._site_changed_resolve(app, "i1", item, self.info, self.final,
+                                            self.new_final, self.work, "TVNZ+")
+
+    def test_the_fingerprint_reads_what_probe_media_gave(self):
+        video = os.path.join(self.tmp, "e.mp4")
+        with open(video, "wb") as f:
+            f.write(b"x" * 1234)
+        self.addCleanup(setattr, rr, "probe_media", rr.probe_media)
+        rr.probe_media = lambda p: {"format": {"duration": "2691.5"}, "streams": [
+            {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080},
+            {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000"}]}
+        fp = rr.media_fingerprint(video, ohash="0v=MD5a 1a=MD5b")
+        self.assertEqual(fp, {"duration": 2691.5, "size": 1234,
+                              "video": {"codec": "h264", "w": 1920, "h": 1080},
+                              "audio": {"codec": "aac", "rate": "48000"},
+                              "ohash": "0v=MD5a 1a=MD5b"})
+        rr.probe_media = lambda p: {}
+        self.assertIsNone(rr.media_fingerprint(video))  # unreadable: no fingerprint claimed
+
+    def test_the_packet_hash_skips_subtitle_streams(self):
+        self.assertEqual(rr.ohash_from_streamhash(["0,v,MD5=aaa", "1,a,MD5=bbb", "2,s,MD5=ccc"]),
+                         "0v=MD5=aaa 1a=MD5=bbb")  # subs follow the settings, not the site
+        self.assertIsNone(rr.ohash_from_streamhash(None))
+        self.assertIsNone(rr.ohash_from_streamhash(["2,s,MD5=ccc"]))
+
+    def test_what_counts_as_the_same_download(self):
+        old = self._old_fp()
+        self.assertTrue(rr.fingerprints_match(dict(old), old))
+        self.assertFalse(rr.fingerprints_match(self._old_fp(size=99), old))
+        self.assertFalse(rr.fingerprints_match(self._old_fp(duration=1.0), old))
+        self.assertFalse(rr.fingerprints_match(self._old_fp(video={"codec": "h265"}), old))
+        self.assertFalse(rr.fingerprints_match(self._old_fp(ohash="x"), dict(old, ohash="y")))
+        self.assertTrue(rr.fingerprints_match(self._old_fp(ohash="x"), old))  # one side lacks it
+        self.assertFalse(rr.fingerprints_match(None, old))
+
+    def test_the_diff_speaks_plain_words(self):
+        old = self._old_fp()
+        self.assertIn("it runs 1:41 now (was 45:02)",
+                      rr.fingerprint_why(self._old_fp(duration=101.0), old))
+        self.assertIn("the picture is 720p h265 now (was 1080p h264)",
+                      rr.fingerprint_why(self._old_fp(video={"codec": "h265", "w": 1280, "h": 720}), old))
+        self.assertIn("the sound changed",
+                      rr.fingerprint_why(self._old_fp(audio={"codec": "aac", "rate": "44100"}), old))
+        self.assertIn("the file size changed (1.0 MB vs 0.0 MB)",
+                      rr.fingerprint_why(self._old_fp(size=1000000), old))
+        self.assertEqual(rr.fingerprint_why(self._old_fp(ohash="same-shape-different-bytes-hash"),
+                                            dict(old, ohash="old")), "same shape, different bytes")
+        self.assertEqual(rr.fingerprint_why(None, old), "the streams changed")
+
+    def test_the_stored_fingerprint_comes_from_history(self):
+        app = self._app()
+        app.history = [{"aid": "other 1", "fingerprint": {"size": 1}},
+                       {"aid": "threenow 123", "fingerprint": {"size": 1}},
+                       {"aid": "threenow 123", "fingerprint": {"size": 2}}]  # newest wins
+        self.assertEqual(rr.stored_fingerprint(app.history, {"url": "u"}, "threenow 123"),
+                         {"size": 2})
+        self.assertIsNone(rr.stored_fingerprint(app.history, {"url": "u"}, "10 abc"))
+
+    def test_old_entries_are_read_off_the_file_they_name(self):
+        """Entries from before fingerprints existed still compare: the file the history
+        entry names is fingerprinted fresh (stream memory for an old library too)."""
+        app = self._app()
+        app.history = [{"url": "https://www.threenow.co.nz/e", "files": [self.final]}]
+        self.addCleanup(setattr, rr, "media_fingerprint", rr.media_fingerprint)
+        rr.media_fingerprint = lambda p, ohash=None: {"size": 24}
+        fp = rr.stored_fingerprint(app.history, {"url": "https://www.threenow.co.nz/e"}, "aid-x",
+                                   log=app._logs.append)
+        self.assertEqual(fp, {"size": 24})
+        self.assertTrue(any("reading it off the file" in t for t in app._logs))
+
+    def test_the_worker_stamps_the_fingerprint(self):
+        video = os.path.join(self.tmp, "e.mp4")
+        with open(video, "wb") as f:
+            f.write(b"zz")
+        self.addCleanup(setattr, rr, "probe_media", rr.probe_media)
+        rr.probe_media = lambda p: {"format": {"duration": "60"}, "streams": []}
+        app = SimpleNamespace()
+        item = {"files": [video]}
+        rr.App._fingerprint_item(app, item)
+        self.assertEqual(item["fingerprint"]["duration"], 60.0)
+        rr.App._fingerprint_item(app, {"files": [os.path.join(self.tmp, "gone.mp4")]})
+        rr.App._fingerprint_item(app, {"files": [self.info.get("webpage_url")]})  # not media, not a file
+        self.assertEqual(item["fingerprint"]["duration"], 60.0)  # the misses changed nothing
+
+    def test_the_history_entry_carries_the_fingerprint(self):
+        got = []
+        self.addCleanup(setattr, rr, "add_history", rr.add_history)
+        rr.add_history = got.append
+        video = os.path.join(self.tmp, "Ep 1.mp4")
+        open(video, "wb").close()
+        app = SimpleNamespace(history=[], _fill_history=lambda: None)
+        item = {"url": "https://www.threenow.co.nz/e", "title": "Ep 1", "files": [video],
+                "fingerprint": {"size": 5}, "infos": [self.info]}
+        rr.App._finished_file(app, "i1", item)
+        self.assertEqual((got[-1]["fingerprint"], got[-1]["aid"]), ({"size": 5}, "threenow 123"))
+        rr.App._finished_file(app, "i1", {"url": "u", "title": "t", "files": [video]})
+        self.assertNotIn("fingerprint", got[-1])
+        self.assertNotIn("aid", got[-1])
+
+    def test_identical_means_yours_is_kept_and_nothing_is_recorded_twice(self):
+        app = self._app()
+        self.addCleanup(setattr, rr, "media_fingerprint", rr.media_fingerprint)
+        rr.media_fingerprint = lambda p, ohash=None: self._old_fp()
+        item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
+        result = self._run(app, item)
+        self.assertEqual(result, ("Done", 0, "Done \u2713 - the site's copy is identical; kept the copy you had"))
+        self.assertFalse(os.path.exists(self.new_final))  # the site's copy: dropped
+        self.assertTrue(os.path.exists(self.final))  # yours: untouched
+        self.assertFalse(os.path.isdir(self.work))  # the work dir: tidied
+        self.assertEqual(item["infos"][0]["filepath"], self.final)
+        self.assertNotIn("files", item)  # no history entry will be added for this
+
+    def test_changed_lets_the_user_choose(self):
+        self.addCleanup(setattr, rr, "media_fingerprint", rr.media_fingerprint)
+        rr.media_fingerprint = lambda p, ohash=None: self._old_fp(size=18, duration=101.0)
+
+        app = self._app(choice="both")
+        item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
+        tagged = self._run(app, item)
+        self.assertEqual(os.path.basename(tagged), "Ep 1 (TVNZ+).mp4")
+        self.assertTrue(os.path.isfile(tagged))  # the site's copy, filed beside yours
+        self.assertTrue(os.path.isfile(self.final))  # yours, untouched
+        self.assertIn("Kept both", app._logs[-1])
+
+        app = self._app(choice="replace")
+        item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
+        with open(self.new_final, "wb") as f:
+            f.write(b"the site's new copy")  # fresh again: the last choice moved it
+        self.assertEqual(self._run(app, item), self.final)
+        self.assertTrue(os.path.isfile(os.path.join(self.outdir, ".old", "Ep 1.mp4")))
+        with open(self.final, "rb") as f:
+            self.assertEqual(f.read(), b"the site's new copy")  # the new copy took its place
+
+        app = self._app(choice="mine")
+        item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
+        with open(self.new_final, "wb") as f:
+            f.write(b"the site's new copy")  # fresh again: replace moved it
+        self.assertEqual(self._run(app, item),
+                         ("Done", 0, "Done \u2713 - the site's copy changed; kept yours"))
+        self.assertTrue(os.path.isfile(self.final))
+        self.assertFalse(os.path.exists(self.new_final))
+
+    def test_the_site_tag_never_overwrites_a_taken_name(self):
+        with open(os.path.join(self.outdir, "Ep 1 (TVNZ+).mp4"), "wb") as f:
+            f.write(b"taken")
+        self.assertEqual(os.path.basename(rr.site_tagged_path(self.final, "TVNZ+")),
+                         "Ep 1 (TVNZ+ 2).mp4")
+
+    def test_a_stop_while_asking_loses_nothing(self):
+        app = self._app(stop=True)  # nobody answers the dialog
+        self.addCleanup(setattr, rr, "media_fingerprint", rr.media_fingerprint)
+        rr.media_fingerprint = lambda p, ohash=None: self._old_fp(size=1)
+        item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
+        tagged = self._run(app, item)  # the new copy is kept rather than dropped
+        self.assertTrue(os.path.isfile(tagged))
+        self.assertTrue(os.path.isfile(self.final))
+
+    def test_no_dialog_when_nothing_is_stored_and_the_loop_resets(self):
+        self.assertIsNone(rr.stored_fingerprint([], {"url": "u"}, "aid-x"))  # first download
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('item["site_compare"] = None', src)  # a season page loops through here
+        self.assertIn("None if o.get(\"watch\")", src)  # watch runs keep today's skip
+        self.assertIn("new_final = os.path.join(work, os.path.basename(final))", src)
+        self.assertIn('and not item.get("site_compare")', src)  # no duplicate archive line
+
+
 class SiteStatusTests(unittest.TestCase):
     """The site status panel: each service asked politely (one cheap probe, the
     same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
