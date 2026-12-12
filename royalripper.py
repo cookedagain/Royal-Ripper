@@ -166,7 +166,7 @@ DEFAULTS = {
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
-    "autoretry": False, "weatherretry": True,
+    "autoretry": False, "weatherretry": True, "receipts": False,
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -6041,6 +6041,29 @@ def wait_site_calm(why, url, status=None, stop=None, log=None, cap=WEATHER_CAP,
             time.sleep(0.5)
 
 
+# ---- download receipts: what a download was, and what it survived -----------------
+# The release ritual as a user-facing artifact: every finished download can leave
+# a small .json in the receipts folder recording the phases it rode through, the
+# retries it spent, where its Widevine keys came from, the engines that made it
+# and the SHA-256 of what landed. Off by default; one file per download, and a
+# re-download overwrites its receipt.
+
+def _receipts_file(name):
+    """A receipt's path in the central receipts folder (never beside the videos).
+    Resolved at call time, like the keys cache, so a re-pointed BASE_DIR (tests,
+    embedders) is followed."""
+    return os.path.join(BASE_DIR, "receipts", name + ".receipt.json")
+
+
+def _sha256_file(path):
+    """The file's SHA-256, streamed - a full-length recording never sits in memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _nz_text_tracks(subs, default_lang="en"):
     """A captions list in any of the shapes the sites use -> the {src, srclang, label}
     entries fetch_text_tracks() saves as subtitle files."""
@@ -10474,6 +10497,12 @@ class App:
             "the row says 'Waiting for the site to settle' while it checks - a licence "
             "server's rough patch or a CDN refusing in bursts usually passes by itself, "
             "and a retry fired into it just fails again")).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Write a receipt for each download",
+                        variable=self.v["receipts"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "a small .json in the receipts folder next to the app, recording what the "
+            "download was and what it survived - phases, retries, where the keys came "
+            "from, the engines' versions, and the SHA-256 of every file")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -11231,6 +11260,69 @@ class App:
         wait_site_calm(item.get("fail_why") or "", item["url"], status=status,
                        stop=lambda: self.stop_flag, log=self.log, cap=WEATHER_CAP)
 
+    # ---- download receipts
+    def _journal_start(self, item):
+        """The download's receipt journal, carried on the item and kept across the
+        automatic retry - the counters accumulate, never reset."""
+        j = item.get("journal")
+        if not j:
+            j = item["journal"] = {"url": item["url"], "site": url_host(item["url"]) or "",
+                                   "app": VERSION, "start": time.time(), "phases": [],
+                                   "attempts": 0, "retries": 0,
+                                   "quality": item["opts"].get("quality", "")}
+        j["url"] = item["url"]  # a 10 season expansion or address repair may have moved it
+        j["attempts"] += 1
+        return j
+
+    def _journal_note(self, item, **fields):
+        """What the running route learned (which route ran, where the keys came from,
+        the picture size picked) - a no-op when receipts are off or there's no journal."""
+        j = item.get("journal")
+        if j:
+            for k, v in fields.items():
+                if v:
+                    j[k] = v
+
+    def _journal_phase(self, iid, kw):
+        """Every row status a running item announces, timestamped - the pump calls
+        this for each item message, so no phase can dodge the receipt. The same
+        status repeated (the percent ticks) isn't recorded twice, and months-long
+        queues can't grow the list without bound."""
+        try:
+            j = (self.items.get(iid) or {}).get("journal")
+            st = kw.get("status")
+            if j and st and (not j["phases"] or j["phases"][-1][1] != st):
+                j["phases"].append([round(time.time(), 3), st])
+                del j["phases"][:-120]
+        except Exception:
+            pass
+
+    def _write_receipt(self, item):
+        """The finished download's receipt: engines, phases, counts, keys source,
+        files with sizes and SHA-256. One .json per download in the receipts
+        folder; a re-download overwrites its receipt. Never raises."""
+        try:
+            j = item.get("journal")
+            files = [f for f in (item.get("files") or []) if f and os.path.isfile(f)]
+            if not j or not files:
+                return
+            j["end"] = time.time()
+            j["duration_s"] = round(j["end"] - j["start"], 1)
+            j["tools"] = {name: tool_version(name) for name in
+                          ("yt-dlp", "ffmpeg", "N_m3u8DL-RE", "aria2c")}
+            if item.get("expires"):
+                j["expires"] = item["expires"]
+            j["files"] = [{"name": os.path.basename(f), "size": os.path.getsize(f),
+                           "sha256": _sha256_file(f)} for f in files]
+            stem = os.path.splitext(os.path.basename(files[0]))[0]
+            safe = "".join(c if c not in '<>:"/\\|?*' else "_" for c in stem) or "download"
+            path = _receipts_file(safe)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            _save_json(path, j)
+            self.log("Wrote the receipt to receipts\\%s.receipt.json" % safe)
+        except Exception as e:
+            self.log("The receipt couldn't be written (%s)." % e)
+
     def _summary(self):
         if hasattr(self, "root"):
             self._save_queue_soon()
@@ -11672,6 +11764,10 @@ class App:
                 break
             item["status"] = "Working"
             self.q.put(("item", iid, {"status": "Starting"}))
+            if item["opts"].get("receipts"):
+                self._journal_start(item)  # started before the gate: the settle-wait is receipted too
+            else:
+                item.pop("journal", None)
             if item.pop("weather_check", None):
                 self._weather_wait(iid, item)
                 if self.stop_flag:  # stop mid-wait: the row goes back to the queue
@@ -11688,6 +11784,11 @@ class App:
 
             def attempt():
                 self.cert_failed = False
+                j = item.get("journal")
+                if j:
+                    if j.get("ran"):
+                        j["retries"] += 1  # a whole-attempt re-run: certs, file lock, net hiccup, verify
+                    j["ran"] = True
                 result, errors, *extra = self._run_item(exe, iid, item)
                 return result, errors, (extra[0] if extra else None)
 
@@ -11738,6 +11839,8 @@ class App:
                     self._write_sidecars(item)
                 if result == "Done":
                     self._check_item_subs(item)
+                if result == "Done":
+                    self._write_receipt(item)
             except Exception as e:  # e.g. the save folder's drive was unplugged
                 self.log("Couldn't download %s: %s" % (item["url"], e))
                 if is_virus_block(e):
@@ -12305,6 +12408,7 @@ class App:
             title, r["name"], "%dp" % best if best else "quality not listed",
             " (trying 1080p first)" if swaps else "",
             {"signed": " | 7plus signed-in stream \u2713", "anonymous": " | 7plus ANONYMOUS stream (max 504p)"}.get(seven, "")))
+        self._journal_note(item, picked=("%dp" % best) if best else "")
         low = self._below_minimum(item, title, r["name"], best, swaps, seven)
         if low:
             return "Failed", 0, low
@@ -12349,6 +12453,7 @@ class App:
                         keys_file = os.path.join(work, "widevine-keys.txt")
                         with open(keys_file, "w", encoding="utf-8") as fh:
                             fh.write(keys)
+                        self._journal_note(item, licence="banked keys cache")
                     else:
                         # the per-user route first: the user's own browser Widevine signs
                         # the licence and decrypts every sample itself - no device files
@@ -12383,6 +12488,7 @@ class App:
                             clear=lambda: self._clear_work_video(work),
                             weather=o.get("weatherretry", True), status=status)
                         if got:
+                            self._journal_note(item, route="browser CDM", licence="browser CDM")
                             code = 0
                         else:
                             status("Getting keys", pct="")
@@ -12390,6 +12496,7 @@ class App:
                                                          prot.get("licence_headers"),
                                                          stop=lambda: self.stop_flag)
                             if keys:
+                                self._journal_note(item, licence="Widevine licence (device)")
                                 keys_file = os.path.join(work, "widevine-keys.txt")
                                 with open(keys_file, "w", encoding="utf-8") as fh:
                                     fh.write(keys)
@@ -12403,6 +12510,7 @@ class App:
                                  "(Tools > Get N_m3u8DL-RE).")
                         code = 1
                     else:
+                        self._journal_note(item, route="device keys")
                         args = nm_protected_args(nm, src, work, o, keys_file=keys_file,
                                                  proxy=proxy_for(src), heights=heights,
                                                  cap=cap, ff=tool_path("ffmpeg"))
@@ -12474,8 +12582,10 @@ class App:
                                 if code == 0 and done:
                                     break
                         else:
+                            self._journal_note(item, route="N_m3u8DL-RE")
                             code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)
             else:
+                self._journal_note(item, route="yt-dlp")
                 args = [exe, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
                         "--progress-template", PROG_TEMPLATE, "--windows-filenames",
                         "-N", o.get("frags") if o.get("frags") in FRAGMENTS else "4",
@@ -12650,6 +12760,7 @@ class App:
                     logs.append(msg[1])
                 elif kind == "item":
                     rows.setdefault(msg[1], {}).update(msg[2])  # keep only the latest values
+                    self._journal_phase(msg[1], msg[2])  # the receipt's phase timeline
                 else:
                     self._flush(logs, rows)
                     logs, rows = [], {}
