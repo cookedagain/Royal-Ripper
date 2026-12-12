@@ -166,7 +166,7 @@ DEFAULTS = {
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
-    "autoretry": False,
+    "autoretry": False, "weatherretry": True,
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -175,6 +175,9 @@ DEFAULTS = {
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
 }
 AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
+WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)
+WEATHER_CAP = 10 * 60   # the auto-retry gate gives up waiting and tries anyway after this
+WEATHER_SPIN_CAP = 180  # the mid-download gates' shorter cap (their own retries run 30s apart)
 HISTORY_FILE = os.path.join(BASE_DIR, "history.jsonl")
 WATCH_FILE = os.path.join(BASE_DIR, "watchlist.json")
 LAST_WATCH_FILE = os.path.join(BASE_DIR, "bin", ".last-watch-check")
@@ -3273,7 +3276,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
 
 
 def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=None,
-                          clear=None):
+                          clear=None, weather=False, status=None):
     """hosted_download with one more net around the whole download.
 
     The browser-CDM route is the only DRM route an install without a .wvd device
@@ -3284,8 +3287,11 @@ def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=Non
     minutes, not the episode. |args|/|kw| are hosted_download's arguments;
     -> its result. The spins sit 30s apart: TVNZ+'s edge 403s an exit IP for a
     stretch after a burst of segment requests, and squeezing the attempts
-    together just spends licences inside the same weather."""
+    together just spends licences inside the same weather. With |weather| the
+    spin asks the manifest whether the site has settled first (weather-aware
+    retries), which replaces the blind sleep with a capped calm-wait."""
     kw = dict(kw or {})
+    probe_url = args[2] if isinstance(args, (list, tuple)) and len(args) > 2 else None
     for n in range(attempts):
         if stop and stop():
             return None
@@ -3299,7 +3305,11 @@ def hosted_download_retry(args, kw=None, attempts=3, wait=30, log=None, stop=Non
         if got:
             return got
         if n < attempts - 1 and wait:
-            time.sleep(wait)
+            if weather and probe_url:
+                wait_site_calm("", probe_url, status=status, stop=stop, log=log,
+                               cap=WEATHER_SPIN_CAP)
+            else:
+                time.sleep(wait)
     return None
 
 
@@ -5920,6 +5930,115 @@ def nz_connection_test(proxy=None):
     if country == "NZ":
         return "The NZ connection works: %s answers from New Zealand. TVNZ+ will play." % ip
     return "The NZ connection answers from %s (%s), not New Zealand - TVNZ+ will still refuse." % (ip, country)
+
+
+# ---- weather-aware retries: ask the site to settle before spending a retry ---------
+# The lesson the TVNZ+ campaign taught the hard way (12-09/12-11): blind retries fire
+# into storms. A licence server's 502 wave, a CDN's 403 burst and a flapping tunnel all
+# pass on their own - but a retry fired inside one burns itself and sometimes the
+# episode. So before an automatic retry (and before the mid-download re-spins), one
+# cheap probe of the component that failed answers "is it calm yet?", and the retry
+# waits for two clean probes in a row (one healthy poll can lie) - capped, so a stuck
+# wait can never replace a download.
+
+def weather_target(why, url):
+    """Which address one probe should ask, from what the failure said: -> (url, kind)
+    with kind 'licence' | 'cdn' | 'site'. An NZ host with no NZ connection configured
+    probes to (None, 'unknown') - there is no fair route to ask, so the caller goes
+    ahead instead of waiting out weather it can't see."""
+    low = (why or "").lower()
+    host = url_host(url) or ""
+    if host_matches(host, "tvnz.co.nz"):
+        if not _NZ_PROXY[0]:
+            return None, "unknown"
+        if "licence" in low:
+            return TVNZ_EV, "licence"          # the 502 waves live on the licence/authorize API
+        return TVNZ_CDN, "cdn"                 # data-store-cdn fronts the same edge family
+    if host_matches(host, "threenow.co.nz"):
+        return THREENOW_API, "site"            # plays from anywhere - ask the API direct
+    return url, "site"                         # everywhere else: the page itself is the site
+
+
+def weather_probe(url, kind="site", timeout=20):
+    """One cheap ranged GET of |url| - the probe behind weather-aware retries. Any
+    answer at all means the host is up; -> (calm, detail) with calm False only for
+    what a download would choke on: 5xx, and a 403 on a page/manifest (that 403 IS
+    the refusal wave we'd be waiting out). Connection trouble is never calm."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Referer": url,
+                                                   "Range": "bytes=0-65535"})
+        with open_site(req, timeout=timeout) as r:   # honours the NZ connection + proxy table
+            code = getattr(r, "status", None) or 200
+            try:
+                r.read(4096)  # headers answered; a stalled body isn't the question here
+            except Exception:
+                pass
+    except urllib.error.HTTPError as e:
+        code = e.code
+    except Exception as e:
+        return False, (str(e)[:120] or type(e).__name__)
+    calm = not (code >= 500 or (code == 403 and kind in ("cdn", "site")))
+    return calm, "HTTP %s" % code
+
+
+def site_calm(why, url, log=None):
+    """What one round of probing says about the failing site: -> "calm", "stormy" or
+    "unknown", plus a short detail for the log. |why| is the failure text the row and
+    log already carry; |url| the item's address."""
+    target, kind = weather_target(why, url)
+    if not target:
+        return "unknown", "no NZ connection to probe through"
+    calm, detail = weather_probe(target, kind)
+    return ("calm" if calm else "stormy"), detail
+
+
+def wait_site_calm(why, url, status=None, stop=None, log=None, cap=WEATHER_CAP,
+                   probe_url=None):
+    """The streak rule as a wait: calm is TWO clean probes |WEATHER_STEADY| apart - one
+    healthy poll can lie. Stormy keeps the wait going (the row says
+    'Waiting for the site to settle') until |cap| runs out, then the download is
+    attempted anyway; 'unknown' doesn't wait at all. |probe_url| - the mid-download
+    gates know the exact manifest that was refused - is probed directly as 'cdn'
+    instead of classifying from |why|. stop() -> False (don't spend the retry)."""
+    end = time.time() + cap
+    clean = 0
+    rounds = 0
+    while True:
+        if stop and stop():
+            return False
+        rounds += 1
+        if probe_url:
+            calm, detail = weather_probe(probe_url, "cdn")
+            verdict = "calm" if calm else "stormy"
+        else:
+            verdict, detail = site_calm(why, url, log)
+        if verdict == "unknown":
+            if log:
+                log("Can't tell how the site is doing (%s) - trying now." % detail)
+            return True
+        if verdict == "calm":
+            clean += 1
+            if clean >= 2:
+                if log:
+                    log("The site looks calm again (%s) - going ahead." % detail)
+                return True
+        else:
+            clean = 0
+        if time.time() >= end:
+            if log:
+                log("The site still looks rough after %s (%s) - trying anyway."
+                    % ("%d s" % cap if cap < 120 else "%d min" % (cap // 60), detail))
+            return True
+        if status:
+            status("Waiting for the site to settle (try %d)" % rounds)
+        if log and rounds == 1:
+            log("The site looks rough right now (%s) - waiting for it to settle before "
+                "trying again." % detail)
+        nap_end = time.time() + WEATHER_STEADY  # small steps: stop() stays responsive
+        while time.time() < nap_end:
+            if stop and stop():
+                return False
+            time.sleep(0.5)
 
 
 def _nz_text_tracks(subs, default_lang="en"):
@@ -10349,6 +10468,12 @@ class App:
                         "sign-in downloads pick up (Firefox, Edge or Chrome)")).pack(side="left")
         ttk.Checkbutton(g, text="Retry a failed download once, about 10 minutes later",
                         variable=self.v["autoretry"]).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Before a retry, wait until the site looks calm (weather-aware retries)",
+                        variable=self.v["weatherretry"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "the row says 'Waiting for the site to settle' while it checks - a licence "
+            "server's rough patch or a CDN refusing in bursts usually passes by itself, "
+            "and a retry fired into it just fails again")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -11076,6 +11201,7 @@ class App:
         if not item["opts"].get("autoretry") or item.get("retried") or item.get("live"):
             return why
         item["retried"] = True
+        item["fail_why"] = why  # the weather-aware gate classifies the retry from this
         self.log("Will auto-retry this once in about %d minutes." % (AUTO_RETRY_WAIT // 60))
         timer = threading.Timer(AUTO_RETRY_WAIT, lambda: self.ui(
             lambda: self._auto_retry_due(iid)))
@@ -11089,11 +11215,21 @@ class App:
         item = self.items.get(iid)
         if not item or item["status"] != "Failed":
             return
+        if (item.get("opts") or {}).get("weatherretry", True):
+            item["weather_check"] = True  # the worker asks the site to settle before trying
         self._requeue_row(iid, "Queued", "Queued (auto-retry)")
         self.log("Auto-retrying %s." % (item.get("title") or item["url"]))
         self._summary()
         if not self.running:
             self.start()
+
+    def _weather_wait(self, iid, item):
+        """The weather-aware retry's gate: ask the failing site to settle (two clean
+        probes in a row) before the retry is spent. The row says what's happening;
+        the wait is capped, so a stuck site can never hold the queue hostage."""
+        status = lambda t: self.q.put(("item", iid, dict(status=t, speed="", eta="")))
+        wait_site_calm(item.get("fail_why") or "", item["url"], status=status,
+                       stop=lambda: self.stop_flag, log=self.log, cap=WEATHER_CAP)
 
     def _summary(self):
         if hasattr(self, "root"):
@@ -11536,6 +11672,12 @@ class App:
                 break
             item["status"] = "Working"
             self.q.put(("item", iid, {"status": "Starting"}))
+            if item.pop("weather_check", None):
+                self._weather_wait(iid, item)
+                if self.stop_flag:  # stop mid-wait: the row goes back to the queue
+                    item["status"] = "Queued"
+                    self.q.put(("item", iid, {"status": "Queued"}))
+                    break
             label = None
             self.item_lines = []
             self.item_log = ["%s  %s" % (time.strftime("%H:%M:%S"), item["url"])]
@@ -12238,7 +12380,8 @@ class App:
                             kw={"extra_headers": prot.get("licence_headers"),
                                 "threads": frag_threads(o)},
                             log=self.log, stop=lambda: self.stop_flag,
-                            clear=lambda: self._clear_work_video(work))
+                            clear=lambda: self._clear_work_video(work),
+                            weather=o.get("weatherretry", True), status=status)
                         if got:
                             code = 0
                         else:
@@ -12311,6 +12454,16 @@ class App:
                                         if self.stop_flag:
                                             break
                                         time.sleep(1.0)
+                                    if o.get("weatherretry", True) and len(args) > 1:
+                                        # the 403 wave that spent the tool's own retries is
+                                        # usually still standing - ask it to settle first
+                                        wait_site_calm("", args[1],
+                                                       status=lambda t: status(t, speed="", eta=""),
+                                                       stop=lambda: self.stop_flag, log=self.log,
+                                                       cap=WEATHER_SPIN_CAP)
+                                        if self.stop_flag:
+                                            code = 1
+                                            break
                                 code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
                                                           on_tracks)
                                 if code != 0:
