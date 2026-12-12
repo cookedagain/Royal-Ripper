@@ -13941,8 +13941,11 @@ class App:
             # third bite of the cherry: the slice crawler, run only when every
             # downloader route above has lost - it needs the keys those routes
             # banked, decrypts with them, and hands the finished file to the
-            # same mux tail every route shares
-            got = _slice_crawl(manifest, mpd_text, url, work, best=best, log=self.log,
+            # same mux tail every route shares. The manifest address must be the
+            # one the protected flow itself read (a DRM episode's yt-dlp formats
+            # carry no manifest_url, and the crawler's parser refuses to guess
+            # where the segments hang without one).
+            got = _slice_crawl(protected_src or manifest, mpd_text, url, work, best=best, log=self.log,
                                status=status, should_stop=lambda: self.stop_flag,
                                prefer_ad=bool(o.get("audiodesc")))
             if got:

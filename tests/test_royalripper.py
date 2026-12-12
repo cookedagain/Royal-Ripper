@@ -6266,12 +6266,19 @@ class SliceCrawlTests(unittest.TestCase):
     def test_the_route_is_third_after_both_downloader_routes(self):
         src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
                    encoding="utf-8").read()
-        self.assertIn("got = _slice_crawl(manifest, mpd_text, url, work, best=best", src)
+        self.assertIn("got = _slice_crawl(protected_src or manifest, mpd_text, url, work, best=best", src)
         self.assertIn('self._journal_note(item, route="slice crawler")', src)
         keep = src.index("keeping N_m3u8DL-RE's download")
         crawl = src.index("got = _slice_crawl(")
         refused = src.index('if not media:\n            return "Failed", 1')
         self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
+
+    def test_the_crawler_needs_the_manifest_address_it_was_handed(self):
+        # the live lesson (2026-12-12): a DRM episode's yt-dlp formats carry no
+        # manifest_url, and _mpd_tracks refuses to guess where segments hang -
+        # the worker must hand it the address the protected flow read
+        self.assertIsNone(rr._mpd_tracks(None, MPD))
+        self.assertIsNotNone(rr._mpd_tracks(MPD_URL, MPD))
 
 
 class CheckupTests(unittest.TestCase):
