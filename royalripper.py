@@ -1334,6 +1334,171 @@ def nm_phase(line):
     return ""
 
 
+# ---- explain this row: the phase in plain words ------------------------------------
+# Right-click a queue row -> "Why is it doing this?": what the phase is, what
+# usually makes it stick there, and the item's own log lines right beside it.
+# Longest prefixes first - the parameterized phases match on their stem.
+
+PHASE_EXPLAIN = tuple(
+    (p, words) for prefixes, words in (
+        ("Queued",
+         "It's in line - rows run top to bottom, so this one starts when the ones "
+         "above it are finished. Nothing is wrong. Stop pauses the whole queue, and "
+         "removing a row above it lets this one go sooner."),
+        ("Starting",
+         "The download is being set up (its work folder, its receipt if receipts are "
+         "on). This passes in a second or two."),
+        ("Waiting - drive low on space",
+         "The download folder's drive is below the free-space minimum (Settings > "
+         "General). Free up space or lower the minimum - the download continues on "
+         "its own once there's room."),
+        (("Finding the season", "Finding seasons", "Finding episodes"),
+         "This is a season link: the page is being read for its episode list so "
+         "every episode can be queued. A long stay usually means the site is slow - "
+         "give it a minute."),
+        ("Reading page",
+         "The episode's page is being read for the stream addresses and the title. "
+         "It sticks when the site is slow or the connection is rough. If it fails "
+         "here, trying the download again usually does it - the site's weather is "
+         "the usual culprit."),
+        ("Reading protected stream",
+         "This show is DRM-protected: the stream's manifest is being read for its "
+         "picture sizes and its licence details before anything downloads. It "
+         "sticks when the site's connection is having a moment - trying again is "
+         "worth it."),
+        ("Reading the stream list",
+         "The downloader is reading the stream's own list of video and audio "
+         "tracks. A long stay means the manifest server is slow."),
+        ("Choosing streams",
+         "The downloader is picking which video and audio tracks to take (the "
+         "picture size you asked for, the show's own sound). Usually quick; a long "
+         "stay means the manifest server is being slow."),
+        ("Starting the download",
+         "The tracks are chosen - the segment downloads begin now."),
+        ("Downloading (browser DRM)",
+         "Your browser's own Widevine is signing the licence and decrypting this "
+         "stream while it downloads. It's the slowest careful route, and a rough "
+         "patch costs a retry of the whole download, not the episode."),
+        ("Signing the licence",
+         "The licence server is being asked for this episode's decryption keys. It "
+         "sticks when the licence server is having a rough patch - the app waits "
+         "and retries on its own (weather-aware retries help here)."),
+        ("Waiting for the licence server",
+         "The licence server is having a rough patch (its 502 waves). The app is "
+         "waiting for it to settle before asking again - a few minutes here is "
+         "normal, and the row moves on by itself."),
+        ("Getting keys",
+         "The decryption keys are being collected (from the .wvd device file, or "
+         "the banked keys of an earlier grant). If it fails, the device file may be "
+         "missing - the browser route then takes over on its own."),
+        ("Keys granted",
+         "The licence came back with the keys - the stream itself starts "
+         "downloading now."),
+        ("Decrypting",
+         "The downloaded segments are being decrypted with the keys that were "
+         "granted. Quick; if it sticks, the disk is busy with another download."),
+        ("Retrying",
+         "The site refused or dropped something - the app is having another go on "
+         "its own. It keeps trying through the site's weather before calling a "
+         "download failed."),
+        ("Waiting for the CDN",
+         "The CDN refused the connection after a burst of segment requests (a 403 "
+         "wave on a busy edge). The app is letting it cool off for 30 seconds "
+         "before the next attempt - this passes by itself."),
+        ("Waiting for the site to settle",
+         "The site's servers looked busy, so the app is waiting for a calm moment "
+         "before trying again (weather-aware retries). It moves on by itself once "
+         "the site answers briskly."),
+        (("Downloading video ", "Downloading audio "),
+         "The stream's segments are coming down, one by one. The speed comes and "
+         "goes with the site's mood; a long stay on one number means a rough patch "
+         "- the app retries by itself, and the tmp files keep progress if it has to "
+         "start the leg over."),
+        (("Crawling segments video ", "Crawling segments audio "),
+         "Both downloaders lost to the site's weather, so the app is fetching every "
+         "segment in small 256 KB slices instead - the slow steady way that rides "
+         "out a bad connection. Progress keeps across restarts. This is the last "
+         "resort and it takes a while; it has landed episodes nothing else could."),
+        ("Downloading",
+         "The file is coming down. If the speed sits at zero for a long time, the "
+         "site or the connection is having a rough patch - the app retries on its "
+         "own."),
+        ("Merging segments",
+         "All the segments are down - they're being joined into one file. Quick; a "
+         "long stay means the disk is busy."),
+        ("Finishing",
+         "The downloader is writing its final file. A long stay means the disk is "
+         "busy (often the antivirus checking the big new file)."),
+        ("Getting subs",
+         "The subtitles are being fetched separately from the stream - from the "
+         "episode page first, then the stream itself. A miss here still downloads "
+         "the video; the row says so if the subs look incomplete."),
+        ("Muxing",
+         "The video, the audio and any subtitles are being packed into the finished "
+         "file (mkvmerge or ffmpeg). Quick; a long stay means the disk is busy with "
+         "another download."),
+        ("Verifying",
+         "Decode-verify is on: the finished file is being played through by ffmpeg "
+         "in fast-forward, so a file that looks finished but won't play is caught "
+         "before the app says Done. Adds a minute or two."),
+        ("Encoding ",
+         "The finished file is being re-encoded with the settings you chose "
+         "(Settings > Re-encoding). Big files take a while; the GPU does it faster "
+         "when your card supports it."),
+        ("Finding the stream",
+         "The live stream's address is being looked up. It sticks when the station "
+         "hasn't published the stream yet."),
+        ("Recording",
+         "The live stream is being recorded right now. Stop (or right-click > Stop "
+         "recording) ends it and keeps what was recorded."),
+        ("Scheduled",
+         "A live recording waiting for its start time. It begins on its own."),
+        ("Working",
+         "The download is running right now."),
+        (("Done \u2713", "Done"),
+         "Finished - the file is in your download folder. Right-click > Show in "
+         "folder takes you to it."),
+        ("Failed",
+         "It didn't make it this time - the row's text says what went wrong, and "
+         "double-click opens the item's own report. Retrying is free: right-click > "
+         "Retry. Site weather (a busy CDN or licence server) is the usual culprit."),
+        ("Stopped",
+         "You stopped the queue while this was downloading. Right-click > Retry "
+         "picks it up again; a partly-downloaded stream resumes where it left off."),
+        ("Skipped (archive)",
+         "You already have this one - it's in the archive, so the app didn't "
+         "download it again. Re-queue it deliberately to have the app compare the "
+         "site's copy against yours."),
+        ("Skipped (filter)",
+         "The title filter (Settings > General) didn't match this one, so it wasn't "
+         "downloaded."),
+    ) for p in ((prefixes,) if isinstance(prefixes, str) else prefixes))
+
+
+def phase_explain(shown):
+    """Plain words for a queue row's status text - the phase, what usually makes
+    it stick there, what to try. None when the app doesn't name this text."""
+    text = (shown or "").strip()
+    if not text:
+        return None
+    for prefix, words in PHASE_EXPLAIN:
+        if text == prefix or (len(prefix) > 4 and text.startswith(prefix)):
+            return words
+    return None
+
+
+def explain_row_text(status_key, shown, log_lines):
+    """The full 'Why is it doing this?' answer: plain words for the phase, then
+    the item's own recent log lines (the tail - the freshest 30). |status_key| is
+    the item's underlying state (Working/Failed/Done...), |shown| the row's own
+    text; the row's text is tried first because it's the most specific."""
+    para = phase_explain(shown) or phase_explain(status_key) or (
+        'Royal Ripper says this row is "%s" - that\'s not one of its usual '
+        "phrases, so its own log below says what it's actually doing."
+        % (shown or status_key or "unknown"))
+    return para, [l for l in (log_lines or []) if str(l).strip()][-30:]
+
+
 def run_nm3u8_captured(args, on_text, on_pct, set_proc, on_tracks=None):
     """Run N_m3u8DL-RE with its output captured instead of in its own console window.
     The window hides progress and errors (a protected-stream run died mid-download with
@@ -11671,12 +11836,47 @@ class App:
         m.add_command(label="Remove from list", state="disabled" if item["status"] in ("Working", "Recording") else "normal",
                       command=self.remove_selected)
         m.add_command(label="Copy link", command=lambda: (self.root.clipboard_clear(), self.root.clipboard_append(item["url"])))
+        m.add_command(label="Why is it doing this?", command=lambda: self._explain_row(iid))
         m.add_command(label="Make a report for this item", state="normal" if item.get("log") else "disabled",
                       command=lambda: self.report_item(iid))
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
             m.grab_release()
+
+    def _explain_row(self, iid):
+        """Right-click > 'Why is it doing this?': the phase in plain words, then
+        the item's own log lines. Running rows read the worker's live log (the
+        item holds the list while it runs); finished rows read the final one."""
+        item = self.items.get(iid)
+        if not item:
+            return
+        shown = self.tree.set(iid, "status") if self.tree.exists(iid) \
+            else item.get("shown") or item.get("status") or ""
+        para, lines = explain_row_text(item.get("status") or "", shown, item.get("log"))
+        win = tk.Toplevel(self.root)
+        win.title("Why is it doing this?")
+        win.transient(self.root)
+        ttk.Label(win, wraplength=520, justify="left", font=("Segoe UI", 10, "bold"),
+                  text=(item.get("title") or item["url"])).pack(anchor="w", padx=14, pady=(14, 2))
+        ttk.Label(win, wraplength=520, justify="left", foreground="#555",
+                  text='the row says "%s"' % shown).pack(anchor="w", padx=14, pady=2)
+        ttk.Label(win, wraplength=520, justify="left", text=para).pack(anchor="w", padx=14, pady=6)
+        if lines:
+            ttk.Label(win, wraplength=520, justify="left", foreground="#888",
+                      text="What it logged for this item (latest %d):" % len(lines)
+                      ).pack(anchor="w", padx=14, pady=(6, 2))
+            box = tk.Text(win, height=min(14, max(4, len(lines))), width=76, wrap="none",
+                          font=("Consolas", 9))
+            box.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+            box.insert("1.0", "\n".join(lines))
+            box.configure(state="disabled")
+        else:
+            ttk.Label(win, wraplength=520, justify="left", foreground="#888",
+                      text="It hasn't started yet, so nothing is logged for it."
+                      ).pack(anchor="w", padx=14, pady=4)
+        ttk.Button(win, text="Close", command=win.destroy).pack(pady=(2, 12))
+        win.lift()
 
     def _retry_one(self, iid):
         it = self.items.get(iid)
@@ -12462,6 +12662,7 @@ class App:
             label = None
             self.item_lines = []
             self.item_log = ["%s  %s" % (time.strftime("%H:%M:%S"), item["url"])]
+            item["log"] = self.item_log  # live: the row menu reads it while it runs
             item.pop("sub_warn", None)
             item["files"] = []
             item["infos"] = []
