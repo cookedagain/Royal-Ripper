@@ -6183,6 +6183,119 @@ def decode_verified(path, ff=None, ffprobe=None, timeout=None, stop=None):
             pass
 
 
+# ---- the site-changed detector: stream memory, not filename memory -----------------
+# Re-queueing an episode the archive already has is a deliberate act, so the app
+# downloads it again and compares content instead of refusing: same size, length and
+# streams means the site's copy is identical and yours is kept; anything else and the
+# app says exactly what changed and asks. Every finished download records its
+# fingerprint in history, so the compare knows what this episode was when it landed.
+
+def media_fingerprint(path, ohash=None):
+    """What the site delivered, content-wise - a download's identity without decoding
+    it: duration, the streams' codecs and shape, the file size. The packet hash rides
+    along only when decode-verify ran (it needs that same pass).
+    -> the fingerprint dict, or None when the file can't be read."""
+    d = probe_media(path)
+    if not (d and os.path.isfile(path)):
+        return None
+    streams = d.get("streams") or []
+    try:
+        dur = round(float((d.get("format") or {}).get("duration") or 0), 1)
+    except (TypeError, ValueError):
+        dur = 0
+    fp = {"duration": dur, "size": os.path.getsize(path)}
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if v:
+        fp["video"] = {"codec": v.get("codec_name"), "w": v.get("width"), "h": v.get("height")}
+    if a:
+        fp["audio"] = {"codec": a.get("codec_name"), "rate": a.get("sample_rate")}
+    if ohash:
+        fp["ohash"] = ohash
+    return fp
+
+
+def ohash_from_streamhash(lines):
+    """The video+audio packet hashes a decode-verify pass collected, as one stable
+    string - None when there are none (decode-verify didn't run). Subtitle streams
+    aren't hashed: they follow the language settings, not the site."""
+    keep = []
+    for l in lines or []:
+        idx, kind, h = (l.split(",") + ["", ""])[:3]
+        if kind in ("v", "a"):
+            keep.append("%s%s=%s" % (idx, kind, h))
+    return " ".join(keep) or None
+
+
+def fingerprints_match(new, old):
+    """Same download? Size, length and the streams' shape must agree - and the packet
+    hash too, when both copies carry one (decode-verify ran for both)."""
+    if not new or not old:
+        return False
+    for k in ("duration", "size", "video", "audio"):
+        if new.get(k) != old.get(k):
+            return False
+    return not (new.get("ohash") and old.get("ohash") and new["ohash"] != old["ohash"])
+
+
+def _fp_len(dur):
+    m, s = divmod(int(dur or 0), 60)
+    return "%d:%02d" % (m, s) if m else "%ss" % int(dur or 0)
+
+
+def _fp_shape(v):
+    return "%dp %s" % (v.get("h") or 0, v.get("codec") or "unknown") if v else "no picture"
+
+
+def fingerprint_why(new, old):
+    """Plain words for what changed between the copy you had and the site's new one."""
+    bits = []
+    if new and old:
+        if new.get("duration") != old.get("duration"):
+            bits.append("it runs %s now (was %s)" % (_fp_len(new.get("duration")),
+                                                     _fp_len(old.get("duration"))))
+        if new.get("video") != old.get("video"):
+            bits.append("the picture is %s now (was %s)" % (_fp_shape(new.get("video")),
+                                                            _fp_shape(old.get("video"))))
+        if new.get("audio") != old.get("audio"):
+            bits.append("the sound changed")
+        if new.get("size") != old.get("size"):
+            bits.append("the file size changed (%s MB vs %s MB)" % (
+                round((new.get("size") or 0) / 1e6, 1), round((old.get("size") or 0) / 1e6, 1)))
+        elif not bits and new.get("ohash") and old.get("ohash") and new["ohash"] != old["ohash"]:
+            bits.append("same shape, different bytes")
+    return " and ".join(bits) if bits else "the streams changed"
+
+
+def site_tagged_path(final, tag):
+    """Where the site's copy is filed when both copies are kept: beside the old one,
+    with the service's name on it ('Ep 1 (TVNZ+).mp4'), numbered when taken."""
+    stem, ext = os.path.splitext(final)
+    out = "%s (%s)%s" % (stem, tag, ext)
+    n = 2
+    while os.path.exists(out):
+        out = "%s (%s %d)%s" % (stem, tag, n, ext)
+        n += 1
+    return out
+
+
+def stored_fingerprint(history, item, aid, log=lambda t: None):
+    """What the archive's copy of this episode was when it landed: the newest history
+    entry for the same archive id (or the same address) that carries a fingerprint -
+    and for entries from before fingerprints existed, the file's fingerprint read
+    fresh off the disk. None when there's nothing to compare against."""
+    for e in reversed(list(history or [])):
+        if e.get("aid") != aid and e.get("url") != item["url"]:
+            continue
+        if e.get("fingerprint"):
+            return e["fingerprint"]
+        f = (e.get("files") or [None])[0]
+        if f and os.path.isfile(f):
+            log("No stored fingerprint for the old copy - reading it off the file.")
+            return media_fingerprint(f)
+    return None
+
+
 def _nz_text_tracks(subs, default_lang="en"):
     """A captions list in any of the shapes the sites use -> the {src, srclang, label}
     entries fetch_text_tracks() saves as subtitle files."""
@@ -10356,6 +10469,20 @@ class App:
             self.tree.set(iid, "status", "Cancelled")
 
     # ---- after a file is saved
+    def _fingerprint_item(self, item):
+        """The download's content fingerprint, taken while the worker is here - the
+        site-changed compare needs to know what this episode was when it landed.
+        Never raises."""
+        try:
+            f = next((f for f in item.get("files") or []
+                      if f and os.path.splitext(f)[1].lower() in MEDIA_EXTS and os.path.isfile(f)), None)
+            if f:
+                fp = media_fingerprint(f, ohash_from_streamhash(item.get("streamhash")))
+                if fp:
+                    item["fingerprint"] = fp
+        except Exception:
+            pass
+
     def _finished_file(self, iid, item, title=None):
         """History entry for a finished download (runs on the window's thread)."""
         files = [f for f in item.get("files") or [] if os.path.exists(f)]
@@ -10366,6 +10493,9 @@ class App:
                  "site": canonical_site(url_host(item["url"])).replace("www.", ""), "files": files}
         if item.get("decoded"):
             entry["verified"] = True  # the decode-verify pass gave it the all-clear
+        if item.get("fingerprint"):
+            entry["fingerprint"] = item["fingerprint"]  # what the site delivered, content-wise
+            entry["aid"] = archive_id((item.get("infos") or [{}])[0])
         add_history(entry)
         self.history = getattr(self, "history", [])
         self.history.append(entry)
@@ -11491,6 +11621,8 @@ class App:
                           ("yt-dlp", "ffmpeg", "N_m3u8DL-RE", "aria2c")}
             if item.get("expires"):
                 j["expires"] = item["expires"]
+            if item.get("streamhash"):
+                j["streamhash"] = item["streamhash"]  # per-stream packet hashes (decode-verify ran)
             j["files"] = [{"name": os.path.basename(f), "size": os.path.getsize(f),
                            "sha256": _sha256_file(f)} for f in files]
             stem = os.path.splitext(os.path.basename(files[0]))[0]
@@ -11530,6 +11662,69 @@ class App:
             return "Failed", "The file doesn't decode cleanly - the download failed late."
         item["decoded"] = True
         return "Done", "Done \u2713 (decode-verified)"
+
+    # ---- the site-changed compare
+    def _site_changed_resolve(self, iid, item, info, final, new_final, work, tag):
+        """The compare verdict. Identical: the new copy is dropped, the row says the old
+        one was kept, nothing is recorded twice. Changed: the user chooses - keep both
+        (the site's copy filed beside yours under the service's name), replace (the old
+        copy moved into a .old folder one level deep), or keep theirs.
+        -> (result, errors, label), or the path to publish when the new copy won."""
+        old_fp = item.get("site_compare")
+        new_fp = media_fingerprint(new_final, ohash_from_streamhash(item.get("streamhash")))
+        if new_fp and fingerprints_match(new_fp, old_fp):
+            self.log("The site's copy is the same as the one you have (same size, length and streams).")
+            shutil.rmtree(work, ignore_errors=True)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+            return "Done", 0, "Done \u2713 - the site's copy is identical; kept the copy you had"
+        why = fingerprint_why(new_fp, old_fp)
+        ans, done = {}, threading.Event()
+        self.ui(lambda: self._ask_site_changed(item.get("title") or os.path.basename(final), why,
+                                               old_fp, new_fp, ans, done))
+        while not done.wait(0.5):
+            if self.stop_flag:
+                break  # the run stopped: nothing gets lost - the new copy is kept
+        choice = ans.get("choice") if done.is_set() else "both"
+        if choice == "mine":
+            shutil.rmtree(work, ignore_errors=True)
+            self.log("Kept your copy; the site's copy was different (%s)." % why)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+            return "Done", 0, "Done \u2713 - the site's copy changed; kept yours"
+        if choice == "replace":
+            old_dir = os.path.join(os.path.dirname(final), ".old")
+            os.makedirs(old_dir, exist_ok=True)
+            shutil.move(final, os.path.join(old_dir, os.path.basename(final)))
+            shutil.move(new_final, final)
+            self.log("Replaced your copy - the old one is kept in .old\\%s." % os.path.basename(final))
+        else:  # keep both
+            final = site_tagged_path(final, tag)
+            shutil.move(new_final, final)
+            self.log("Kept both - the site's copy saved as %s." % os.path.basename(final))
+        return final
+
+    def _ask_site_changed(self, title, why, old_fp, new_fp, ans, done):
+        win = tk.Toplevel(self.root)
+        win.title("The site's copy changed")
+        win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, wraplength=460, justify="left", font=("Segoe UI", 10, "bold"),
+                  text=title).pack(anchor="w", padx=14, pady=(14, 4))
+        ttk.Label(win, wraplength=460, justify="left", text=(
+            "You already have this one, and the site's new copy is different: %s.\n\n"
+            "Keep both files, replace your copy with the site's new one, or keep yours "
+            "as it is?" % why)).pack(anchor="w", padx=14, pady=4)
+
+        def pick(choice):
+            ans.update(choice=choice)
+            win.destroy()
+            done.set()
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=14, pady=(6, 14))
+        ttk.Button(b, text="Keep both", command=lambda: pick("both")).pack(side="left")
+        ttk.Button(b, text="Replace mine", command=lambda: pick("replace")).pack(side="left", padx=6)
+        ttk.Button(b, text="Keep mine", command=lambda: pick("mine")).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", lambda: pick("mine"))
+        win.lift()
 
     def _summary(self):
         if hasattr(self, "root"):
@@ -12051,6 +12246,8 @@ class App:
                     result, label = self._decode_verify(iid, item, label)
                 if result == "Done":
                     self._write_receipt(item)
+                if result == "Done":
+                    self._fingerprint_item(item)  # what the site delivered, for the site-changed compare
             except Exception as e:  # e.g. the save folder's drive was unplugged
                 self.log("Couldn't download %s: %s" % (item["url"], e))
                 if is_virus_block(e):
@@ -12567,11 +12764,18 @@ class App:
             item["expires"] = exp
             self.log("Available until %s." % time.strftime("%a %d %b %Y", time.localtime(exp)))
         aid = archive_id(info)
+        item["site_compare"] = None  # reset per episode: a season page loops through here
         if o["archive"] and aid and in_archive(aid):
-            self.log("Already downloaded (in archive.txt): " + title)
-            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
-            return "Done", 0, "Skipped (archive)"
-        if os.path.exists(final):
+            old_fp = None if o.get("watch") else stored_fingerprint(
+                getattr(self, "history", []), item, aid, self.log)
+            if not old_fp:
+                self.log("Already downloaded (in archive.txt): " + title)
+                item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+                return "Done", 0, "Skipped (archive)"
+            item["site_compare"] = old_fp
+            self.log("Already in the archive - downloading again to compare "
+                     "(the site may have changed this one).")
+        if not item["site_compare"] and os.path.exists(final):
             self.log("Already downloaded: " + final)
             item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
             return "Done", 0
@@ -12927,19 +13131,29 @@ class App:
         os.makedirs(os.path.dirname(final) or ".", exist_ok=True)
         tracks = media[:1] + [m for m in media[1:] if m.lower().endswith(AUDIO_EXTS)]
         mkvmerge = tool_path("mkvmerge") if o.get("use_mkvmerge", True) and final.lower().endswith(".mkv") else None
+        new_final = final
+        if item.get("site_compare"):
+            # the old copy must not be touched before the verdict: the new one is muxed
+            # inside the work dir and only moves out once the compare has had its say
+            new_final = os.path.join(work, os.path.basename(final))
         try:
             if mkvmerge:
                 try:
-                    mux_mkvmerge(mkvmerge, tracks, subs, final, meta)
+                    mux_mkvmerge(mkvmerge, tracks, subs, new_final, meta)
                     self.log("Muxed with mkvmerge")
                 except RuntimeError as e:
                     self.log("%s - using ffmpeg instead" % e)
-                    mux_pack(ffmpeg, tracks, subs, final, meta)
+                    mux_pack(ffmpeg, tracks, subs, new_final, meta)
             else:
-                mux_pack(ffmpeg, tracks, subs, final, meta)
+                mux_pack(ffmpeg, tracks, subs, new_final, meta)
         except RuntimeError as e:
             self.log(str(e))
             return "Failed", 1
+        if item.get("site_compare"):
+            verdict = self._site_changed_resolve(iid, item, info, final, new_final, work, r["name"])
+            if not isinstance(verdict, str):
+                return verdict  # identical or kept mine: nothing more to publish
+            final = verdict  # the site's new copy is the one being published
         self.log("Saved %s%s" % (final, " with %d subtitle track(s)" % len(subs) if subs else ""))
         item["files"] = [final]
         item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or url)]
@@ -12951,7 +13165,7 @@ class App:
             os.rmdir(os.path.join(o["outdir"], WORK_DIR))
         except OSError:
             pass
-        if o["archive"] and aid:
+        if o["archive"] and aid and not item.get("site_compare"):
             try:
                 with open(ARCHIVE_FILE, "a", encoding="utf-8") as f:
                     f.write(aid + "\n")
