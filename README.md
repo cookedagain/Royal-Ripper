@@ -27,6 +27,7 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 **Coming from the Rip Pack?** This is the same app, renamed. See [New in 1.0.8](#new-in-108) below.
 
 **Contents:**
+[New in 1.4.0](#new-in-140) ·
 [New in 1.3.2](#new-in-132) ·
 [New in 1.3.1](#new-in-131) ·
 [New in 1.2.3](#new-in-123) ·
@@ -58,6 +59,66 @@ The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria
 [Plugins](#plugins-tab) ·
 [Test channels](#test-channels) ·
 [Problems](#problems)
+
+## New in 1.4.0
+
+- **The site's weather is timed, and busy patches are waited out.** Before and during a
+  download the app asks the site's servers how briskly they're answering, and a rough
+  patch is waited out instead of failed: the row says "Waiting for the site to settle
+  (try 2)" while it waits, and the download carries on by itself once the site answers
+  briskly again. On by default (Settings > General) - untick "Weather-aware retries"
+  for the old behaviour.
+- **Tools > "Site status ..."** - one cheap probe per service before you queue a night's
+  worth of downloads: each site's own servers, asked politely, with TVNZ+ also getting
+  its NZ connection asked (the tunnel is the usual culprit there). Complements
+  "Test all channels": that one signs in and checks quality, this one just asks whether
+  the servers are answering at all.
+- **"The site changed this episode."** Re-queue an episode you already have (right-click
+  > Retry on a skipped row) and the app compares the site's copy against yours - size,
+  length, picture size and sound, plus a hash of the decoded stream when decode-verify
+  has run. Identical, and it says so and keeps your copy; changed, and a dialog offers
+  keep-both (the site's copy lands next to yours, tagged "(Site)"), replace (your old
+  file moves into a `.old` folder beside it) or keep-mine. Stop while it's asking and
+  both stay.
+- **Audio description as a choice.** Settings > General has an "Audio description" tick
+  (off by default). With it on, a download prefers the show's audio-described track when
+  the site carries one, and keeps the described mix instead of dropping it; when the
+  site has none, the show's own sound is used as always.
+- **Decode-verify: the finished file plays all the way through before the app says
+  Done.** Tick "Decode-verify every download" in Settings > General and ffmpeg plays
+  each finished file through in fast-forward, so a file that looks finished but won't
+  play is caught and retried instead of shipped. The row passes "Verifying" and lands
+  "Done ✓ (decode-verified)". It adds a minute or two per download, so it starts off.
+- **Download receipts.** Tick "Download receipts" in Settings > General and every
+  download leaves a plain-text receipt in a `receipts` folder beside the app: the
+  address, when it ran, what landed, each file's size and its SHA-256 - the honest
+  paper trail for "did last night's batch really come down?".
+- **The brute inside: a third way down when both downloaders lose to the weather.**
+  When the device route and the hosted route have both lost to the site's weather, the
+  app now crawls every segment in small 256 KB slices - short-lived requests that ride
+  out a bad connection, with progress that survives a restart. The row says "Both
+  downloaders lost to the site's weather - trying the slow steady way", then counts
+  the crawl out: "Crawling segments video 12/230 (5%)". It never signs a licence
+  itself - the keys the other routes banked do the decrypt - and it has already landed
+  episodes nothing else could.
+- **Right-click any queue row > "Why is it doing this?"** The house specialty, made
+  interactive: a plain-words paragraph for whatever the row is in - what the phase is,
+  what usually makes it stick there, what to try - followed by that item's own log
+  lines. Works on queued, running and finished rows alike.
+- **The watch list waits for the air date.** ThreeNow's catalogue dates every episode,
+  so a watch check now holds an episode dated ahead instead of queueing a download the
+  site can't serve yet: the watch tab shows "next airs Sun 20 Dec" while it waits, and
+  the first check after that date queues it (the daily check stays the engine; a
+  premiere evening missed while the app was shut gets one catch-up check on next
+  start). It never queues before the site says the episode is available.
+- **Tools > "App checkup ..."** - the mechanic's report on the machine, read-only:
+  the tools present and actually runnable, the sign-ins per site, the sites' servers,
+  the NZ connection, room on the drive against the free-space minimum, the download
+  folder taking a write, the settings file still reading, and the app's own update
+  state - each line an OK / NOTE / FIX in plain words, with a Copy report button that
+  scrubs emails, tokens and your user name first. It only looks; "Check the
+  installation" stays the one that mends.
+- The offline suite stands at 469 green - 96 more tests than 1.3.2 shipped with.
 
 ## New in 1.3.2
 
