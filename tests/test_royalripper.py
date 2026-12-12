@@ -6274,6 +6274,71 @@ class SliceCrawlTests(unittest.TestCase):
         self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
 
 
+class ExplainRowTests(unittest.TestCase):
+    """'Why is it doing this?': every phase the queue rows show has plain words,
+    an unknown phrase falls back honestly, and the item's own log lines ride
+    along - the worker's live log while it runs, the final one when it's done."""
+
+    KNOWN = ("Queued", "Starting", "Working", "Reading page", "Reading protected stream",
+             "Choosing streams", "Reading the stream list", "Starting the download",
+             "Downloading", "Downloading (browser DRM)", "Signing the licence",
+             "Waiting for the licence server", "Getting keys", "Keys granted",
+             "Decrypting", "Retrying", "Waiting for the CDN", "Getting subs",
+             "Muxing", "Verifying", "Finding the stream", "Recording", "Scheduled",
+             "Merging segments", "Finishing", "Waiting - drive low on space",
+             "Finding the season", "Finding seasons", "Finding episodes",
+             "Downloading video 3/230", "Downloading audio 12/457",
+             "Crawling segments video 3/230", "Crawling segments audio 12/457",
+             "Waiting for the site to settle (try 2)", "Recording 5/30 min",
+             "Encoding 40% (2/3)",
+             "Done \u2713", "Done \u2713 (decode-verified)",
+             "Done \u2713 - the site's copy is identical; kept the copy you had",
+             "Failed", "Stopped", "Skipped (archive)", "Skipped (filter)")
+
+    def test_every_phase_the_rows_show_maps(self):
+        for text in self.KNOWN:
+            words = rr.phase_explain(text)
+            self.assertTrue(words, "no plain words for %r" % text)
+            self.assertNotIn("None", words)  # honest paragraphs, not placeholders
+
+    def test_an_unknown_phrase_falls_back_honestly(self):
+        self.assertIsNone(rr.phase_explain("Mystery phase"))
+        self.assertIsNone(rr.phase_explain(""))
+        para, _lines = rr.explain_row_text("Mystery", "Mystery phase", [])
+        self.assertIn("Mystery phase", para)  # the raw text, named as-is
+        self.assertIn("log", para.lower())
+        # an unknown row text with a known state word still gets real words
+        para, _lines = rr.explain_row_text("Working", "Mystery phase", [])
+        self.assertIn("running", para)
+
+    def test_a_failed_row_explains_via_its_state_word(self):
+        """Failed rows show free-text reasons ('HTTP Error 404 - ...'), which no
+        table entry matches - the item's own state word carries the answer."""
+        para, _lines = rr.explain_row_text("Failed", "HTTP Error 404 - double-click "
+                                           "for a report", [])
+        self.assertIn("Retry", para)
+        self.assertNotIn("404", para)
+
+    def test_the_log_tail_is_the_items_own_lines(self):
+        para, lines = rr.explain_row_text("Working", "Downloading video 3/230",
+                                          ["old line", "12:00:01  segment 3 done"])
+        self.assertIn("segments are coming down", para)
+        self.assertEqual(lines, ["old line", "12:00:01  segment 3 done"])
+        big = ["line %d" % n for n in range(50)]
+        _para, tail = rr.explain_row_text("Working", "Downloading", big)
+        self.assertEqual(tail, big[-30:])  # the freshest 30, not the first
+        self.assertEqual(rr.explain_row_text("Queued", "Queued", None)[1], [])
+
+    def test_the_menu_offers_it_always_enabled(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('label="Why is it doing this?"', src)
+        menu_at = src.index('label="Why is it doing this?"')
+        self.assertNotIn("state=", src[menu_at:menu_at + 120])  # never greyed out
+        self.assertIn('item["log"] = self.item_log  # live: the row menu reads it '
+                      "while it runs", src)  # running rows read the worker's live log
+
+
 class SiteStatusTests(unittest.TestCase):
     """The site status panel: each service asked politely (one cheap probe, the
     same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
