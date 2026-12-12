@@ -6059,6 +6059,221 @@ class AudioDescriptionTests(unittest.TestCase):
         self.assertIn('text="Prefer the audio-description track when a show has one"', src)
 
 
+class SliceResp:
+    """A fake ranged response: status, headers, and a body served in reads."""
+
+    def __init__(self, status, headers, body):
+        self.status = status
+        self.headers = headers
+        self.body = body
+
+    def read(self, n):
+        out, self.body = self.body[:n], self.body[n:]
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class SliceCrawlTests(unittest.TestCase):
+    """The slice crawler: when both downloader routes lost to the site's weather,
+    the 256 KiB slice crawl that landed Taskmaster NZ S07E10 runs as a route of
+    its own - the keys those routes banked do the decrypt, and the row says
+    exactly what is crawling."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="slicecrawl-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.work = os.path.join(self.tmp, "work")
+        os.makedirs(self.work)
+
+    def _patch(self, name, value):
+        self.addCleanup(setattr, rr, name, getattr(rr, name))
+        setattr(rr, name, value)
+
+    def _keys_file(self, kids):
+        p = os.path.join(self.tmp, "keys.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({k: {"key": "ab" * 16} for k in kids}, f)
+        self._patch("_keys_cache_file", lambda: p)
+
+    def _ffmpeg(self):
+        """A fake decrypt: writes the merged file, remembers the argument list."""
+        self._patch("tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None)
+        runs = []
+
+        def run(args, **kw):
+            runs.append(args)
+            with open(args[-1], "wb") as f:
+                f.write(b"merged-video-bytes" * 256)  # over the 4 KB floor
+            return SimpleNamespace(returncode=0, stderr="")
+        self._patch("subprocess", SimpleNamespace(run=run))
+        return runs
+
+    def _server(self, seg=b"x" * 300, init=None, cut=0, ignore_range=False):
+        """A fake CDN: init URLs serve the encrypted init, every other URL serves
+        |seg| in 206 slices. |cut|: the first slice of each segment stops early,
+        the way the tunnel's cuts did, so the open-ended confirm has to finish it.
+        |ignore_range|: the server answers 200 with the whole body, the way a
+        cache-fronted CDN does when it pretends there was no Range header."""
+        inits = _mk_init() if init is None else init
+        served = []
+
+        def site(req, timeout=None, *a, **kw):
+            url = req.full_url
+            rng = req.headers.get("Range") or ""
+            body = inits if "init.m4f" in url else seg
+            served.append((url, rng))
+            if ignore_range or not rng.startswith("bytes="):
+                return SliceResp(200, {}, body)
+            a = int(rng[6:].split("-")[0])
+            if a >= len(body):
+                raise urllib.error.HTTPError(url, 416, "past the end", {},
+                                             io.BytesIO(b""))
+            piece = body[a:a + rr.CRAWL_CHUNK]
+            if cut and a == 0 and len(piece) > cut:
+                piece = piece[:cut]  # the cut lands mid-slice
+            return SliceResp(206, {"Content-Range": "bytes %d-%d/%d"
+                                   % (a, a + len(piece) - 1, len(body))}, piece)
+        site.served = served
+        self._patch("open_site", site)
+        self._patch("_segment_retry_wait", lambda e: 0)
+        return site
+
+    def test_a_small_segment_lands_in_one_slice(self):
+        site = self._server(seg=b"0123456789")
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg1.m4f", "https://cdn/", dst))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), b"0123456789")
+        self.assertFalse(os.path.exists(dst + ".part"))  # the scratch is spent
+        self.assertEqual([r for _u, r in site.served], ["bytes=0-%d" % (rr.CRAWL_CHUNK - 1)])
+
+    def test_a_cut_mid_slice_is_banked_and_confirmed(self):
+        """The proof the whole feature rides on: a long transfer cut banks what it
+        delivered, an open-ended confirm finishes the rest, and a 416 says the
+        part already holds the whole segment."""
+        seg = b"y" * 300
+        site = self._server(seg=seg, cut=100)
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg2.m4f", "https://cdn/", dst))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), seg)
+        self.assertEqual([r for _u, r in site.served],
+                         ["bytes=0-%d" % (rr.CRAWL_CHUNK - 1),  # the cut
+                          "bytes=100-",  # the open-ended confirm
+                          "bytes=300-%d" % (rr.CRAWL_CHUNK + 299)])  # 416: all here
+
+    def test_a_part_file_resumes_its_segment(self):
+        part = os.path.join(self.tmp, "seg.m4s.part")
+        with open(part, "wb") as f:
+            f.write(b"head-")
+        site = self._server(seg=b"head-and-tail")
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg3.m4f", "https://cdn/", dst))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), b"head-and-tail")
+        self.assertEqual(site.served[0][1], "bytes=5-%d" % (rr.CRAWL_CHUNK + 4))
+
+    def test_a_server_that_ignores_the_range_restarts_the_part(self):
+        part = os.path.join(self.tmp, "seg.m4s.part")
+        with open(part, "wb") as f:
+            f.write(b"stale-bytes")
+        self._server(seg=b"fresh", ignore_range=True)
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg4.m4f", "https://cdn/", dst))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), b"fresh")
+
+    def test_a_416_on_a_fresh_part_still_finishes(self):
+        """A 416 with nothing banked: the resource is empty - an empty segment file
+        keeps the concat honest rather than failing the crawl."""
+        self._server(seg=b"")
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg5.m4f", "https://cdn/", dst))
+        self.assertTrue(os.path.isfile(dst))
+
+    def test_a_stop_between_slices_stops(self):
+        self._server(seg=b"z" * 300, cut=100)
+        dst = os.path.join(self.tmp, "seg.m4s")
+        self.assertFalse(rr._fetch_slice("https://cdn/v/seg6.m4f", "https://cdn/", dst,
+                                         should_stop=lambda: True))
+        self.assertFalse(os.path.exists(dst))  # the part waits for the next run
+
+    def test_the_crawl_lands_the_episode(self):
+        site = self._server()
+        self._keys_file([KID.hex()])
+        runs = self._ffmpeg()
+        rows, logs = [], []
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+                              log=logs.append, status=lambda t, **kw: rows.append((t, kw.get("pct"))))
+        merged = os.path.join(self.work, "video.mp4")
+        self.assertEqual(got, [merged])
+        self.assertTrue(os.path.isfile(merged))
+        args = runs[0]
+        self.assertEqual(args.count("-decryption_key"), 2)  # one per encrypted input
+        self.assertEqual(args[args.index("-decryption_key") + 1], "ab" * 16)
+        self.assertIn("Both downloaders lost to the site's weather - trying the "
+                      "slow steady way.", logs)
+        self.assertIn("The slice crawler landed it: 30 video and 30 audio segments, "
+                      "decrypted with the banked keys.", logs)
+        self.assertEqual(rows[0], ("Crawling segments video 0/30", "0.0%"))
+        self.assertIn(("Crawling segments video 30/30", "50.0%"), rows)
+        self.assertEqual([r for r, _p in rows if r.startswith("Crawling segments audio")][0],
+                         "Crawling segments audio 0/30")
+        self.assertEqual(rows[-1], ("Crawling segments audio 30/30", "100.0%"))
+        self.assertFalse(os.path.isdir(os.path.join(self.work, "crawl")))  # scratch spent
+        self.assertGreater(len(site.served), 60)  # every segment was really fetched
+
+    def test_no_banked_keys_skips_honestly(self):
+        self._server()
+        self._keys_file([])  # nothing banked: the crawler can't decrypt
+        self._ffmpeg()  # tool_path must answer, or the ffmpeg skip fires first
+        logs = []
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+                              log=logs.append)
+        self.assertIsNone(got)
+        self.assertIn("No keys banked for the slice crawler", "".join(logs))
+        self.assertFalse(any("Both downloaders lost" in t for t in logs))
+
+    def test_a_clear_stream_crawls_without_keys(self):
+        """A stream with no tenc box (a clear manifest) needs no keys - the crawl
+        still runs, the merge just carries no -decryption_key."""
+        self._server(init=b"not-an-mp4-init")  # _init_track raises: treated as clear
+        self._keys_file([])
+        runs = self._ffmpeg()
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+                              log=lambda t: None)
+        self.assertEqual(got, [os.path.join(self.work, "video.mp4")])
+        self.assertNotIn("-decryption_key", runs[0])
+
+    def test_a_lost_segment_fails_the_crawl_honestly(self):
+        def dying(req, timeout=None, *a, **kw):
+            raise urllib.error.URLError("connection reset")
+        self._server()
+        self._keys_file([KID.hex()])
+        self._ffmpeg()
+        self._patch("open_site", dying)
+        logs = []
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+                              log=logs.append)
+        self.assertIsNone(got)
+        self.assertIn("couldn't read the video stream's init segment", "".join(logs))
+
+    def test_the_route_is_third_after_both_downloader_routes(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn("got = _slice_crawl(manifest, mpd_text, url, work, best=best", src)
+        self.assertIn('self._journal_note(item, route="slice crawler")', src)
+        keep = src.index("keeping N_m3u8DL-RE's download")
+        crawl = src.index("got = _slice_crawl(")
+        refused = src.index('if not media:\n            return "Failed", 1')
+        self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
+
+
 class SiteStatusTests(unittest.TestCase):
     """The site status panel: each service asked politely (one cheap probe, the
     same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
