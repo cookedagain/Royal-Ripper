@@ -6001,6 +6001,64 @@ class SiteChangedTests(unittest.TestCase):
         self.assertIn('and not item.get("site_compare")', src)  # no duplicate archive line
 
 
+class AudioDescriptionTests(unittest.TestCase):
+    """Audio description as a choice: FIX 7 hard-dropped the description track because
+    it once got muxed in by mistake; the preference flips that - when it's on, the
+    described track is the one you get."""
+
+    def _args(self, o, cap=1080):
+        return rr.nm_protected_args("nm", "https://host/manifest.mpd", os.getcwd(), o,
+                                    heights=(720, 1080), cap=cap)
+
+    def test_the_device_route_drops_the_description_track_by_default(self):
+        args = self._args({})
+        self.assertIn("--drop-audio", args)
+        self.assertEqual(args[args.index("--drop-audio") + 1], "role=description:for=all")
+
+    def test_the_drop_shape_survives_the_quality_cap(self):
+        args = self._args({"quality": "720p"}, cap=720)
+        self.assertEqual(args[args.index("--drop-video") + 1], "res=x(1080):for=all")
+        self.assertEqual(args[args.index("--drop-audio") + 1], "role=description:for=all")
+
+    def test_the_preference_leaves_the_description_track_in(self):
+        self.assertNotIn("--drop-audio", self._args({"audiodesc": True}))
+        self.assertIs(rr.DEFAULTS["audiodesc"], False)  # sighted users keep today's behaviour
+
+    def _tracks(self, desc_first=True):
+        main = {"role": "", "reps": [("a1", 0, 128000)]}
+        desc = {"role": "description", "reps": [("a2", 0, 64000)]}
+        return [desc, main] if desc_first else [main, desc]
+
+    def test_the_hosted_picker_keeps_the_main_sound_by_default(self):
+        logs = []
+        t = rr.pick_audio_track(self._tracks(), log=logs.append)
+        self.assertEqual(t["role"], "")  # the show's own sound, wherever it is listed
+        self.assertEqual(logs, [])
+
+    def test_the_preference_picks_the_description_track(self):
+        logs = []
+        t = rr.pick_audio_track(self._tracks(), prefer_ad=True, log=logs.append)
+        self.assertEqual(t["role"], "description")
+        self.assertIn("you asked for described audio", logs[0])
+
+    def test_the_preference_falls_back_when_there_is_none(self):
+        logs = []
+        t = rr.pick_audio_track([{"role": "", "reps": [("a1", 0, 128000)]}],
+                                prefer_ad=True, log=logs.append)
+        self.assertEqual(t["role"], "")  # the main sound, as promised
+        self.assertIn("No audio-description track", logs[0])
+
+    def test_a_description_only_manifest_still_gets_sound(self):
+        desc_only = [{"role": "description", "reps": [("a", 0, 1)]}]
+        self.assertEqual(rr.pick_audio_track(desc_only)["role"], "description")
+
+    def test_the_preference_is_wired_through(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('"prefer_ad": bool(o.get("audiodesc"))', src)
+        self.assertIn('text="Prefer the audio-description track when a show has one"', src)
+
+
 class SiteStatusTests(unittest.TestCase):
     """The site status panel: each service asked politely (one cheap probe, the
     same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
