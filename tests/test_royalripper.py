@@ -6274,6 +6274,169 @@ class SliceCrawlTests(unittest.TestCase):
         self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
 
 
+class WatchAirTests(unittest.TestCase):
+    """The air-time aware watch list: a ThreeNow show page queued from the watch
+    list holds the episodes the catalogue dates after today ('will queue it
+    then'), the first check after that date queues them, and everything without
+    a date - other sites, manual queues, failed reads - behaves exactly as before."""
+
+    FUTURE, PAST = "2027-01-02", "2026-01-01"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="watchair-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _patch(self, name, value):
+        self.addCleanup(setattr, rr, name, getattr(rr, name))
+        setattr(rr, name, value)
+
+    def _app(self, watch):
+        logs = []
+        app = SimpleNamespace(watch=watch, ui=lambda f: f(), log=logs.append,
+                              _fill_watch=lambda: None)
+        app._watch_expect_air = rr.App._watch_expect_air.__get__(app)
+        app._watch_hold_unaired = rr.App._watch_hold_unaired.__get__(app)
+        return app, logs
+
+    @staticmethod
+    def _eps():
+        return [("S01E01 - Old", "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_222", "1", "1"),
+                ("S01E02 - New", "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111", "1", "2")]
+
+    def test_air_dates_read_the_catalogue(self):
+        def fake_api(url, headers=None, timeout=15):
+            return {"seasons": [{"episodes": [
+                {"videoId": "v1", "availableDate": "2026-12-20T20:59:00+13:00",
+                 "airedDate": "2026-12-19T00:00:00Z"},  # availableDate is the say-so
+                {"videoId": "v2", "airedDate": "2026-12-05T20:00:00+13:00"},
+                {"videoId": "v3", "availableDate": "not-a-date"},
+                {"videoId": "v4"}, {}]}]}
+        self._patch("_api_json", fake_api)
+        self.assertEqual(rr.threenow_air_dates("179659"),
+                         {"v1": "2026-12-20", "v2": "2026-12-05"})
+
+        def dead(url, headers=None, timeout=15):
+            raise urllib.error.URLError("no connection")
+        self._patch("_api_json", dead)
+        self.assertEqual(rr.threenow_air_dates("179659"), {})  # failed read: yesterday's behavior
+
+    def test_dates_and_notes_read_plainly(self):
+        self.assertEqual(rr._air_day("2026-12-20T20:59:00+13:00"), "2026-12-20")
+        self.assertEqual(rr._air_day("2026-13-99T00:00:00Z"), "")  # a date that isn't one
+        self.assertEqual(rr._air_day(None), "")
+        self.assertEqual(rr._pretty_day("2027-01-02"),
+                         time.strftime("%a %d %b", time.strptime("2027-01-02", "%Y-%m-%d")))
+        self.assertEqual(rr._pretty_day("soon"), "soon")
+        one = rr.expect_air_note([{"label": "S02E03 - X", "date": self.FUTURE}])
+        self.assertEqual(one, "S02E03 - X airs %s - will queue it then." % rr._pretty_day(self.FUTURE))
+        many = rr.expect_air_note([{"label": "A", "date": self.FUTURE},
+                                   {"label": "B", "date": "2027-02-02"}])
+        self.assertEqual(many, "2 new episodes air from %s - will queue them then."
+                         % rr._pretty_day(self.FUTURE))
+
+    def test_hold_future_episodes_keeps_the_order_and_the_undated(self):
+        eps = self._eps()
+        keep, held = rr.hold_future_episodes(eps, {"mac_111": self.FUTURE}, "2026-12-12")
+        self.assertEqual(keep, [eps[0]])
+        self.assertEqual(held, [{"label": "S01E02 - New",
+                                 "ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
+                                 "date": self.FUTURE}])
+        keep, held = rr.hold_future_episodes(eps, {"mac_111": self.PAST}, "2026-12-12")
+        self.assertEqual(keep, eps)  # past-dated and undated queue on as always
+        self.assertEqual(held, [])
+        keep, held = rr.hold_future_episodes(eps, {}, "2026-12-12")
+        self.assertEqual(keep, eps)
+        self.assertEqual(held, [])
+
+    def _recording_save(self):
+        saved = []
+        self._patch("save_watch", lambda items: saved.append(json.loads(json.dumps(items))))
+        return saved
+
+    def test_a_watch_check_holds_a_future_episode_and_notes_it(self):
+        entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659",
+                 "name": "The Blame", "match": "", "last": "never", "got": 0}
+        app, logs = self._app([entry])
+        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.FUTURE})
+        saved = self._recording_save()
+        keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
+        self.assertEqual(keep, [self._eps()[0]])  # the aired one queues now
+        self.assertEqual(note, "S01E02 - New airs %s - will queue it then." % rr._pretty_day(self.FUTURE))
+        self.assertIn("Watch list: %s" % note, logs)
+        self.assertEqual(entry["expect_air"],
+                         {"ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
+                          "date": self.FUTURE, "label": "S01E02 - New"})
+        self.assertEqual(saved[-1][0]["expect_air"]["date"], self.FUTURE)  # it survives the save
+
+    def test_the_first_check_after_the_date_queues_it(self):
+        entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659",
+                 "name": "The Blame", "match": "", "last": "never", "got": 0,
+                 "expect_air": {"ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
+                                "date": self.PAST, "label": "S01E02 - New"}}
+        app, logs = self._app([entry])
+        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.PAST})
+        self._recording_save()
+        keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
+        self.assertEqual(keep, self._eps())  # aired: queued like any other episode
+        self.assertEqual(note, "")
+        self.assertNotIn("expect_air", entry)  # the wait is over, the note is gone
+
+    def test_a_manual_queue_takes_them_all(self):
+        entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
+        app, _logs = self._app([entry])
+        hits = []
+        self._patch("threenow_air_dates", lambda sid, log=None: hits.append(sid) or {"mac_111": self.FUTURE})
+        keep, note = app._watch_hold_unaired({}, "179659", self._eps())
+        self.assertEqual(keep, self._eps())  # a manual queue downloads the lot, dated or not
+        self.assertEqual(note, "")
+        self.assertEqual(hits, [])  # it doesn't even ask for the air dates
+
+    def test_no_readable_dates_changes_nothing(self):
+        entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
+        app, _logs = self._app([entry])
+        self._patch("threenow_air_dates", lambda sid, log=None: {})
+        self._recording_save()
+        keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
+        self.assertEqual(keep, self._eps())
+        self.assertEqual(note, "")
+        self.assertNotIn("expect_air", entry)
+
+    def test_old_entries_load_untouched_and_the_new_key_round_trips(self):
+        old = [{"url": "https://www.threenow.co.nz/shows/x/mac_sh_1", "name": "X", "last": "2026-01-01 10:00",
+                "got": 3}]
+        p = os.path.join(self.tmp, "watch.json")
+        self._patch("WATCH_FILE", p)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        loaded = rr.load_watch()
+        self.assertEqual(loaded, old)  # an entry from before air dates, exactly as it was
+        loaded[0]["expect_air"] = {"ep": "mac_1", "date": self.FUTURE, "label": "S02E01 - Y"}
+        rr.save_watch(loaded)
+        self.assertEqual(rr.load_watch()[0]["expect_air"]["date"], self.FUTURE)
+
+    def test_the_catch_up_check_fires_when_an_air_day_has_arrived(self):
+        self.assertTrue(rr.air_due([{"expect_air": {"date": self.PAST}}], today="2026-12-12"))
+        self.assertFalse(rr.air_due([{"expect_air": {"date": self.FUTURE}}], today="2026-12-12"))
+        self.assertFalse(rr.air_due([{"name": "X"}], today="2026-12-12"))
+        self.assertFalse(rr.air_due([], today="2026-12-12"))
+        self.assertFalse(rr.air_due(None, today="2026-12-12"))
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn("air_due(self.watch) or (self.v[\"watch_daily\"].get()", src)
+        self.assertIn("self.watch_check(auto=True)", src)  # the daily engine stays the engine
+
+    def test_the_row_and_the_watch_tab_say_what_they_wait_for(self):
+        self.assertTrue(rr.phase_explain("Waiting for the next episode"))
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn("keep, note = self._watch_hold_unaired(o, m.group(2), eps)", src)
+        hold_at = src.index("keep, note = self._watch_hold_unaired(")
+        queue_at = src.index("self._queue_after(iid, [u for _, u, _, _ in keep])", hold_at)
+        three_at = src.index("eps = threenow_show_episodes(m.group(2), m.group(1), self.log)")
+        self.assertTrue(three_at < hold_at < queue_at)  # hold first, then queue what's left
+        self.assertIn('" - next airs %s" % _pretty_day(ea["date"])', src)  # the watch tab shows the day
+
+
 class ExplainRowTests(unittest.TestCase):
     """'Why is it doing this?': every phase the queue rows show has plain words,
     an unknown phrase falls back honestly, and the item's own log lines ride
