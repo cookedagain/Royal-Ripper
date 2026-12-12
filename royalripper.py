@@ -166,7 +166,7 @@ DEFAULTS = {
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
-    "autoretry": False, "weatherretry": True, "receipts": False,
+    "autoretry": False, "weatherretry": True, "receipts": False, "decodeverify": False,
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -3629,6 +3629,8 @@ FRIENDLY_ERRORS = (
     (r"timed out|timeout|connection reset|name resolution|getaddrinfo failed|network is unreachable|"
      r"connection refused|remote end closed",
      "Network problem - check the internet connection, then Retry"),
+    (r"error while decoding|decoding error|error splitting the input|invalid nal unit",
+     "The file doesn't decode cleanly - the download failed late."),
     (r"encoding failed|couldn't encode", "Re-encoding failed - see the log (the original was kept)"),
 )
 
@@ -6110,6 +6112,75 @@ def site_status(target):
     if "answers from" in nz:
         return "rough right now", nz  # the tunnel is alive but not in New Zealand
     return "no answer", nz           # "The NZ connection didn't work (...)"
+
+
+# ---- decode-verify: the finished file plays all the way through --------------------
+# Every release validation ended the same way: a hand-run full ffmpeg decode of the
+# final file before it was called good. This makes the app do it, opt-in, before it
+# says Done - and the same pass packet-hashes every stream on the way out, which the
+# site-changed compare uses as its fingerprints later. One ffmpeg invocation, two
+# answers.
+
+def decode_verified(path, ff=None, ffprobe=None, timeout=None, stop=None):
+    """A full ffmpeg decode of one finished file: every video and audio frame goes
+    through the decoder and is thrown away (subtitles and data streams are skipped -
+    text can't rot the way compressed frames can). The exit code alone lies: a corrupt
+    frame decodes with error concealment and still exits 0, so the stderr lines are
+    the verdict - rc 0 AND no error lines means verified. While it's there, the same
+    pass packet-hashes every stream (streamhash md5) for the site-changed compare.
+    -> (ok, detail, hash lines); detail is 'stopped' when the stop callback fired."""
+    ff = ff or tool_path("ffmpeg")
+    if not ff:
+        return False, "ffmpeg is missing - Settings > Tools & engines > Reinstall", []
+    if timeout is None:
+        dur = 0.0
+        try:
+            ffprobe = ffprobe or tool_path("ffprobe")
+            if ffprobe:
+                r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "json", path], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=120,
+                                   creationflags=NO_WINDOW)
+                dur = float((json.loads(r.stdout or "{}").get("format") or {}).get("duration") or 0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        # decode is many times faster than playback, but not on every machine: a
+        # 45-min file gets ~15 min before the check gives up
+        timeout = max(120.0, 60.0 + dur / 3)
+    fd, hash_tmp = tempfile.mkstemp(suffix=".streamhash")
+    os.close(fd)
+    try:
+        a = [ff, "-v", "error", "-nostdin", "-i", path, "-map", "0", "-sn", "-dn",
+             "-f", "null", os.devnull, "-map", "0", "-c", "copy",
+             "-f", "streamhash", "-hash", "md5", hash_tmp]
+        deadline = time.time() + timeout
+        with tempfile.TemporaryFile() as errf:  # stderr to a file: no pipe to deadlock on
+            try:
+                p = subprocess.Popen(a, stdout=errf, stderr=errf, creationflags=NO_WINDOW)
+            except OSError as e:
+                return False, str(e), []
+            while p.poll() is None:
+                if stop and stop():
+                    kill_tree(p)
+                    return False, "stopped", []
+                if time.time() >= deadline:
+                    kill_tree(p)
+                    return False, "the decode check ran out of time", []
+                time.sleep(0.5)
+            errf.seek(0)
+            err = errf.read().decode("utf-8", "replace").strip()
+        hashes = []
+        try:
+            with open(hash_tmp, encoding="utf-8", errors="replace") as fh:
+                hashes = [l.strip() for l in fh if l.strip()]
+        except OSError:
+            pass
+        return (p.returncode == 0 and not err), err, hashes
+    finally:
+        try:
+            os.remove(hash_tmp)
+        except OSError:
+            pass
 
 
 def _nz_text_tracks(subs, default_lang="en"):
@@ -10293,6 +10364,8 @@ class App:
         entry = {"time": time.strftime("%Y-%m-%d %H:%M"), "title": title or item.get("title") or
                  os.path.splitext(os.path.basename(files[0]))[0], "url": item["url"],
                  "site": canonical_site(url_host(item["url"])).replace("www.", ""), "files": files}
+        if item.get("decoded"):
+            entry["verified"] = True  # the decode-verify pass gave it the all-clear
         add_history(entry)
         self.history = getattr(self, "history", [])
         self.history.append(entry)
@@ -10603,6 +10676,12 @@ class App:
             "a small .json in the receipts folder next to the app, recording what the "
             "download was and what it survived - phases, retries, where the keys came "
             "from, the engines' versions, and the SHA-256 of every file")).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Verify a finished download decodes (slower, thorough)",
+                        variable=self.v["decodeverify"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "before the app says Done, the finished file is played through by ffmpeg in "
+            "fast-forward - catching a file that looks finished but won't play all the "
+            "way through. Adds a minute or two per download")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -11423,6 +11502,35 @@ class App:
         except Exception as e:
             self.log("The receipt couldn't be written (%s)." % e)
 
+    # ---- decode-verify: the ritual, automated
+    def _decode_verify(self, iid, item, label):
+        """Settings > General says so: the finished file is decoded all the way through
+        before the app says Done - the release ritual, automated. The row says
+        'Verifying' while it runs; success marks the row and the history, and a file
+        that won't decode cleanly fails late, where the same net as any other failure
+        (the auto-retry included) takes it from there."""
+        if self.stop_flag or not item["opts"].get("decodeverify"):
+            return "Done", label
+        files = [f for f in item.get("files") or [] if f and os.path.splitext(f)[1].lower() in MEDIA_EXTS]
+        if not files:
+            return "Done", label
+        self.q.put(("item", iid, {"status": "Verifying", "speed": "", "eta": ""}))
+        self.log("Decoding %s to check it plays all the way through ..." % os.path.basename(files[0]))
+        for f in files:
+            ok, detail, hashes = decode_verified(f, stop=lambda: self.stop_flag)
+            if hashes and not item.get("streamhash"):
+                item["streamhash"] = hashes  # the site-changed compare's fingerprints, collected on the way
+            if detail == "stopped":
+                return "Stopped", label
+            if ok:
+                self._journal_note(item, verified=True)
+                continue
+            first = (detail.splitlines() or ["no answer from ffmpeg"])[0]
+            self.log("Decoding found a problem in %s: %s" % (os.path.basename(f), first))
+            return "Failed", "The file doesn't decode cleanly - the download failed late."
+        item["decoded"] = True
+        return "Done", "Done \u2713 (decode-verified)"
+
     def _summary(self):
         if hasattr(self, "root"):
             self._save_queue_soon()
@@ -11939,6 +12047,8 @@ class App:
                     self._write_sidecars(item)
                 if result == "Done":
                     self._check_item_subs(item)
+                if result == "Done" and not self.stop_flag:
+                    result, label = self._decode_verify(iid, item, label)
                 if result == "Done":
                     self._write_receipt(item)
             except Exception as e:  # e.g. the save folder's drive was unplugged

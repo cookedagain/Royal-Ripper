@@ -5573,6 +5573,228 @@ class ReceiptTests(unittest.TestCase):
         self.assertIn("self._journal_phase(msg[1], msg[2])", src)
 
 
+class DecodeVerifyTests(unittest.TestCase):
+    """Decode-verify: when Settings says so, a finished download gets a full ffmpeg
+    decode before the app says Done - the release ritual, automated. The exit code
+    alone lies (a corrupt frame decodes with error concealment and still exits 0),
+    so stderr is the verdict; the same pass packet-hashes every stream for the
+    site-changed compare."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="decodeverify-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _popen(self, rc=0, err=b"", hashes=("0,v,MD5=" + "a" * 32, "1,a,MD5=" + "b" * 32),
+               plan=(0,)):
+        """A Popen stand-in: 'ffmpeg' writes the streamhash file and the stderr file,
+        then reports its exit code per the plan (None = still running)."""
+        calls = []
+
+        class P:
+            def __init__(self, a, **kw):
+                calls.append(a)
+                self.plan = list(plan)
+                self.returncode = rc
+                self.errf = kw.get("stderr")
+                with open(a[-1], "w", encoding="utf-8") as f:
+                    if hashes:
+                        f.write("\n".join(hashes) + "\n")
+                if err and self.errf:
+                    self.errf.write(err)
+
+            def poll(self):
+                if len(self.plan) > 1:
+                    return self.plan.pop(0)
+                return self.plan[0]
+        return P, calls
+
+    def _patch(self, popen=None, run=None, times=None, sleeps=None):
+        if popen is not None:
+            self.addCleanup(setattr, rr.subprocess, "Popen", rr.subprocess.Popen)
+            rr.subprocess.Popen = popen
+        if run is not None:
+            self.addCleanup(setattr, rr.subprocess, "run", rr.subprocess.run)
+            rr.subprocess.run = run
+        if times is not None:
+            self.addCleanup(setattr, rr.time, "time", rr.time.time)
+            rr.time.time = iter(times).__next__
+        if sleeps is not None:
+            self.addCleanup(setattr, rr.time, "sleep", rr.time.sleep)
+            rr.time.sleep = lambda s: None
+
+    def _kill(self):
+        killed = []
+        self.addCleanup(setattr, rr, "kill_tree", rr.kill_tree)
+        rr.kill_tree = lambda p: killed.append(p)
+        return killed
+
+    def test_a_clean_run_verifies_and_the_command_shape_is_right(self):
+        P, calls = self._popen()
+        self._patch(popen=P)
+        ok, detail, hashes = rr.decode_verified(os.path.join(self.tmp, "e.mp4"), ff="ff")
+        self.assertTrue(ok)
+        self.assertEqual((detail, len(hashes)), ("", 2))
+        a = calls[0]
+        self.assertEqual(a[1:5], ["-v", "error", "-nostdin", "-i"])  # quiet, never eats stdin
+        self.assertEqual(a.count("-map"), 2)  # one invocation, two answers
+        self.assertIn("-sn", a)  # subs aren't decoded...
+        self.assertIn("-dn", a)  # ...and neither is the data stream
+        self.assertEqual(a[a.index("-f") + 1], "null")
+        self.assertEqual(a[a.index("streamhash") - 1], "-f")  # the packet-hash output
+        self.assertTrue(a[-1].endswith(".streamhash"))
+
+    def test_stderr_lines_are_the_verdict_even_when_rc_is_zero(self):
+        P, _ = self._popen(rc=0, err=b"[h264] error while decoding MB 1 14, bytestream 59\n")
+        self._patch(popen=P)
+        ok, detail, _ = rr.decode_verified("e.mp4", ff="ff")
+        self.assertFalse(ok)  # a corrupt frame conceals itself and still exits 0
+        self.assertIn("error while decoding MB", detail)
+
+    def test_a_nonzero_exit_is_not_verified(self):
+        P, _ = self._popen(rc=1, err=b"broke")
+        self._patch(popen=P)
+        ok, detail, _ = rr.decode_verified("e.mp4", ff="ff")
+        self.assertFalse(ok)
+        self.assertEqual(detail, "broke")
+
+    def test_the_timeout_scales_with_the_duration(self):
+        """A 45-min file gets ~15 min (60s + duration/3) before the check gives up."""
+        good = SimpleNamespace(returncode=0,
+                               stdout=json.dumps({"format": {"duration": "2700"}}))
+        P, _ = self._popen(plan=(None,))
+        killed = self._kill()
+        self._patch(popen=P, run=lambda *a, **k: good, times=[0, 959, 960], sleeps=1)
+        ok, detail, _ = rr.decode_verified("e.mp4", ff="ff", ffprobe="ffprobe")
+        self.assertFalse(ok)
+        self.assertIn("ran out of time", detail)
+        self.assertEqual(len(killed), 1)
+
+    def test_the_floor_is_two_minutes_when_the_duration_is_unknown(self):
+        good = SimpleNamespace(returncode=0, stdout="not json")
+        P, _ = self._popen(plan=(None,))
+        self._kill()
+        self._patch(popen=P, run=lambda *a, **k: good, times=[0, 119, 120], sleeps=1)
+        ok, detail, _ = rr.decode_verified("e.mp4", ff="ff", ffprobe="ffprobe")
+        self.assertIn("ran out of time", detail)  # 119s under a 120s floor: still waiting
+
+    def test_stop_breaks_the_check_and_kills_ffmpeg(self):
+        P, _ = self._popen(plan=(None,))
+        killed = self._kill()
+        self._patch(popen=P, sleeps=1)
+        ok, detail, _ = rr.decode_verified("e.mp4", ff="ff", stop=lambda: True)
+        self.assertEqual((ok, detail), (False, "stopped"))
+        self.assertEqual(len(killed), 1)
+
+    def test_no_ffmpeg_is_honest(self):
+        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
+        rr.tool_path = lambda name: None
+        ok, detail, _ = rr.decode_verified("e.mp4")
+        self.assertFalse(ok)
+        self.assertIn("ffmpeg is missing", detail)
+
+    def _app(self):
+        posted = []
+        app = SimpleNamespace(q=SimpleNamespace(put=lambda m: posted.append(m)),
+                              log=lambda t: None, stop_flag=False, _decode_posts=posted)
+        app._journal_note = rr.App._journal_note.__get__(app)
+        return app
+
+    def test_the_setting_is_off_by_default_and_skips_when_off(self):
+        self.assertIs(rr.DEFAULTS["decodeverify"], False)
+        app = self._app()
+        item = {"opts": {"decodeverify": False}, "files": [os.path.join(self.tmp, "e.mp4")]}
+        result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
+        self.assertEqual((result, label), ("Done", "Done \u2713"))
+        self.assertEqual(app._decode_posts, [])  # the row never said Verifying
+        self.assertNotIn("decoded", item)
+
+    def test_the_pass_stamps_the_row_the_journal_and_the_item(self):
+        self.addCleanup(setattr, rr, "decode_verified", rr.decode_verified)
+        rr.decode_verified = lambda *a, **k: (True, "", ["0,v,MD5=" + "a" * 32, "1,a,MD5=" + "b" * 32])
+        app = self._app()
+        item = {"opts": {"decodeverify": True}, "files": [os.path.join(self.tmp, "e.mp4")],
+                "journal": {"phases": []}}
+        result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
+        self.assertEqual((result, label), ("Done", "Done \u2713 (decode-verified)"))
+        self.assertTrue(item["decoded"])
+        self.assertTrue(item["journal"].get("verified"))  # the receipt records the verdict
+        self.assertEqual(len(item["streamhash"]), 2)  # the site-changed compare's fingerprints
+        self.assertEqual([p[2].get("status") for p in app._decode_posts], ["Verifying"])
+
+    def test_a_file_that_wont_decode_fails_late(self):
+        self.addCleanup(setattr, rr, "decode_verified", rr.decode_verified)
+        rr.decode_verified = lambda *a, **k: (False, "[h264] error while decoding MB 1 14", [])
+        app = self._app()
+        logs = []
+        app.log = logs.append
+        item = {"opts": {"decodeverify": True}, "files": ["D:\\v\\Ep 1.mp4"]}
+        result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
+        self.assertEqual((result, label), ("Failed", "The file doesn't decode cleanly - the download failed late."))
+        self.assertTrue(any("error while decoding MB" in t for t in logs))
+        self.assertNotIn("decoded", item)
+
+    def test_stop_during_the_check_reports_stopped(self):
+        self.addCleanup(setattr, rr, "decode_verified", rr.decode_verified)
+        rr.decode_verified = lambda *a, **k: (False, "stopped", [])
+        app = self._app()
+        item = {"opts": {"decodeverify": True}, "files": ["e.mp4"]}
+        result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
+        self.assertEqual(result, "Stopped")
+
+    def test_the_history_entry_remembers_the_all_clear(self):
+        got = []
+        self.addCleanup(setattr, rr, "add_history", rr.add_history)
+        rr.add_history = got.append
+        video = os.path.join(self.tmp, "Ep 1.mp4")
+        open(video, "wb").close()
+        app = SimpleNamespace(history=[], _fill_history=lambda: None)
+
+        def run(item):
+            rr.App._finished_file(app, "i1", item)
+            return got[-1]
+        e = run({"url": "https://www.tvnz.co.nz/e", "title": "Ep 1", "files": [video],
+                 "decoded": True})
+        self.assertIs(e["verified"], True)
+        e = run({"url": "https://www.tvnz.co.nz/e", "title": "Ep 1", "files": [video]})
+        self.assertNotIn("verified", e)  # plain downloads don't claim it
+
+    def test_the_check_runs_before_the_receipt_and_after_the_subs(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertLess(src.index("self._decode_verify(iid, item, label)"),
+                        src.index("self._write_receipt(item)"))  # the receipt can record the verdict
+        self.assertIn('text="Verify a finished download decodes (slower, thorough)"', src)
+
+    def test_a_real_clean_file_verifies_and_a_corrupt_one_does_not(self):
+        ffmpeg = rr.tool_path("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("no local ffmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "ok.mp4")
+            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                                "-f", "lavfi", "-i", "testsrc=duration=1:size=128x72:rate=10",
+                                "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264",
+                                "-preset", "ultrafast", "-c:a", "aac", "-shortest", out],
+                               capture_output=True)
+            if r.returncode != 0:
+                self.skipTest("ffmpeg couldn't make a test file")
+            ok, detail, hashes = rr.decode_verified(out)
+            self.assertTrue(ok)
+            self.assertEqual(detail, "")
+            self.assertEqual(len(hashes), 2)  # the video and the audio, packet-hashed
+            for h in hashes:
+                n, kind, md5 = h.split(",")
+                self.assertEqual(kind, "v" if n == "0" else "a")
+                self.assertRegex(md5, r"^MD5=[0-9a-f]{32}$")
+            data = bytearray(open(out, "rb").read())
+            data[len(data) * 2 // 3] ^= 0xFF  # rot inside the mdat, where the frames live
+            bad = os.path.join(tmp, "bad.mp4")
+            open(bad, "wb").write(bytes(data))
+            ok, detail, _ = rr.decode_verified(bad)
+            self.assertFalse(ok)
+            self.assertTrue(detail)
+
+
 class SiteStatusTests(unittest.TestCase):
     """The site status panel: each service asked politely (one cheap probe, the
     same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
