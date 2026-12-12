@@ -6595,7 +6595,11 @@ def decode_verified(path, ff=None, ffprobe=None, timeout=None, stop=None):
     fd, hash_tmp = tempfile.mkstemp(suffix=".streamhash")
     os.close(fd)
     try:
-        a = [ff, "-v", "error", "-nostdin", "-i", path, "-map", "0", "-sn", "-dn",
+        # -y: the hash file was just mkstemp'd, so it exists - and with -nostdin
+        # ffmpeg can't be asked to overwrite, it quits instead ("File ... already
+        # exists. Exiting."), which read as a corrupt file and failed good
+        # downloads late. Found live (2026-12-12, AU sandbox rig).
+        a = [ff, "-v", "error", "-nostdin", "-y", "-i", path, "-map", "0", "-sn", "-dn",
              "-f", "null", os.devnull, "-map", "0", "-c", "copy",
              "-f", "streamhash", "-hash", "md5", hash_tmp]
         deadline = time.time() + timeout
@@ -6663,12 +6667,25 @@ def media_fingerprint(path, ohash=None):
 def ohash_from_streamhash(lines):
     """The video+audio packet hashes a decode-verify pass collected, as one stable
     string - None when there are none (decode-verify didn't run). Subtitle streams
-    aren't hashed: they follow the language settings, not the site."""
-    keep = []
+    aren't hashed: they follow the language settings, not the site.
+    Two shapes pass through: the bare hash lines a test stub writes ("0,v,MD5=..")
+    and ffmpeg's real streamhash file - header lines first ("#media_type 0: video"
+    naming each stream), then one "stream#, size, hash" line per stream (found
+    live 2026-12-12: the hash is bare hex, not "MD5=", and the types ride the
+    headers, so subs are told apart by #media_type, not by a column)."""
+    types, keep = {}, []
     for l in lines or []:
-        idx, kind, h = (l.split(",") + ["", ""])[:3]
-        if kind in ("v", "a"):
-            keep.append("%s%s=%s" % (idx, kind, h))
+        l = l.strip()
+        m = re.match(r"#media_type\s+(\d+)\s*:\s*(\w+)", l)
+        if m:
+            types[m.group(1)] = m.group(2)
+            continue
+        parts = [p.strip() for p in l.split(",")]
+        if len(parts) >= 3 and parts[1] in ("v", "a"):
+            keep.append("%s%s=%s" % (parts[0], parts[1], parts[2]))
+        elif len(parts) == 3 and parts[0].isdigit() and re.fullmatch(r"[0-9a-f]{32}", parts[2]) \
+                and types.get(parts[0]) in ("video", "audio"):
+            keep.append("%s%s=%s" % (parts[0], types[parts[0]][0], parts[2]))
     return " ".join(keep) or None
 
 
