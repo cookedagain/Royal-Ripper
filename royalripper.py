@@ -6064,6 +6064,54 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+# ---- site status: each service's servers, asked politely ---------------------------
+# Before queueing a night's worth of downloads, see whether the sites are having a
+# day. One cheap probe per service - the same kinds the weather-aware retries use -
+# plus, for TVNZ+, the NZ connection question (the tunnel is the usual culprit
+# there). 'Test all channels' signs in and checks quality; this only asks whether
+# the servers are answering at all.
+
+STATUS_TARGETS = (
+    ("ABC iView", "https://iview.abc.net.au", "site"),
+    ("SBS On Demand", "https://www.sbs.com.au/ondemand", "site"),
+    ("7plus", "https://7plus.com.au", "site"),
+    ("10", "https://10.com.au", "site"),
+    ("9Now", "https://www.9now.com.au", "site"),
+    ("ThreeNow", THREENOW_API, "site"),
+    ("TVNZ+", TVNZ_EV, "licence"),
+)
+
+
+def weather_word(calm, detail):
+    """A probe outcome in plain words for a status row."""
+    if calm:
+        return "fine"
+    return "rough right now" if detail.startswith("HTTP") else "no answer"
+
+
+def site_status(target):
+    """One service's health in plain words: -> (verdict, detail).
+
+    One cheap probe of the service's own address (through its per-site or NZ proxy
+    where one applies). TVNZ+ gets its NZ connection asked too: when none is set
+    the row says so - the site can look fine from overseas while TVNZ+ still won't
+    play - and when the tunnel answers from the wrong country, or not at all, the
+    row names that instead of blaming the site."""
+    name, url, kind = target
+    calm, detail = weather_probe(url, kind)
+    verdict = weather_word(calm, detail)
+    if name != "TVNZ+":
+        return verdict, detail
+    if not _NZ_PROXY[0]:
+        return verdict, "%s - no NZ connection set (TVNZ+ needs one)" % detail
+    nz = nz_connection_test()
+    if "works:" in nz:
+        return verdict, "%s - the NZ connection checks out" % detail
+    if "answers from" in nz:
+        return "rough right now", nz  # the tunnel is alive but not in New Zealand
+    return "no answer", nz           # "The NZ connection didn't work (...)"
+
+
 def _nz_text_tracks(subs, default_lang="en"):
     """A captions list in any of the shapes the sites use -> the {src, srclang, label}
     entries fetch_text_tracks() saves as subtitle files."""
@@ -8910,6 +8958,7 @@ class App:
         tools.add_command(label="Per-site proxies ...", command=self.proxies_dialog)
         tools.add_command(label="Make a problem report", command=self.report_problem)
         tools.add_command(label="Test all channels ...", command=self.selftest_dialog)
+        tools.add_command(label="Site status ...", command=self.status_dialog)
         tools.add_command(label="Check the installation", command=self.install_check)
         tools.add_command(label="Sign-in status ...", command=self.signin_status_dialog)
         tools.add_command(label="Antivirus helper ...", command=lambda: self.antivirus_dialog())
@@ -9660,6 +9709,57 @@ class App:
         b.pack(fill="x", padx=10, pady=(4, 10))
         ttk.Button(b, text="Run again", command=run).pack(side="left")
         ttk.Button(b, text="Copy results", command=copy).pack(side="left", padx=6)
+        ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
+        run()
+
+    # ---- site status: the servers' side of the story
+    def status_dialog(self):
+        """Whether each service's servers are answering right now - one small request
+        each, the same kinds the weather-aware retries use, so a bad night is visible
+        before any download is spent on it."""
+        win = tk.Toplevel(self.root)
+        win.title("Site status")
+        self._fit_geometry(win, 780, 300)
+        ttk.Label(win, text="Whether each service's servers are answering right now (one small request "
+                            "each - nothing is downloaded). TVNZ+ also asks your NZ connection where one "
+                            "is set.").pack(anchor="w", padx=10, pady=(10, 4))
+        tv = ttk.Treeview(win, columns=("site", "verdict", "detail", "checked"), show="headings", height=7)
+        for cid, text, w in (("site", "Service", 120), ("verdict", "Verdict", 125),
+                             ("detail", "Detail", 340), ("checked", "Checked", 100)):
+            tv.heading(cid, text=text)
+            tv.column(cid, width=w, anchor="w", stretch=cid == "detail")
+        tv.pack(fill="both", expand=True, padx=10, pady=4)
+
+        def fill(name, verdict, detail):
+            try:
+                tv.item(name, values=(name, verdict, detail, time.strftime("%H:%M:%S")))
+            except tk.TclError:  # the window was closed while the probe ran
+                pass
+
+        def run(only=None):
+            for site in STATUS_TARGETS:
+                name = site[0]
+                if only and name != only:
+                    continue
+                try:
+                    tv.delete(name)
+                except tk.TclError:
+                    pass
+                tv.insert("", "end", iid=name, values=(name, "", "", "checking ..."))
+
+                def work(site=site):
+                    verdict, detail = site_status(site)
+                    self.log("Site status - %s: %s (%s)" % (site[0], verdict, detail))
+                    self.ui(lambda n=site[0], v=verdict, d=detail: fill(n, v, d))
+                self.bg(work)
+
+        def check_selected():
+            for i in tv.selection():
+                run(only=tv.item(i, "values")[0])
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Button(b, text="Check all", command=run).pack(side="left")
+        ttk.Button(b, text="Check selected", command=check_selected).pack(side="left", padx=6)
         ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
         run()
 

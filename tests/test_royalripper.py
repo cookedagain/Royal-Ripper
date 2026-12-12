@@ -5573,6 +5573,73 @@ class ReceiptTests(unittest.TestCase):
         self.assertIn("self._journal_phase(msg[1], msg[2])", src)
 
 
+class SiteStatusTests(unittest.TestCase):
+    """The site status panel: each service asked politely (one cheap probe, the
+    same kinds the weather-aware retries use), with TVNZ+'s NZ connection asked
+    too - the tunnel is the usual culprit there."""
+
+    def setUp(self):
+        saved = rr._NZ_PROXY[0]
+        self.addCleanup(rr._NZ_PROXY.__setitem__, 0, saved)
+
+    def _probe(self, results):
+        calls = []
+
+        def probe(url, kind="site", timeout=20):
+            calls.append((url, kind))
+            return results.pop(0)
+        self.addCleanup(setattr, rr, "weather_probe", rr.weather_probe)
+        rr.weather_probe = probe
+        return calls
+
+    def test_plain_verdicts_in_plain_words(self):
+        rr._NZ_PROXY[0] = ""
+        self._probe([(True, "HTTP 200"), (False, "HTTP 502"), (False, "timed out")])
+        self.assertEqual(rr.site_status(("9Now", "https://www.9now.com.au", "site")),
+                         ("fine", "HTTP 200"))
+        self.assertEqual(rr.site_status(("SBS On Demand", "https://www.sbs.com.au", "site")),
+                         ("rough right now", "HTTP 502"))
+        self.assertEqual(rr.site_status(("10", "https://10.com.au", "site")),
+                         ("no answer", "timed out"))
+
+    def test_tvnz_without_an_nz_connection_says_so(self):
+        rr._NZ_PROXY[0] = ""
+        self._probe([(True, "HTTP 200")])
+        verdict, detail = rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))
+        self.assertEqual(verdict, "fine")
+        self.assertIn("no NZ connection set", detail)
+
+    def test_tvnz_with_a_working_connection_reports_both(self):
+        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        self._probe([(True, "HTTP 200")])
+        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
+        rr.nz_connection_test = lambda: "The NZ connection works: 1.2.3.4 answers from New Zealand."
+        self.assertEqual(rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence")),
+                         ("fine", "HTTP 200 - the NZ connection checks out"))
+
+    def test_tvnz_through_a_tunnel_in_the_wrong_country(self):
+        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        self._probe([(True, "HTTP 200")])
+        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
+        rr.nz_connection_test = lambda: "The NZ connection answers from AU (1.2.3.4), not New Zealand - TVNZ+ will still refuse."
+        self.assertEqual(rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))[0], "rough right now")
+
+    def test_tvnz_through_a_dead_tunnel(self):
+        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        self._probe([(False, "timed out")])
+        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
+        rr.nz_connection_test = lambda: "The NZ connection didn't work (timed out). Check the proxy address..."
+        verdict, detail = rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))
+        self.assertEqual((verdict, detail), ("no answer", rr.nz_connection_test()))
+
+    def test_every_supported_service_has_a_row(self):
+        names = [t[0] for t in rr.STATUS_TARGETS]
+        for label, _, _ in rr.SIGNIN_SITES:
+            self.assertIn(label, names)
+        self.assertIn("ThreeNow", names)
+        self.assertEqual(len(names), len(set(names)))
+
+
 class SigninStateTests(unittest.TestCase):
     """One shared checker answers the sign-in dialog's Check and Check-all buttons and
     the Sign-in status dialog alike, browser preference included."""
