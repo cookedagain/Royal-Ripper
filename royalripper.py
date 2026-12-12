@@ -167,6 +167,7 @@ DEFAULTS = {
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
     "autoretry": False, "weatherretry": True, "receipts": False, "decodeverify": False,
+    "audiodesc": False,
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -2874,6 +2875,21 @@ def frag_threads(o):
         return 4
 
 
+def pick_audio_track(auds, prefer_ad=False, log=None):
+    """Which audio adaptation set gets downloaded: the show's own sound. TVNZ+ lists
+    its audio-description service first, so the description track is skipped unless
+    the preference says otherwise - described audio is that track's whole point."""
+    mains = [t for t in auds if t.get("role") != "description"]
+    descs = [t for t in auds if t.get("role") == "description"]
+    if prefer_ad and descs:
+        if log:
+            log("Downloading the audio-description track (you asked for described audio).")
+        return descs[0]
+    if prefer_ad and log:
+        log("No audio-description track on this one - the main sound it is.")
+    return (mains or auds)[0]
+
+
 def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
                       cap=0, ff=None):
     """The device route's full N_m3u8DL-RE argument list.
@@ -2884,8 +2900,10 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
     drops the taller renditions, and TVNZ+'s audio-description service rides
     role=description (the manifest lists it before the show's own sound), so
     the description track is dropped by role and the main programme audio gets
-    muxed. A drop that matches nothing changes nothing, so manifests without
-    roles or extra renditions behave exactly as before.
+    muxed - unless the audio-description preference is on, when the drop is
+    left out and the description track is what auto-select picks first. A drop
+    that matches nothing changes nothing, so manifests without roles or extra
+    renditions behave exactly as before.
     """
     args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
             os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
@@ -2894,7 +2912,8 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
     above = [h for h in sorted(heights or []) if cap and h > cap]
     if above:
         args += ["--drop-video", "res=x(%s):for=all" % "|".join(str(h) for h in above)]
-    args += ["--drop-audio", "role=description:for=all"]
+    if not o.get("audiodesc"):
+        args += ["--drop-audio", "role=description:for=all"]
     if o.get("rate", "").strip():
         args += ["--max-speed", o["rate"].strip()]
     if ff:
@@ -2908,7 +2927,7 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
 
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
                     best=0, log=None, status=None, should_stop=None, *, limit=0,
-                    extra_headers=None, threads=4):
+                    extra_headers=None, threads=4, prefer_ad=False):
     """Download + decrypt a protected DASH title with the user's own browser Widevine.
 
     Hosts the newest installed widevinecdm.dll in this process, lets it sign the
@@ -2950,9 +2969,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
     if not vids or not auds:
         return None
     vtrack = _main_video_track(vids)
-    # TVNZ+ lists the audio-description service first - the show's own sound is main
-    mains = [t for t in auds if t.get("role") != "description"]
-    atrack = (mains or auds)[0]
+    atrack = pick_audio_track(auds, prefer_ad=prefer_ad, log=log)
     vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
     if best:
         vrep = next((r for r in vcands if r[1] <= best), vcands[-1])
@@ -10812,6 +10829,12 @@ class App:
             "before the app says Done, the finished file is played through by ffmpeg in "
             "fast-forward - catching a file that looks finished but won't play all the "
             "way through. Adds a minute or two per download")).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Prefer the audio-description track when a show has one",
+                        variable=self.v["audiodesc"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "some shows carry a second soundtrack that describes what's on screen for "
+            "viewers who can't see it - tick this and that's the one you get (TVNZ+ has "
+            "it on some shows). Otherwise the show's own sound is downloaded")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -12897,7 +12920,8 @@ class App:
                             (pssh, licence, protected_src, mpd_text, url, work, best,
                              prot_log, status, lambda: self.stop_flag),
                             kw={"extra_headers": prot.get("licence_headers"),
-                                "threads": frag_threads(o)},
+                                "threads": frag_threads(o),
+                                "prefer_ad": bool(o.get("audiodesc"))},
                             log=self.log, stop=lambda: self.stop_flag,
                             clear=lambda: self._clear_work_video(work),
                             weather=o.get("weatherretry", True), status=status)
