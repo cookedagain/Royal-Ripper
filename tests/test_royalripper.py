@@ -5442,6 +5442,137 @@ class WeatherRetryTests(unittest.TestCase):
             encoding="utf-8").read())
 
 
+class ReceiptTests(unittest.TestCase):
+    """Download receipts: when Settings says so, a finished download leaves a small
+    .json in the receipts folder recording what it was and what it survived."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="receipts-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.saved_base, self.saved_tool = rr.BASE_DIR, rr.tool_version
+        self.addCleanup(setattr, rr, "BASE_DIR", self.saved_base)
+        self.addCleanup(setattr, rr, "tool_version", self.saved_tool)
+        rr.BASE_DIR = self.tmp
+        rr.tool_version = lambda name: "%s 6.6.6" % name
+        self.logs = []
+        self.app = SimpleNamespace(log=self.logs.append)
+
+    def _item(self, files=()):
+        return {"url": "https://www.tvnz.co.nz/tvepisode/x", "opts": {"quality": "1080p"},
+                "files": list(files),
+                "journal": {"url": "https://www.tvnz.co.nz/tvepisode/x", "site": "www.tvnz.co.nz",
+                            "app": rr.VERSION, "start": 1000.0, "phases": [[1000.5, "Starting"]],
+                            "attempts": 2, "retries": 1, "route": "device keys",
+                            "licence": "banked keys cache", "quality": "1080p"}}
+
+    def test_the_journal_accumulates_across_attempts(self):
+        app = SimpleNamespace()
+        item = {"url": "https://example/ep", "opts": {"quality": "720p"}}
+        j = rr.App._journal_start(app, item)
+        j["phases"].append([1.0, "Downloading"])
+        j2 = rr.App._journal_start(app, item)
+        self.assertIs(j, j2)  # the same journal, never reset
+        self.assertEqual(j2["attempts"], 2)
+        self.assertEqual(j2["phases"], [[1.0, "Downloading"]])
+        self.assertEqual(j2["quality"], "720p")
+
+    def test_notes_land_and_a_missing_journal_is_quiet(self):
+        app = SimpleNamespace()
+        item = {"url": "https://example/ep", "opts": {}}
+        rr.App._journal_note(app, item, route="browser CDM", licence="")  # no journal: no crash
+        self.assertNotIn("journal", item)
+        rr.App._journal_start(app, item)
+        rr.App._journal_note(app, item, route="browser CDM", licence="", picked="")
+        self.assertEqual(item["journal"]["route"], "browser CDM")
+        self.assertNotIn("licence", item["journal"])  # a falsy note changes nothing
+        self.assertNotIn("picked", item["journal"])
+
+    def test_the_pump_captures_each_phase_once(self):
+        app = SimpleNamespace(items={"i1": {"journal": {"phases": []}}})
+        phase = rr.App._journal_phase.__get__(app)
+        phase("i1", {"status": "Starting", "pct": ""})
+        phase("i1", {"status": "Starting", "pct": "1%"})  # the same status again: not twice
+        phase("i1", {"status": "Downloading", "pct": "2%"})
+        self.assertEqual([p[1] for p in app.items["i1"]["journal"]["phases"]],
+                         ["Starting", "Downloading"])
+        self.assertIsInstance(app.items["i1"]["journal"]["phases"][0][0], float)
+        phase("i9", {"status": "Downloading"})  # removed from the queue meanwhile: quiet
+        app.items["i1"]["journal"]["phases"] = [[n, "S%d" % n] for n in range(200)]
+        phase("i1", {"status": "Muxing"})
+        self.assertLessEqual(len(app.items["i1"]["journal"]["phases"]), 121)
+
+    def test_the_receipt_is_written_with_the_promised_keys(self):
+        video = os.path.join(self.tmp, "Episode 1.mp4")
+        with open(video, "wb") as f:
+            f.write(b"pretend mp4 bytes")
+        item = self._item([video])
+        rr.App._write_receipt(self.app, item)
+        path = os.path.join(self.tmp, "receipts", "Episode 1.receipt.json")
+        self.assertTrue(os.path.isfile(path))
+        r = json.load(open(path, encoding="utf-8"))
+        self.assertEqual(r["url"], item["url"])
+        self.assertEqual(r["site"], "www.tvnz.co.nz")
+        self.assertEqual(r["app"], rr.VERSION)
+        self.assertEqual((r["attempts"], r["retries"]), (2, 1))
+        self.assertEqual(r["route"], "device keys")
+        self.assertEqual(r["licence"], "banked keys cache")
+        self.assertEqual(r["quality"], "1080p")
+        self.assertEqual([p[1] for p in r["phases"]], ["Starting"])
+        self.assertEqual(r["files"][0]["name"], "Episode 1.mp4")
+        self.assertEqual(r["files"][0]["size"], 17)
+        self.assertEqual(r["files"][0]["sha256"], hashlib.sha256(b"pretend mp4 bytes").hexdigest())
+        self.assertEqual(r["tools"]["yt-dlp"], "yt-dlp 6.6.6")
+        self.assertIn("duration_s", r)
+        self.assertTrue(any("Wrote the receipt" in t for t in self.logs))
+
+    def test_no_receipt_without_a_journal_or_delivered_files(self):
+        rr.App._write_receipt(self.app, {"opts": {}, "files": []})  # receipts off: quiet
+        item = self._item([os.path.join(self.tmp, "missing.mp4")])
+        rr.App._write_receipt(self.app, item)  # nothing delivered: no receipt either
+        self.assertFalse(os.path.isdir(os.path.join(self.tmp, "receipts")))
+
+    def test_a_re_download_overwrites_its_receipt(self):
+        video = os.path.join(self.tmp, "Episode 1.mp4")
+        with open(video, "wb") as f:
+            f.write(b"first")
+        rr.App._write_receipt(self.app, self._item([video]))
+        with open(video, "wb") as f:
+            f.write(b"second download entirely")
+        item = self._item([video])
+        item["journal"]["attempts"] = 1
+        rr.App._write_receipt(self.app, item)
+        r = json.load(open(os.path.join(self.tmp, "receipts", "Episode 1.receipt.json"),
+                           encoding="utf-8"))
+        self.assertEqual((r["attempts"], r["files"][0]["size"]), (1, 24))
+
+    def test_a_receipt_never_raises(self):
+        video = os.path.join(self.tmp, "Episode 1.mp4")
+        with open(video, "wb") as f:
+            f.write(b"x")
+        saved = rr._save_json
+        self.addCleanup(setattr, rr, "_save_json", saved)
+
+        def broken(*a, **k):
+            raise OSError("disk went away")
+        rr._save_json = broken
+        rr.App._write_receipt(self.app, self._item([video]))  # must not raise
+        self.assertTrue(any("couldn't be written" in t for t in self.logs))
+
+    def test_the_checksum_helper_matches_hashlib(self):
+        p = os.path.join(self.tmp, "blob.bin")
+        data = b"\x00\x01\x02" * 1000
+        with open(p, "wb") as f:
+            f.write(data)
+        self.assertEqual(rr._sha256_file(p), hashlib.sha256(data).hexdigest())
+
+    def test_the_worker_starts_and_receipts_only_when_set(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('if item["opts"].get("receipts"):', src)
+        self.assertIn("self._write_receipt(item)", src)
+        self.assertIn("self._journal_phase(msg[1], msg[2])", src)
+
+
 class SigninStateTests(unittest.TestCase):
     """One shared checker answers the sign-in dialog's Check and Check-all buttons and
     the Sign-in status dialog alike, browser preference included."""
