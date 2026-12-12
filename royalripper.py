@@ -7772,6 +7772,221 @@ def check_app_update():
             "page": rel.get("html_url") or APP_REPO_URL + "/releases/latest", "notes": rel.get("body") or ""}
 
 
+# ---- app checkup: the mechanic's report, read-only ----------------------------------
+# One button that looks the whole machine over and says what it saw: the tools,
+# the sign-ins, the sites, the NZ connection, the drive, the settings file and the
+# update state. Every line carries an OK / NOTE / FIX verdict in plain words, and
+# the only write it ever makes is the one-byte probe that proves the download
+# folder takes writes. 'Check the installation' is the one that mends; this one
+# only looks. Complements 'Test all channels' (that tests the channels; this tests
+# the environment around them).
+
+CORE_CHECKUP_TOOLS = (("yt-dlp", "--version"), ("ffmpeg", "-version"),
+                      ("N_m3u8DL-RE", "--version"), ("ffprobe", "-version"))
+EXTRA_CHECKUP_TOOLS = ("aria2c", "streamlink", "mkvmerge", "SubtitleEdit", "7zr")
+
+
+def _probe_runnable(name, flag):
+    """(first line of the tool's version ask, '') when the tool is there and runs,
+    ('', 'not installed') when it isn't, ('', why) when it wouldn't run."""
+    path = tool_path(name)
+    if not path:
+        return "", "not installed"
+    try:
+        out = subprocess.run([path, flag], capture_output=True, text=True, timeout=30,
+                             encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        first = ((out.stdout or out.stderr or "").strip().splitlines() or [""])[0]
+        return (scrub(first[:80]), "") if first else ("", "no answer")
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", str(e)
+
+
+def checkup_core_tools():
+    """yt-dlp, ffmpeg, N_m3u8DL-RE and ffprobe: present and actually runnable."""
+    missing, broken, good = [], [], []
+    for name, flag in CORE_CHECKUP_TOOLS:
+        first, err = _probe_runnable(name, flag)
+        if err == "not installed":
+            missing.append(name)
+        elif err:
+            broken.append("%s (%s)" % (name, err))
+        else:
+            good.append("%s %s" % (name, first))
+    if missing or broken:
+        parts = (["missing: %s" % ", ".join(missing)] if missing else []) + \
+                (["won't run: %s" % ", ".join(broken)] if broken else [])
+        return "FIX", "%s - Tools > 'Check the installation' mends the tools" % "; ".join(parts)
+    return "OK", "all four run: %s" % "; ".join(good)
+
+
+def checkup_extra_tools():
+    """aria2c, streamlink, mkvmerge, SubtitleEdit, 7zr: nice to have, not vital."""
+    missing, good = [], []
+    for name in EXTRA_CHECKUP_TOOLS:
+        if not tool_path(name):
+            missing.append(name)
+        else:
+            good.append("%s: %s" % (name, tool_version(name)))
+    if missing:
+        return "NOTE", "here: %s. missing: %s (their jobs fall back to the built-ins where one exists)" % (
+            "; ".join(good) or "nothing", ", ".join(missing))
+    return "OK", "all five are here: %s" % "; ".join(good)
+
+
+def checkup_signins():
+    """The sign-in sites, with the one checker the sign-in dialogs all share."""
+    pref = (load_settings() or {}).get("signin_browser") or None
+    states, good = [], 0
+    for name, _url, domain in SIGNIN_SITES:
+        if domain == "10.com.au":  # email + password, not browser cookies
+            if saved_login_usable(domain):
+                good += 1
+                states.append("10: email + password saved on this PC")
+            else:
+                states.append("10: no saved sign-in (a session one may still work)")
+            continue
+        browser, state = signin_state(domain, pref)
+        if state == "ready":
+            good += 1
+            states.append("%s: signed in (%s)" % (name, "saved tokens" if browser == "tvnz"
+                                                  else BROWSER_LABEL.get(browser, browser)))
+        elif name == "9Now" and state in ("visited", "no", "noprofile"):
+            good += 1
+            states.append("9Now: downloads work without signing in")
+        else:
+            states.append("%s: not signed in" % name)
+    verdict = "OK" if good == len(SIGNIN_SITES) else "NOTE"
+    return verdict, "%d of %d signed in - %s" % (good, len(SIGNIN_SITES), "; ".join(states))
+
+
+def checkup_sites():
+    """The services' own servers, by the same polite probes the site status uses."""
+    words, rough = [], []
+    for target in STATUS_TARGETS:
+        verdict, detail = site_status(target)
+        words.append("%s: %s" % (target[0], detail))
+        if verdict != "fine":
+            rough.append(target[0])
+    if rough:
+        return "NOTE", "%s - nothing to fix on your side, wait it out. %s" % (
+            " and ".join(rough), "; ".join(words))
+    return "OK", "all %d answering fine" % len(STATUS_TARGETS)
+
+
+def checkup_nz():
+    """The NZ connection, by the plain-English verdict the NZ recipes use."""
+    words = nz_connection_test()
+    if "works:" in words:
+        return "OK", words
+    if "didn't work" in words:
+        return "FIX", words
+    return "NOTE", words  # none set, or answering from the wrong country
+
+
+def checkup_disk():
+    """Room on the drive the downloads land on, against the free-space minimum."""
+    o = load_settings() or {}
+    outdir = o.get("outdir") or ""
+    free = disk_free_gb(outdir)
+    if free is None:
+        return "NOTE", "couldn't measure the drive under %s" % (outdir or "the download folder")
+    minimum = float(o.get("min_free_gb") or 0)
+    if minimum and free < minimum:
+        return ("FIX", "%.1f GB free, under the %g GB minimum (Settings > General) - downloads "
+                       "wait until there's room" % (free, minimum))
+    if minimum and free < 2 * minimum:
+        return "NOTE", "%.1f GB free - getting close to the %g GB minimum" % (free, minimum)
+    return "OK", "%.1f GB free under %s" % (free, outdir or "the download folder")
+
+
+def checkup_writable():
+    """The download folder actually takes a file (and tidies its own probe away)."""
+    outdir = (load_settings() or {}).get("outdir") or ""
+    if outdir and not os.path.isdir(outdir):
+        return "FIX", "%s doesn't exist (Settings > General)" % outdir
+    probe = os.path.join(outdir or ".", ".rr-checkup-%d.tmp" % os.getpid())
+    try:
+        with open(probe, "w") as f:
+            f.write("x")
+        os.remove(probe)
+    except OSError as e:
+        return "FIX", "writes didn't land (%s) - check the folder's permissions" % e
+    return "OK", "takes writes"
+
+
+def checkup_settings_file():
+    """The settings file still reads (the app runs on defaults when it doesn't)."""
+    if not os.path.isfile(SETTINGS_FILE):
+        return "OK", "no settings file yet - the defaults are in use"
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            json.load(f)
+    except (OSError, ValueError) as e:
+        return ("FIX", "settings.json didn't read (%s) - the app is running on its defaults; "
+                       "fix or rename the file to keep your settings" % e)
+    return "OK", "it reads"
+
+
+def checkup_updates():
+    """The app's own version against GitHub, and the tools' update check age."""
+    words, verdict = [], "OK"
+    try:
+        upd = check_app_update()
+        if upd:
+            verdict = "NOTE"
+            words.append("Royal Ripper v%s is out - Tools > 'Check for a %s update'"
+                         % (upd["version"], APP_NAME))
+        else:
+            words.append("the app is up to date (v%s)" % VERSION)
+    except Exception as e:
+        verdict = "NOTE"
+        words.append("couldn't ask GitHub about app updates (%s)" % e)
+    days = stamp_age(TOOL_UPDATE_FILE)
+    if days == float("inf"):
+        words.append("the tools have never been update-checked yet")
+    elif days > 60 * 86400:
+        verdict = "NOTE"
+        words.append("the tools haven't been update-checked in %d days (Tools > 'Update all the "
+                     "other tools now')" % int(days // 86400))
+    return verdict, "; ".join(words)
+
+
+def default_checkup_checks():
+    """The mechanic's list: (title, check) pairs, each an existing function the app
+    already trusts. The order here is the report's order."""
+    return (
+        ("The download tools", checkup_core_tools),
+        ("The optional tools", checkup_extra_tools),
+        ("The sign-ins", checkup_signins),
+        ("The sites", checkup_sites),
+        ("The NZ connection", checkup_nz),
+        ("Room on the drive", checkup_disk),
+        ("The download folder", checkup_writable),
+        ("The settings file", checkup_settings_file),
+        ("Updates", checkup_updates),
+    )
+
+
+def app_checkup(checks=None):
+    """Run the checks, read-only. -> [(verdict, title, words)] with verdict one of
+    OK / NOTE / FIX. A check that raises answers FIX with the error named rather
+    than letting one bad probe sink the report."""
+    out = []
+    for title, fn in (checks if checks is not None else default_checkup_checks()):
+        try:
+            verdict, words = fn()
+        except Exception as e:
+            verdict, words = "FIX", "the check itself didn't run (%s)" % e
+        out.append((verdict, title, words))
+    return out
+
+
+def checkup_report_text(lines):
+    """The checkup as copyable text, scrubbed like a problem report - no emails,
+    tokens or the Windows user name ever ride along."""
+    return "\n".join(scrub("%-4s  %s: %s" % (v, t, w)) for v, t, w in lines)
+
+
 def _bat_path(p):
     return p.replace("%", "%%")  # a % in a folder name would otherwise be read as a variable
 
@@ -9672,6 +9887,7 @@ class App:
         tools.add_command(label="Make a problem report", command=self.report_problem)
         tools.add_command(label="Test all channels ...", command=self.selftest_dialog)
         tools.add_command(label="Site status ...", command=self.status_dialog)
+        tools.add_command(label="App checkup ...", command=self.checkup_dialog)
         tools.add_command(label="Check the installation", command=self.install_check)
         tools.add_command(label="Sign-in status ...", command=self.signin_status_dialog)
         tools.add_command(label="Antivirus helper ...", command=lambda: self.antivirus_dialog())
@@ -10623,6 +10839,52 @@ class App:
         ttk.Label(b, foreground="#888", text="Double-click a site to sign in").pack(side="left", padx=6)
         ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
         fill()
+
+    def checkup_dialog(self):
+        """Tools > App checkup ...: the mechanic's report on the machine - the tools,
+        the sign-ins, the sites, the NZ connection, the drive, the settings file,
+        the update state. It only looks; 'Check the installation' is the one that mends."""
+        win = tk.Toplevel(self.root)
+        win.title("App checkup")
+        win.transient(self.root)
+        tv = ttk.Treeview(win, columns=("verdict", "words"), show="headings", height=12, selectmode="browse")
+        tv.heading("verdict", text="Verdict")
+        tv.heading("words", text="What it found")
+        tv.column("verdict", width=70, anchor="center")
+        tv.column("words", width=650, anchor="w", stretch=True)
+        tv.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+        status = tk.StringVar(value="Looking the machine over - nothing is changed ...")
+        ttk.Label(win, textvariable=status, foreground="#888").pack(anchor="w", padx=10)
+        lines = []
+
+        def done(rows):
+            try:
+                tv.delete(*tv.get_children())
+                lines[:] = rows
+                for verdict, title, words in rows:
+                    tv.insert("", "end", values=(verdict, "%s: %s" % (title, words)))
+                n = lambda v: sum(1 for r in rows if r[0] == v)
+                status.set("%d checks - nothing was changed." % len(rows))
+                self.log("App checkup: %d OK, %d NOTE, %d FIX." % (n("OK"), n("NOTE"), n("FIX")))
+            except tk.TclError:  # the window was closed while it looked
+                pass
+
+        def work():
+            rows = app_checkup()
+            self.ui(lambda: done(rows))
+        self.bg(work)
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(checkup_report_text(lines))
+            self.log("The checkup report is on the clipboard (scrubbed: no emails, tokens or your user name).")
+
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Button(b, text="Copy report", command=copy).pack(side="left")
+        ttk.Label(b, foreground="#888", text="It only looks - 'Check the installation' is the one that mends."
+                  ).pack(side="left", padx=8)
+        ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
 
     # ---- 1.0.8: export / import
     def export_clicked(self):

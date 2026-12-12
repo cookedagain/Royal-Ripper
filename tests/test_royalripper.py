@@ -6274,6 +6274,153 @@ class SliceCrawlTests(unittest.TestCase):
         self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
 
 
+class CheckupTests(unittest.TestCase):
+    """The app checkup: a read-only mechanic's report. Every check answers in
+    plain words with an OK/NOTE/FIX verdict, one bad probe can't sink the
+    report, and the copied text is scrubbed like a problem report."""
+
+    TITLES = ("The download tools", "The optional tools", "The sign-ins", "The sites",
+              "The NZ connection", "Room on the drive", "The download folder",
+              "The settings file", "Updates")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="checkup-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _patch(self, name, value):
+        self.addCleanup(setattr, rr, name, getattr(rr, name))
+        setattr(rr, name, value)
+
+    def test_a_report_composes_and_a_bad_check_cant_sink_it(self):
+        def boom():
+            raise RuntimeError("socket exploded")
+        checks = (("Good", lambda: ("OK", "all fine")),
+                  ("Sad", lambda: ("FIX", "it broke")),
+                  ("Boom", boom))
+        rows = rr.app_checkup(checks)
+        self.assertEqual([r[1] for r in rows], ["Good", "Sad", "Boom"])
+        self.assertEqual(rows[0], ("OK", "Good", "all fine"))
+        self.assertEqual(rows[1], ("FIX", "Sad", "it broke"))
+        self.assertEqual(rows[2], ("FIX", "Boom", "the check itself didn't run (socket exploded)"))
+        self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
+
+    def test_the_default_list_runs_end_to_end_with_fakes(self):
+        self._patch("tool_path", lambda name: "X:\\bin\\%s.exe" % name)
+        self._patch("subprocess", SimpleNamespace(run=lambda a, **kw: SimpleNamespace(
+            returncode=0, stdout="1.2.3 (2026-12-01)", stderr="")))
+        self._patch("tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
+        self._patch("signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
+        self._patch("saved_login_usable", lambda site, log=None: True)
+        self._patch("site_status", lambda target: ("fine", "answers quick"))
+        self._patch("nz_connection_test",
+                    lambda proxy=None: "The NZ connection works: 1.2.3.4 answers from New Zealand. "
+                                       "TVNZ+ will play.")
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
+                                              "signin_browser": ""})
+        self._patch("disk_free_gb", lambda path: 100.0)
+        self._patch("check_app_update", lambda: None)
+        self._patch("stamp_age", lambda path: 100.0)
+        sfile = os.path.join(self.tmp, "settings.json")
+        self._patch("SETTINGS_FILE", sfile)
+        with open(sfile, "w", encoding="utf-8") as f:
+            json.dump({"outdir": self.tmp}, f)
+        rows = rr.app_checkup()
+        self.assertEqual([r[1] for r in rows], list(self.TITLES))
+        self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
+        self.assertEqual(rows[0][0], "OK")            # the tools run
+        self.assertIn("all four run", rows[0][2])
+        self.assertEqual(rows[1][0], "OK")            # the optional tools are here
+        self.assertEqual(rows[2][0], "OK")            # 6 of 6 signed in
+        self.assertIn("6 of 6 signed in", rows[2][2])
+        self.assertEqual(rows[3][0], "OK")            # the sites answer
+        self.assertIn("all 7 answering fine", rows[3][2])
+        self.assertEqual(rows[4][0], "OK")            # the NZ connection
+        self.assertEqual(rows[6], ("OK", "The download folder", "takes writes"))
+        self.assertEqual(rows[7], ("OK", "The settings file", "it reads"))
+        self.assertEqual(os.listdir(self.tmp), ["settings.json"])  # the write probe tidied itself
+
+    def test_every_probe_failing_still_produces_the_full_report(self):
+        def dead(*a, **kw):
+            raise RuntimeError("no machine")
+        for name in ("tool_path", "tool_version", "signin_state", "saved_login_usable",
+                     "site_status", "nz_connection_test", "load_settings", "check_app_update"):
+            self._patch(name, dead)
+        self._patch("disk_free_gb", dead)
+        self._patch("SETTINGS_FILE", os.path.join(self.tmp, "gone.json"))
+        rows = rr.app_checkup()
+        self.assertEqual([r[1] for r in rows], list(self.TITLES))  # every check still reports
+        self.assertTrue(all(r[2] for r in rows))                   # each in plain words
+        self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
+        self.assertTrue(any("the check itself didn't run" in r[2] for r in rows))
+        self.assertEqual(rows[7], ("OK", "The settings file",
+                                   "no settings file yet - the defaults are in use"))
+
+    def test_the_copied_report_is_scrubbed(self):
+        lines = [("OK", "The download tools", "ready for me@example.com at C:\\Users\\oopsc\\bin"),
+                 ("NOTE", "The sites", "TVNZ+: rough (HTTP 403 at https://edge.x/i.mpd?token=%s)"
+                  % ("T" * 40))]
+        text = rr.checkup_report_text(lines)
+        self.assertNotIn("@example.com", text)
+        self.assertIn("[email]", text)
+        self.assertNotIn("oopsc", text)          # the Windows user name never rides along
+        self.assertIn("[user]", text)
+        self.assertNotIn("T" * 40, text)         # nor a query token
+        self.assertIn("token=[removed]", text)
+        for line in text.splitlines():
+            self.assertTrue(line.startswith(("OK  ", "NOTE", "FIX ")), line)
+
+    def test_the_writable_probe_takes_a_write_and_tidies_it(self):
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5"})
+        self.assertEqual(rr.checkup_writable(), ("OK", "takes writes"))
+        self.assertEqual(os.listdir(self.tmp), [])  # nothing written, the probe is spent
+        gone = os.path.join(self.tmp, "nope")
+        self._patch("load_settings", lambda: {"outdir": gone, "min_free_gb": "5"})
+        self.assertEqual(rr.checkup_writable(),
+                         ("FIX", "%s doesn't exist (Settings > General)" % gone))
+
+    def test_the_drive_check_says_room_plainly(self):
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "999999"})
+        self.assertEqual(rr.checkup_disk()[0], "FIX")
+        self.assertIn("minimum", rr.checkup_disk()[1])
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": ""})
+        self.assertEqual(rr.checkup_disk()[0], "OK")
+        self._patch("disk_free_gb", lambda path: None)
+        self.assertEqual(rr.checkup_disk(),
+                         ("NOTE", "couldn't measure the drive under %s" % self.tmp))
+
+    def test_the_settings_file_and_nz_checks_say_it_plainly(self):
+        sfile = os.path.join(self.tmp, "settings.json")
+        self._patch("SETTINGS_FILE", sfile)
+        with open(sfile, "w", encoding="utf-8") as f:
+            json.dump({"outdir": self.tmp}, f)
+        self.assertEqual(rr.checkup_settings_file(), ("OK", "it reads"))
+        with open(sfile, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.assertEqual(rr.checkup_settings_file()[0], "FIX")
+        self.assertIn("running on its defaults", rr.checkup_settings_file()[1])
+        os.remove(sfile)
+        self.assertEqual(rr.checkup_settings_file(),
+                         ("OK", "no settings file yet - the defaults are in use"))
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection works: 1.2.3.4 "
+                                                             "answers from New Zealand. TVNZ+ will play.")
+        self.assertEqual(rr.checkup_nz()[0], "OK")
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection answers from AU "
+                                                             "(1.2.3.4), not New Zealand - TVNZ+ will still refuse.")
+        self.assertEqual(rr.checkup_nz()[0], "NOTE")
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection didn't work "
+                                                             "(timed out). Check the proxy address.")
+        self.assertEqual(rr.checkup_nz()[0], "FIX")
+
+    def test_the_menu_offers_it_and_the_report_stays_read_only(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('label="App checkup ..."', src)
+        self.assertLess(src.index('label="App checkup ..."'), src.index('label="Check the installation"'))
+        self.assertIn("rows = app_checkup()", src)  # the dialog runs the read-only checks
+        self.assertIn("self.root.clipboard_append(checkup_report_text(lines))", src)
+        self.assertIn("command=self.install_check", src)  # the repair door stays its own item
+
+
 class WatchAirTests(unittest.TestCase):
     """The air-time aware watch list: a ThreeNow show page queued from the watch
     list holds the episodes the catalogue dates after today ('will queue it
