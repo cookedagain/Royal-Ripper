@@ -5635,7 +5635,7 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual((detail, len(hashes)), ("", 2))
         a = calls[0]
-        self.assertEqual(a[1:5], ["-v", "error", "-nostdin", "-i"])  # quiet, never eats stdin
+        self.assertEqual(a[1:6], ["-v", "error", "-nostdin", "-y", "-i"])  # quiet, never eats stdin, overwrites its own temp
         self.assertEqual(a.count("-map"), 2)  # one invocation, two answers
         self.assertIn("-sn", a)  # subs aren't decoded...
         self.assertIn("-dn", a)  # ...and neither is the data stream
@@ -5781,11 +5781,12 @@ class DecodeVerifyTests(unittest.TestCase):
             ok, detail, hashes = rr.decode_verified(out)
             self.assertTrue(ok)
             self.assertEqual(detail, "")
-            self.assertEqual(len(hashes), 2)  # the video and the audio, packet-hashed
-            for h in hashes:
-                n, kind, md5 = h.split(",")
-                self.assertEqual(kind, "v" if n == "0" else "a")
-                self.assertRegex(md5, r"^MD5=[0-9a-f]{32}$")
+            # the video and the audio, packet-hashed (the file also carries
+            # ffmpeg's header lines, so go through the parser, not len())
+            oh = rr.ohash_from_streamhash(hashes)
+            self.assertTrue(oh and "0v=" in oh and "1a=" in oh)
+            for pair in oh.split():
+                self.assertRegex(pair.split("=", 1)[1], r"^[0-9a-f]{32}$")
             data = bytearray(open(out, "rb").read())
             data[len(data) * 2 // 3] ^= 0xFF  # rot inside the mdat, where the frames live
             bad = os.path.join(tmp, "bad.mp4")
@@ -5858,6 +5859,28 @@ class SiteChangedTests(unittest.TestCase):
                          "0v=MD5=aaa 1a=MD5=bbb")  # subs follow the settings, not the site
         self.assertIsNone(rr.ohash_from_streamhash(None))
         self.assertIsNone(rr.ohash_from_streamhash(["2,s,MD5=ccc"]))
+
+    def test_the_real_ffmpeg_streamhash_parses(self):
+        # the file as ffmpeg 63.x actually writes it (2026-12-12 live proof): the
+        # hash is bare hex with a size column, and each stream's type rides the
+        # #media_type headers - the old "kind column" reading matched nothing
+        lines = ["#format: stream checksums", "#version: 2", "#hash: MD5",
+                 "#extradata 0,                              44, a086dbcf9e3175406454f77a08925a7a",
+                 "#extradata 1,                               5, ff45c3a76898cdd565877d2f8752846e",
+                 "#software: Lavf63.21.102", "#tb 0: 1/10240", "#media_type 0: video",
+                 "#codec_id 0: h264", "#dimensions 0: 128x72", "#sar 0: 1/1",
+                 "#tb 1: 1/44100", "#media_type 1: audio", "#codec_id 1: aac",
+                 "#sample_rate 1: 44100", "#channel_layout_name 1: mono",
+                 "#stream#, size, hash",
+                 "0,        8038, 9cfd37be6b5a5b19b3b8ef85d37fd30e",
+                 "1,        8688, 9759819cb445cf3bc4dac99bd13996cd"]
+        self.assertEqual(rr.ohash_from_streamhash(lines),
+                         "0v=9cfd37be6b5a5b19b3b8ef85d37fd30e 1a=9759819cb445cf3bc4dac99bd13996cd")
+        # a subtitle stream rides the same file - and stays out of the hash
+        lines_sub = lines[:15] + ["#media_type 2: subtitle"] + lines[15:] + ["2,         555, " + "a" * 32]
+        self.assertEqual(rr.ohash_from_streamhash(lines_sub),
+                         "0v=9cfd37be6b5a5b19b3b8ef85d37fd30e 1a=9759819cb445cf3bc4dac99bd13996cd")
+        self.assertIsNone(rr.ohash_from_streamhash(["#format: stream checksums"]))
 
     def test_what_counts_as_the_same_download(self):
         old = self._old_fp()
