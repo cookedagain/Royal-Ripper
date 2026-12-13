@@ -326,12 +326,14 @@ def build_args(ytdlp, url, o, login=None):
         if sort:
             a += ["-S", ",".join(sort)]
         if o["subs"]:
-            # SBS labels its tracks inconsistently, so take every track it offers there.
-            langs = "all,-live_chat" if "sbs.com.au" in url.lower() else "en.*"
+            # Every subtitle track the site offers: SBS labels its tracks inconsistently and
+            # TVNZ+ carries te reo Maori captions, so taking English only drops real tracks.
+            # (live_chat is YouTube's chatter, not a subtitle.)
             # Convert to SRT first (embeds far more reliably than raw WebVTT); WebM can only hold
             # WebVTT, so use that there. Because --write-subs is given, the files are also kept.
             conv = "vtt" if o["container"] == "webm" else "srt"
-            a += ["--write-subs", "--sub-langs", langs, "--convert-subs", conv, "--embed-subs"]
+            a += ["--write-subs", "--sub-langs", "all,-live_chat", "--convert-subs", conv,
+                  "--embed-subs"]
 
     if o["meta"]:
         a += ["--embed-metadata"]
@@ -1024,8 +1026,33 @@ def verify_media(files, log=lambda t: None):
     return bad
 
 
+def _audio_langs(path):
+    """The language tag of each audio stream in a media file, in stream order - ''
+    where the container doesn't say. The mux keeps each audio track's own language
+    with these (the all-audio preference can carry community-language tracks, so
+    "everything is English" stopped being true); '' falls back to English there."""
+    ffprobe = tool_path("ffprobe")
+    if not ffprobe or not os.path.isfile(path):
+        return []
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-of", "json", path],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, creationflags=NO_WINDOW)
+        streams = (json.loads(r.stdout or "{}").get("streams") or [])
+    except Exception:
+        return []
+    out = []
+    for s in streams:
+        if s.get("codec_type") != "audio":
+            continue
+        lang = (s.get("tags") or {}).get("language") or ""
+        out.append("" if lang.lower() == "und" else lang)
+    return out
+
+
 def mux_pack(ffmpeg, media, subs, out, meta):
-    """Mux like the Rip Pack: video + audio (English), subtitles tagged and titled, forced
+    """Mux like the Rip Pack: video + audio (each track keeping its own language,
+    English where the source doesn't say), subtitles tagged and titled, forced
     subtitles flagged forced, none switched on by default. Streams are copied, never re-encoded.
     media[0] is the main file; any further media files are extra audio tracks."""
     mp4 = out.lower().endswith(".mp4")
@@ -1038,7 +1065,15 @@ def mux_pack(ffmpeg, media, subs, out, meta):
         a += ["-map", "%d:a?" % i]
     for i in range(len(subs)):
         a += ["-map", "%d:0" % (len(media) + i)]
-    a += ["-c", "copy", "-c:s", "mov_text" if mp4 else "srt", "-metadata:s:a", "language=eng"]
+    a += ["-c", "copy", "-c:s", "mov_text" if mp4 else "srt"]
+    alangs = []
+    for f in list(media):
+        alangs += _audio_langs(f)
+    if alangs:  # each audio stream keeps its own language; untagged ones stay English
+        for i, lang in enumerate(alangs):
+            a += ["-metadata:s:a:%d" % i, "language=" + (lang or "eng")]
+    else:       # nothing could be probed - keep the old everything-English stamp
+        a += ["-metadata:s:a", "language=eng"]
     for i, f in enumerate(subs):
         base, forced = sub_info(f)
         name = LANG_NAMES.get(base, base.upper())
@@ -3115,6 +3150,19 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
     return args
 
 
+def _audio_lang_args(atracks):
+    """Language tags for the hosted merge's audio outputs, one per audio track in
+    order, taken from the manifest's own lang= attribute ('en-AU' rides as 'en';
+    ffmpeg converts to the ISO form mp4 wants). No tag where the manifest doesn't
+    say - the all-audio preference can carry community-language tracks."""
+    out = []
+    for i, t in enumerate(atracks or []):
+        lang = (t.get("lang") or "").split("-", 1)[0].strip().lower()
+        if lang and lang != "und":
+            out += ["-metadata:s:a:%d" % i, "language=" + lang]
+    return out
+
+
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
                     best=0, log=None, status=None, should_stop=None, *, limit=0,
                     extra_headers=None, threads=4, prefer_ad=False, all_audio=False):
@@ -3461,7 +3509,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
             cmd += ["-map", "0:v:0"]
             for i in range(len(afrags)):
                 cmd += ["-map", "%d:a:0" % (i + 1)]
-        r = subprocess.run(cmd + ["-c", "copy", merged],
+        r = subprocess.run(cmd + ["-c", "copy"] + _audio_lang_args(atracks) + [merged],
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=1800, creationflags=NO_WINDOW)
         if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
@@ -5560,6 +5608,8 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta):
     for n, f in enumerate(media):
         tracks = _mkv_tracks(mkvmerge, f)
         a += ["--no-global-tags", "--no-subtitles"] + ([] if n == 0 else ["--no-video"])
+        probed = _audio_langs(f)  # each audio track keeps its own language; untagged stays English
+        k = 0
         for t in tracks:
             if t.get("type") == "video" and n == 0:
                 a += ["--language", "%d:und" % t["id"]]
@@ -5569,7 +5619,9 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta):
                     a += ["--color-matrix-coefficients", "%d:1" % t["id"], "--color-transfer-characteristics",
                           "%d:1" % t["id"], "--color-primaries", "%d:1" % t["id"]]
             elif t.get("type") == "audio":
-                a += ["--language", "%d:en" % t["id"]]
+                lang = probed[k] if k < len(probed) else ""
+                k += 1
+                a += ["--language", "%d:%s" % (t["id"], lang or "en")]
         a.append(f)
     for f in subs:
         base, forced = sub_info(f)

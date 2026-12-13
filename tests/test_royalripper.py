@@ -6134,6 +6134,134 @@ class AllAudioTests(unittest.TestCase):
         self.assertIn('text="Keep every audio track the site offers (described + main)"', src)
 
 
+class TrackLanguagesTests(unittest.TestCase):
+    """Every track keeps its own real language: the mux tags each audio stream
+    from what the source says (English only when nothing says otherwise), the
+    hosted merge tags from the manifest's own lang=, and the generic yt-dlp
+    route takes every subtitle language - not just English."""
+
+    class _Res:
+        def __init__(self, stdout="", returncode=0, stderr=""):
+            self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
+
+    def _probe(self, streams):
+        return json.dumps({"streams": streams})
+
+    def test_audio_langs_reads_each_streams_language(self):
+        fd, path = tempfile.mkstemp(suffix=".mp4")
+        os.close(fd)
+        real_run, real_tool = rr.subprocess.run, rr.tool_path
+        rr.subprocess.run = lambda *a, **k: self._Res(stdout=self._probe([
+            {"codec_type": "video", "tags": {"language": "und"}},
+            {"codec_type": "audio", "tags": {"language": "mi"}},
+            {"codec_type": "audio", "tags": {}}]))
+        rr.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        try:
+            self.assertEqual(rr._audio_langs(path), ["mi", ""])
+        finally:
+            rr.subprocess.run, rr.tool_path = real_run, real_tool
+            os.remove(path)
+
+    def test_audio_langs_stays_silent_without_ffprobe(self):
+        real_tool = rr.tool_path
+        rr.tool_path = lambda name: None
+        try:
+            self.assertEqual(rr._audio_langs("whatever.mp4"), [])
+        finally:
+            rr.tool_path = real_tool
+
+    def test_the_mux_tags_each_audio_stream_with_its_own_language(self):
+        d = tempfile.mkdtemp()
+        video = os.path.join(d, "video.mp4"); open(video, "wb").close()
+        extra = os.path.join(d, "video2.m4a"); open(extra, "wb").close()
+        out = os.path.join(d, "final.mp4")
+        probes = {video: self._probe([{"codec_type": "audio", "tags": {"language": "mi"}},
+                                      {"codec_type": "audio", "tags": {"language": "und"}}]),
+                  extra: self._probe([{"codec_type": "audio", "tags": {"language": "en"}}])}
+        calls = []
+        real_run, real_tool = rr.subprocess.run, rr.tool_path
+
+        def fake_run(a, **k):
+            calls.append(list(a))
+            if a[0] == "ffprobe":
+                return self._Res(stdout=probes.get(a[-1], "{}"))
+            open(a[-1], "wb").close()  # the mux "succeeds"
+            return self._Res()
+
+        rr.subprocess.run, rr.tool_path = fake_run, (
+            lambda name: "ffprobe" if name == "ffprobe" else None)
+        try:
+            rr.mux_pack("ffmpeg", [video, extra], [], out, {})
+        finally:
+            rr.subprocess.run, rr.tool_path = real_run, real_tool
+        mux = calls[-1]
+        self.assertEqual(mux[mux.index("-metadata:s:a:0") + 1], "language=mi")
+        self.assertEqual(mux[mux.index("-metadata:s:a:1") + 1], "language=eng")  # und falls back
+        self.assertEqual(mux[mux.index("-metadata:s:a:2") + 1], "language=en")
+        self.assertNotIn("-metadata:s:a", mux)  # the blanket English stamp is gone
+
+    def test_the_mux_stamps_english_when_nothing_can_be_probed(self):
+        d = tempfile.mkdtemp()
+        video = os.path.join(d, "video.mp4"); open(video, "wb").close()
+        out = os.path.join(d, "final.mp4")
+        calls = []
+        real_run, real_tool = rr.subprocess.run, rr.tool_path
+
+        def fake_run(a, **k):
+            calls.append(list(a))
+            open(a[-1], "wb").close()
+            return self._Res()
+
+        rr.subprocess.run, rr.tool_path = fake_run, (lambda name: None)
+        try:
+            rr.mux_pack("ffmpeg", [video], [], out, {})
+        finally:
+            rr.subprocess.run, rr.tool_path = real_run, real_tool
+        mux = calls[-1]
+        i = mux.index("-metadata:s:a")
+        self.assertEqual(mux[i + 1], "language=eng")  # the old blanket stamp, kept as fallback
+
+    def test_the_mkvmerge_mux_also_keeps_each_tracks_language(self):
+        d = tempfile.mkdtemp()
+        media = os.path.join(d, "video.mp4"); open(media, "wb").close()
+        out = os.path.join(d, "final.mkv")
+        real_run, real_tracks, real_tool = rr.subprocess.run, rr._mkv_tracks, rr.tool_path
+        rr._mkv_tracks = lambda m, f: [{"id": 0, "type": "video"},
+                                       {"id": 1, "type": "audio"},
+                                       {"id": 2, "type": "audio"}]
+        rr.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        calls = []
+
+        def fake_run(a, **k):
+            calls.append(list(a))
+            if a[0] == "ffprobe":
+                return self._Res(stdout=self._probe([
+                    {"codec_type": "audio", "tags": {"language": "mi"}},
+                    {"codec_type": "audio"}]))
+            open(a[a.index("-o") + 1], "wb").close()  # mkvmerge "succeeds"
+            return self._Res()
+
+        rr.subprocess.run = fake_run
+        try:
+            rr.mux_mkvmerge("mkvmerge", [media], [], out, {})
+        finally:
+            rr.subprocess.run, rr._mkv_tracks, rr.tool_path = real_run, real_tracks, real_tool
+        langs = [calls[-1][i + 1] for i, x in enumerate(calls[-1]) if x == "--language"]
+        self.assertEqual(langs, ["0:und", "1:mi", "2:en"])
+
+    def test_the_hosted_merge_tags_from_the_manifests_own_language(self):
+        self.assertEqual(
+            rr._audio_lang_args([{"lang": "mi"}, {"lang": "en-AU"}, {"lang": ""},
+                                 {"lang": "und"}, {"role": "description"}]),
+            ["-metadata:s:a:0", "language=mi", "-metadata:s:a:1", "language=en"])
+
+    def test_the_generic_route_takes_every_subtitle_language(self):
+        args = rr.build_args("yt-dlp", "https://www.youtube.com/watch?v=abc",
+                             dict(rr.DEFAULTS, subs=True))
+        self.assertEqual(args[args.index("--sub-langs") + 1], "all,-live_chat")
+        self.assertIn("--embed-subs", args)
+
+
 class SliceResp:
     """A fake ranged response: status, headers, and a body served in reads."""
 

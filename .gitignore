@@ -1,6 +1,12 @@
 # Personal data - never upload
 settings.json*
 logins.dat
+# the TVNZ+ sign-in's tokens and the registered play device's secret stay local
+tvnz-signin.json*
+tvnz-device.json*
+# runtime folders: the daily logs/diagnostics and the per-download receipts
+logs/
+receipts/
 queue.json*
 history.jsonl*
 watchlist.json*
