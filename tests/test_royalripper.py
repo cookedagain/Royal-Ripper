@@ -6082,6 +6082,58 @@ class AudioDescriptionTests(unittest.TestCase):
         self.assertIn('text="Prefer the audio-description track when a show has one"', src)
 
 
+class AllAudioTests(unittest.TestCase):
+    """Keep every audio track the site offers: the preference that rides beside
+    the audio-description choice - the show's own sound stays the default track
+    and the description services come along behind it, all embedded."""
+
+    def _args(self, o, cap=1080):
+        return rr.nm_protected_args("nm", "https://host/manifest.mpd", os.getcwd(), o,
+                                    heights=(720, 1080), cap=cap)
+
+    def test_the_device_route_selects_every_audio_track(self):
+        args = self._args({"allaudio": True})
+        self.assertNotIn("--auto-select", args)  # auto-select ignores the selectors
+        self.assertEqual(args[args.index("-sv") + 1], "best")
+        self.assertEqual(args[args.index("-sa") + 1], "all")
+        self.assertNotIn("--drop-audio", args)  # nothing audio-wise is dropped
+
+    def test_the_device_route_keeps_todays_shape_by_default(self):
+        args = self._args({})
+        self.assertIn("--auto-select", args)
+        self.assertNotIn("-sa", args)
+        self.assertIs(rr.DEFAULTS["allaudio"], False)
+
+    def _tracks(self):
+        main = {"role": "", "reps": [("a1", 0, 128000)]}
+        desc = {"role": "description", "reps": [("a2", 0, 64000)]}
+        return [desc, main]  # TVNZ+ lists its description service first
+
+    def test_the_hosted_order_is_main_first_then_described(self):
+        got = rr.order_audio_tracks(self._tracks(), all_audio=True)
+        self.assertEqual([t["role"] for t in got], ["", "description"])
+
+    def test_one_track_when_the_preference_is_off(self):
+        got = rr.order_audio_tracks(self._tracks())
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["role"], "")  # the show's own sound, as always
+
+    def test_the_described_preference_still_wins_when_all_audio_is_off(self):
+        got = rr.order_audio_tracks(self._tracks(), prefer_ad=True)
+        self.assertEqual(got[0]["role"], "description")
+
+    def test_a_manifest_without_roles_still_gets_every_track(self):
+        bare = [{"reps": [("a", 0, 1)]}, {"reps": [("b", 0, 2)]}]
+        got = rr.order_audio_tracks(bare, all_audio=True)
+        self.assertEqual(len(got), 2)
+
+    def test_all_audio_is_wired_through(self):
+        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
+                   encoding="utf-8").read()
+        self.assertIn('"all_audio": bool(o.get("allaudio"))', src)
+        self.assertIn('text="Keep every audio track the site offers (described + main)"', src)
+
+
 class SliceResp:
     """A fake ranged response: status, headers, and a body served in reads."""
 

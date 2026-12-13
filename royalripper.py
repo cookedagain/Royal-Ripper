@@ -168,6 +168,7 @@ DEFAULTS = {
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
     "autoretry": False, "weatherretry": True, "receipts": False, "decodeverify": False,
     "audiodesc": False,
+    "allaudio": False,  # keep every audio track the site offers (main + described), not one
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
@@ -3059,6 +3060,19 @@ def pick_audio_track(auds, prefer_ad=False, log=None):
     return (mains or auds)[0]
 
 
+def order_audio_tracks(auds, prefer_ad=False, all_audio=False):
+    """The audio adaptation sets a download carries, in mux order. One set - the
+    show's own sound, or the described one when the preference asks - unless the
+    all-audio preference is on, when every set comes along: the show's own sound
+    first (it stays the default track), the description services after it."""
+    if not all_audio:
+        return [pick_audio_track(auds, prefer_ad=prefer_ad)]
+    mains = [t for t in auds if t.get("role") != "description"]
+    descs = [t for t in auds if t.get("role") == "description"]
+    ordered = mains + descs
+    return ordered or list(auds)
+
+
 def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
                       cap=0, ff=None):
     """The device route's full N_m3u8DL-RE argument list.
@@ -3072,17 +3086,24 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
     muxed - unless the audio-description preference is on, when the drop is
     left out and the description track is what auto-select picks first. A drop
     that matches nothing changes nothing, so manifests without roles or extra
-    renditions behave exactly as before.
+    renditions behave exactly as before. The all-audio preference replaces
+    --auto-select with explicit selectors instead: best video, every audio
+    adaptation set (the show's own sound keeps riding role=description-less),
+    and the mkvmerge tail keeps them all as tracks.
     """
     args = [nm, src, "--save-dir", work, "--save-name", "video", "--tmp-dir",
-            os.path.join(work, "tmp"), "--auto-select", "--no-log", "--no-ansi-color",
+            os.path.join(work, "tmp"), "--no-log", "--no-ansi-color",
             "--disable-update-check", "--thread-count", o.get("frags") or "4",
             "--download-retry-count", "10", "--sub-format", "SRT"]
     above = [h for h in sorted(heights or []) if cap and h > cap]
     if above:
         args += ["--drop-video", "res=x(%s):for=all" % "|".join(str(h) for h in above)]
-    if not o.get("audiodesc"):
-        args += ["--drop-audio", "role=description:for=all"]
+    if o.get("allaudio"):
+        args += ["-sv", "best", "-sa", "all"]
+    else:
+        args += ["--auto-select"]
+        if not o.get("audiodesc"):
+            args += ["--drop-audio", "role=description:for=all"]
     if o.get("rate", "").strip():
         args += ["--max-speed", o["rate"].strip()]
     if ff:
@@ -3096,7 +3117,7 @@ def nm_protected_args(nm, src, work, o, keys_file=None, proxy=None, heights=(),
 
 def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, work,
                     best=0, log=None, status=None, should_stop=None, *, limit=0,
-                    extra_headers=None, threads=4, prefer_ad=False):
+                    extra_headers=None, threads=4, prefer_ad=False, all_audio=False):
     """Download + decrypt a protected DASH title with the user's own browser Widevine.
 
     Hosts the newest installed widevinecdm.dll in this process, lets it sign the
@@ -3138,13 +3159,6 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
     if not vids or not auds:
         return None
     vtrack = _main_video_track(vids)
-    atrack = pick_audio_track(auds, prefer_ad=prefer_ad, log=log)
-    vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
-    if best:
-        vrep = next((r for r in vcands if r[1] <= best), vcands[-1])
-    else:
-        vrep = vcands[0]
-    arep = max(atrack["reps"], key=lambda r: r[2])
 
     def seg_count(t):
         if t.get("times"):
@@ -3154,11 +3168,23 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
         total = int(round(tracks["duration"] * t["timescale"]))
         return max(1, -(-total // t["segdur"]))
 
-    vcount, acount = seg_count(vtrack), seg_count(atrack)
-    if not vcount or not acount:
+    atracks = [t for t in order_audio_tracks(auds, prefer_ad=prefer_ad, all_audio=all_audio)
+               if seg_count(t)]
+    if len(atracks) > 1:
+        log("Keeping every audio track the site offers (%d of them)." % len(atracks))
+    vcands = sorted(vtrack["reps"], key=lambda r: (-r[1], -r[2]))
+    if best:
+        vrep = next((r for r in vcands if r[1] <= best), vcands[-1])
+    else:
+        vrep = vcands[0]
+
+    vcount = seg_count(vtrack)
+    acounts = [seg_count(t) for t in atracks]
+    if not vcount or not acounts:
         return None
     if limit:
-        vcount, acount = min(vcount, limit), min(acount, limit)
+        vcount = min(vcount, limit)
+        acounts = [min(c, limit) for c in acounts]
     sources = cdm_sources()
     if not sources:
         return None
@@ -3178,7 +3204,9 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
         return None  # a broken CDM install costs this route, not the download
     storage = None
     cdm = None
-    vfrag = afrag = merged = None
+    vfrag = None
+    afrags = []
+    merged = None
     ok = False
     try:
         log("Trying your installed browser's Widevine (%s widevinecdm): it signs the "
@@ -3306,39 +3334,49 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
 
         # ---- the segments: fetch, parse, decrypt every sample, write clear fMP4 ----
         v_init = _fetch_bytes(_dash_url(vtrack, vrep[0]), origin + "/", log=done)
-        a_init = _fetch_bytes(_dash_url(atrack, arep[0]), origin + "/", log=done)
-        vinfo, ainfo = _init_track(v_init, b"encv"), _init_track(a_init, b"enca")
+        vinfo = _init_track(v_init, b"encv")
         # the licence grants every key the box asked for, but the CDM's keys-change
         # list only ever reads its first entry back cleanly - so the ids the box
         # itself carries count as granted too
         pool = list(host.key_ids) + [k for k in asked if k not in host.key_ids]
         v_kid = _track_key_id(vinfo[2], pool, kid)
-        a_kid = _track_key_id(ainfo[2], pool, kid)
-        for label, info in (("video", vinfo), ("audio", ainfo)):
+        plan = [(os.path.join(work, "video.hfrag.mp4"), v_init, vinfo, vtrack, vrep[0],
+                 vcount, v_kid, "video")]
+        for ai, at in enumerate(atracks):
+            arep = max(at["reps"], key=lambda r: r[2])
+            a_init = _fetch_bytes(_dash_url(at, arep[0]), origin + "/", log=done)
+            ainfo = _init_track(a_init, b"enca")
+            a_kid = _track_key_id(ainfo[2], pool, kid)
+            name = "audio.hfrag.mp4" if ai == 0 else "audio%d.hfrag.mp4" % (ai + 1)
+            plan.append((os.path.join(work, name), a_init, ainfo, at, arep[0],
+                         acounts[ai], a_kid, "audio"))
+        for _, _, info, _, _, _, _, kind in plan:
             tkid = (info[2] or "").replace("-", "").lower()
             if tkid and tkid != kid.hex():
                 done("Note: the %s stream's key id is %s but the licence granted %s."
-                     % (label, tkid, kid.hex()))
-        vfrag = os.path.join(work, "video.hfrag.mp4")
-        afrag = os.path.join(work, "audio.hfrag.mp4")
-        total = float(vcount + acount)
+                     % (kind, tkid, kid.hex()))
+        vfrag = plan[0][0]
+        afrags = [p[0] for p in plan[1:]]
+        marks, run = [], 0
+        for p in plan:
+            marks.append((run, p[5], p[7]))
+            run += p[5]
+        total = float(run)
         done_n = [0]
 
         def prog():
             if status:
                 n = done_n[0]
-                # the video's segments come first, then the audio's - name the
-                # track the way the N_m3u8DL-RE route does, so the row says
-                # what is downloading instead of a bare "Downloading"
-                if n <= vcount:
-                    label = "Downloading video %d/%d" % (n, vcount)
-                else:
-                    label = "Downloading audio %d/%d" % (n - vcount, acount)
-                status(label, pct="%.1f%%" % (100.0 * n / total))
+                # the video's segments come first, then each audio track's in
+                # turn - named the way the N_m3u8DL-RE route does, so the row
+                # says what is downloading instead of a bare "Downloading"
+                for start, count, kind in marks:
+                    if n <= start + count:
+                        status("Downloading %s %d/%d" % (kind, n - start, count),
+                               pct="%.1f%%" % (100.0 * n / total))
+                        break
 
-        for frag, raw, info, track, rid, count, t_kid in (
-                (vfrag, v_init, vinfo, vtrack, vrep[0], vcount, v_kid),
-                (afrag, a_init, ainfo, atrack, arep[0], acount, a_kid)):
+        for frag, raw, info, track, rid, count, t_kid, _kind in plan:
             with open(frag, "wb") as f:
                 f.write(_clear_init(raw))
                 pending = queue.Queue(maxsize=8)
@@ -3414,8 +3452,16 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                         pending.put(None)
 
         merged = os.path.join(work, "video.mp4")
-        r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                            "-i", vfrag, "-i", afrag, "-c", "copy", merged],
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", vfrag]
+        for frag in afrags:
+            cmd += ["-i", frag]
+        if len(afrags) > 1:
+            # every audio track rides along - ffmpeg's default stream pick would
+            # keep a single audio stream, so each input's audio is named
+            cmd += ["-map", "0:v:0"]
+            for i in range(len(afrags)):
+                cmd += ["-map", "%d:a:0" % (i + 1)]
+        r = subprocess.run(cmd + ["-c", "copy", merged],
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=1800, creationflags=NO_WINDOW)
         if r.returncode != 0 or not os.path.isfile(merged) or os.path.getsize(merged) < 4096:
@@ -3446,7 +3492,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                 _vt_call(cdm, 19, None, [c_void_p], cdm)  # Destroy
         except Exception:
             pass
-        for p in (vfrag, afrag):
+        for p in [vfrag] + afrags:
             if p:
                 try:
                     os.remove(p)
@@ -11662,6 +11708,8 @@ class App:
             "way through. Adds a minute or two per download")).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Prefer the audio-description track when a show has one",
                         variable=self.v["audiodesc"]).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Keep every audio track the site offers (described + main)",
+                        variable=self.v["allaudio"]).pack(anchor="w", **pad)
         ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
             "some shows carry a second soundtrack that describes what's on screen for "
             "viewers who can't see it - tick this and that's the one you get (TVNZ+ has "
@@ -13792,7 +13840,8 @@ class App:
                              prot_log, status, lambda: self.stop_flag),
                             kw={"extra_headers": prot.get("licence_headers"),
                                 "threads": frag_threads(o),
-                                "prefer_ad": bool(o.get("audiodesc"))},
+                                "prefer_ad": bool(o.get("audiodesc")),
+                                "all_audio": bool(o.get("allaudio"))},
                             log=self.log, stop=lambda: self.stop_flag,
                             clear=lambda: self._clear_work_video(work),
                             weather=o.get("weatherretry", True), status=status)
