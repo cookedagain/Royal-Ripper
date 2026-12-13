@@ -3395,7 +3395,7 @@ class NZSiteTests(unittest.TestCase):
     def test_device_token_signs_the_decoded_secret(self):
         import base64
         import hmac
-        secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # a captured register reply
+        secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # a made-up register reply
         jwt = rr._tvnz_device_jwt("1a2b3c4d-5e6f-4a2b-8c9d-0e1f2a3b4c5d", secret)
         head, body, sig = jwt.split(".")
         decode = lambda s: json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
