@@ -1235,3 +1235,64 @@ Gates: suite 524 OK, pyflakes clean (main + tests + 6 modules), kwarg sweep 256 
 62 (sites), GUI smoke == all good.
 Next: step 6 ripper/nz.py (TVNZ+/ThreeNow: tvnz_* family, harvest, threenow_*; net's
 nz_proxy_for lazy import resolves here).
+
+
+## 12-14 (cont.): pre-step-6 chore + split step 6 - ripper/nz.py green (commits 2dbbbed, e841557)
+
+Owner-approved pre-step-6 move (2dbbbed): LANG3/LANG2/LANG_NAMES/MEDIA_EXTS/AUDIO_EXTS
+homed in ripper/paths.py (stdlib-only shared constants) so jobs/library never import sites
+just for constants. Suite 524 OK after the move.
+
+Share-injection census (owner request, now part of every step report): names each module
+resolves ONLY through share() injection (AST scan: loads minus defs/imports/locals/
+builtins; __file__ is Python's own, not injected):
+  ripper.paths 0 (plus __file__), ripper.logs 0, ripper.net 0, ripper.tools 0 (plus
+  __file__), ripper.sites 0, ripper.nz 0, royalripper.py 0.
+Every cross-module name is an explicit import already; share() is currently pure safety
+net. Script: tempdir _share_census.py - rerun each step.
+
+Guard tests confirmed (owner request): test_every_ripper_module_imports_alone and
+test_importing_royalripper_installs_the_doh_fallback are both in SplitGuards, part of the
+524. The fresh-process test enumerates ripper/*.py dynamically (skips only __init__.py),
+so it covered all five code modules before this step and ripper.nz automatically now -
+no list to maintain.
+
+split step 6 (e841557): ripper/nz.py (~560 lines): TVNZ_/THREENOW_ constants + URL
+regexes, NZError/TVNZSigninError/TVNZGeoError, _NZ_PROXY + set_nz_proxy (the runtime
+global's home moved WITH its setter, per correction 6) + nz_proxy_for + nz_connection_test,
+_nz_text_tracks/_nz_num/_nz_expired, _tvnz_post/_tvnz_tokens/tvnz_signin_state/
+tvnz_signin_expires_text/tvnz_harvest_firefox/_tvnz_tokens_from/tvnz_harvest_chromium/
+_tvnz_device_jwt/_tvnz_clean_manifest_url, tvnz_show_episodes, threenow_show_episodes,
+the air-dates family (_air_day/_pretty_day/threenow_air_dates/hold_future_episodes/
+expect_air_note/air_due) and _threenow_playback/_threenow_alive/_threenow_hop.
+
+KEPT BACK in royalripper.py with the protected block (owner's rule 4): the already-listed
+nz_prot_pssh and _tvnz_licence_headers, PLUS (listed as asked):
+- tvnz_authorize - the Widevine authorize handshake (device registration, edge token,
+  licence URL/key_systems assembly); it also appends to _NZ_STREAM_HOSTS (now
+  ripper.nz._NZ_STREAM_HOSTS, written module-qualified from main).
+- tvnz_resolve, threenow_resolve, nz_resolve - they build the play data (manifest +
+  Widevine licence dict + mpd_text) that nz_prot_pssh/hosted_download consume.
+Everything else DRM in main was already outside the NZ span (mpd_pssh_and_heights,
+hosted_download, hosted_download_retry, clean_cdm_temp, _PYWIDEVINE_PINS).
+Left in main for the jobs step (not NZ): weather-aware retries (weather_target/probe,
+site_calm, wait_site_calm), download receipts, site status, decode-verify and the
+site-changed detector. weather_target/site_status now read ripper.nz._NZ_PROXY
+module-qualified (correction 6).
+
+Lazy imports (stragglers): nz._tvnz_tokens/_tvnz_tokens_from/tvnz_harvest_chromium ->
+_load_json/_save_json; threenow_show_episodes/_threenow_hop -> _url_keys (+load_history);
+sites.signin_state's tvnz lazy import now reads ripper.nz; net.proxy_for's nz_proxy_for
+lazy import now reads ripper.nz. _NZ_STREAM_HOSTS stays in nz (writer tvnz_authorize in
+main writes module-qualified; reader nz_proxy_for is local).
+
+Patch retargets (179 rr.* -> ripper.nz.*: _api-adjacent tvnz/threenow families incl.
+tvnz_signin_state xN, threenow_resolve stays rr.* (kept in main), _NZ_STREAM_HOSTS,
+_NZ_PROXY, _tvnz_post, tvnz_harvest_* ...); _patch("nz.nz_connection_test") x4 and
+_patch("nz.threenow_air_dates") x4 made dotted; the one rr.nz_proxy_for test retargeted
+to ripper.nz.nz_proxy_for.
+
+Gates: suite 524 OK, pyflakes clean (main + tests + 7 files), kwarg sweep 230 (main) +
+26 (nz), GUI smoke == all good.
+Next: step 7 ripper/jobs.py (the download job engine) - likely also takes the weather/
+receipts/decode-verify/site-status families left in main this step.
