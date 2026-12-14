@@ -1,0 +1,35 @@
+# Royal Ripper — agent context
+
+Any agent (Hermes subagent, cron job, coding CLI) working on this project should read this first.
+
+## What this is
+Royal Ripper: a Windows GUI wrapper (single-file Python, `royalripper.py`) for yt-dlp that downloads Australian free-to-air catch-up (ABC iView, 10, SBS On Demand, 7plus, 9Now) plus NZ (TVNZ+, ThreeNow, BYO NZ connection). Shipped via GitHub Releases (`github.com/cookedagain/Royal-Ripper`) as a zip; VirusTotal-scanned before shipping.
+
+## FOUR copies of the tree — check which you are in
+- `Z:\Royal-Ripper` — **THE live git working copy. Development happens here.** Has `.git`; remote = `cookedagain/Royal-Ripper`. May carry uncommitted work-in-progress — check `git status`/`git log` before assuming anything. `git -C` needs the `D:/Royal-Ripper`-style native path (MSYS `/z/...` paths fail).
+- `Z:\scratch rip` — runtime/install snapshot (the copy the user actually runs; `settings.json` points here). Its `royalripper.py` can LAG the git copy by whole releases.
+- `D:\Hermes Ripper` — mirror/staging snapshot; also lags.
+- `D:\Royal-Ripper` — an older checkout (mid-1.3.x).
+- The version constant (`grep -m1 "^VERSION" royalripper.py`) and `git log` tell copies apart. NEVER review or "fix" code in a snapshot and call it current — check `Z:\Royal-Ripper` first. Several "missing fix" false alarms have come from exactly this.
+- None of the snapshot copies is a git repo. Never delete anything there — archive instead.
+
+## Canonical state files
+- `docs/NOTES-tvnz-threenow.md` — THE append-only running log (in each tree; the git copy is canonical). Read its last sections for current state; append a dated section for any new work session. If your work isn't recorded there, it didn't happen.
+- `royalripper.py` — the whole app. `VERSION = "..."` near the top.
+- `README.md` — release-facing changelog; newest "New in X" section = last shipped release.
+- `settings.json`, `tvnz-*.json`, `logins.dat`, `history.jsonl` — live user state. Never archive, move or overwrite these.
+- `logs/` — app logs, `nzproxy.log`, release staging (`rel120/`).
+
+## Quality gates (run before claiming anything works)
+From the tree you actually changed (dev = `Z:\Royal-Ripper`):
+1. `python -m unittest tests.test_royalripper` — ~200+ tests, ~11 s. (pytest is NOT installed.)
+2. `C:/Python314/python.exe -m pyflakes royalripper.py tests/test_royalripper.py` — system python; the Hermes venv has no pip.
+3. Kwarg sweep: `C:/Python314/python.exe logs/rel120/_kwarg_sweep.py royalripper.py` — expect "OK: ~N module functions" (read the actual number).
+4. GUI smoke: `python docs/_gui_smoke121.py` — verdict `== all good`; a mid-output `_tkinter.TclError: invalid command name` traceback is benign.
+
+## Conventions
+- Cleanup = archive, never delete: `logs/archive-YYYY-MM-DD/`, and `docs/archive/` on snapshots. Keep anything NOTES references as evidence.
+- No release publishes without the owner's explicit approval. Release zips must be VT-scanned; README's VT line must point at the exact shipped zip; `SHA256SUMS.txt` carries the shipped zip's real hash.
+- Some logs are UTF-16 (PowerShell-written) — convert before parsing.
+- Parallel validation campaigns: one subagent per service leg; parent aggregates verdicts and appends NOTES.
+- After edits, sync the snapshot copies only if the owner asks — they lag by design.

@@ -1,0 +1,762 @@
+"""The Ripper window: build, layout, theme, DPI, the log box and the pumps."""
+import json
+import os
+import queue as queue_mod
+import shutil
+import ripper
+import sys
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+from ripper.jobs import MIN_QUALITIES, NFO_STYLES, PARALLEL, keeps_item_line, notify, set_titlebar_dark
+from ripper.library import load_history, load_watch
+from ripper.logs import is_noisy_warning
+from ripper.net import set_proxies
+from ripper.nz import set_nz_proxy
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
+from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs
+from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
+from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
+
+
+class WindowMixin:
+    def __init__(self, root):
+        self.root = root
+        root.title("%s v%s" % (APP_NAME, VERSION))
+        # Size for the monitor the window is actually on (not just the primary), scaled by
+        # that monitor's own Windows scaling and resolution, clamped to fit (see ui_scale).
+        self._display_after = None
+        sw, sh = _screen_for_window(root)
+        mon = _monitor_of_window(root)
+        dpi = _monitor_dpi_scale(mon)
+        if dpi is None:
+            dpi = _system_dpi_scale()
+        self._display_state = (mon, round(dpi, 3))
+        self.ui_scale = ui_scale(root, sh, dpi=dpi)
+        w, h = _window_size(self.ui_scale, sw, sh)
+        root.geometry("%dx%d" % (w, h))
+        root.minsize(min(int(820 * self.ui_scale), w), min(int(600 * self.ui_scale), h))
+        # one-line scaling diagnostic (overwritten each start) so display sizing can be checked
+        try:
+            with open(os.path.join(BASE_DIR, "scaling_debug.txt"), "w", encoding="utf-8") as _d:
+                _d.write("Royal Ripper scaling diagnostic\n")
+                _d.write("  python: %s\n" % sys.version.split()[0])
+                _d.write("  primary screen (winfo): %dx%d\n" % (root.winfo_screenwidth(), root.winfo_screenheight()))
+                _d.write("  window's monitor: %dx%d\n" % (sw, sh))
+                _d.write("  window's monitor dpi scale: %.3f\n" % dpi)
+                _d.write("  ui scale: %.3f\n" % self.ui_scale)
+                _d.write("  window: %dx%d\n" % (w, h))
+        except Exception:
+            pass
+        # follow the window to another monitor with different scaling (laptop <-> desktop),
+        # and Windows scaling changes made while running
+        root.bind("<Configure>", self._on_root_configure, add="+")
+        self.q = queue_mod.Queue()
+        self.items = {}          # iid -> {"url", "opts", "status"}
+        self.proc = None
+        self.running = False
+        self.stop_flag = False
+        self.busy_tools = False
+        self.plugin_rows = {}    # tree iid -> repo row
+        self.cert_failed = False
+        self.catalog = []        # every plugin from the last GitHub scan
+        self.catalog_loading = False
+        self.login = None        # (username, password) for this session only - never saved
+        self.site_logins = {}    # site -> (email, password) entered without "remember"
+        self.item_lines = None   # error/warning lines from the item being downloaded
+        self.settings_win = None
+        self.live_procs = {}     # iid -> running live recording process
+        self.live_stop = set()
+        self.run_stats = {"done": 0, "failed": 0, "new": []}
+        self.history = load_history()
+        self.watch = load_watch()
+
+        s = load_settings()
+        self.v = {k: (tk.BooleanVar(value=val) if isinstance(val, bool) else tk.StringVar(value=val))
+                  for k, val in s.items()}
+        set_proxies(s.get("proxies", ""))
+        set_nz_proxy(s.get("nz_proxy", ""))
+        ripper.net.set_use_system_certs(s.get("syscerts"))
+        ripper.paths.set_use_nightly(s.get("nightly"))
+        if ripper.paths.SWITCH_TO_NIGHTLY:
+            self.save_settings()
+        self._build()
+        self._mode_changed()
+        self.root.bind_class("Toplevel", "<Map>", self._on_toplevel_map, add="+")
+        self.apply_theme()
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self._pump)
+        root.after(300, self._check_tools)
+        shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # left over from an update that's now installed
+        root.after(30000, self._auto_app_check)
+        root.after(45000, self._auto_keys_refresh)
+        auto_assign_engines(self.log)
+        note = stale_exe_note()
+        if note:
+            root.after(600, lambda: (self.log(note), messagebox.showwarning(APP_NAME, note)))
+        self.refresh_installed()
+        try:
+            self._restore_queue()
+        except Exception as e:
+            self.log("Couldn't restore last time's queue: %s" % e)
+
+    # ---- display scaling (the window follows the screen it is on)
+    def _on_root_configure(self, event):
+        # <Configure> also fires for every child widget, and continuously while dragging:
+        # debounce, and only look at the window itself
+        if event.widget is not self.root:
+            return
+        if self._display_after is not None:
+            self.root.after_cancel(self._display_after)
+        self._display_after = self.root.after(350, self._recheck_display)
+
+    def _recheck_display(self):
+        """The window settled after a move/resize: if it is on a different monitor now, or
+        that monitor's Windows scaling changed, re-fit the fonts and the window to it."""
+        self._display_after = None
+        root = self.root
+        try:
+            mon = _monitor_of_window(root)
+            dpi = _monitor_dpi_scale(mon) if mon else None
+            if dpi is None:
+                dpi = _system_dpi_scale()
+            sw, sh = _screen_for_window(root)
+        except Exception:
+            return
+        state = (mon, round(dpi, 3))
+        if state == self._display_state:
+            return
+        self._display_state = state
+        self.ui_scale = ui_scale(root, sh, dpi=dpi)
+        if root.state() == "zoomed":  # maximised: the fonts follow, the window stays put
+            return
+        w, h = _window_size(self.ui_scale, sw, sh)
+        root.geometry("%dx%d" % (w, h))
+        root.minsize(min(int(820 * self.ui_scale), w), min(int(600 * self.ui_scale), h))
+
+    def _fit_geometry(self, win, w, h):
+        """Size a dialog for this display: design pixels x UI scale, clamped to the screen."""
+        s = self.ui_scale
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        win.geometry("%dx%d" % (max(min(int(w * s), int(sw * 0.94)), 420),
+                                max(min(int(h * s), int(sh * 0.90)), 260)))
+
+    # ---- layout
+    def _build(self):
+        pad = {"padx": 8, "pady": 4}
+        menu = tk.Menu(self.root)
+        tools = tk.Menu(menu, tearoff=0)
+        tools.add_command(label="Settings ...", command=self.settings_dialog)
+        tools.add_command(label="Sign in to a site ...", command=self.signin_dialog)
+        tools.add_command(label="Per-site proxies ...", command=self.proxies_dialog)
+        tools.add_command(label="Make a problem report", command=self.report_problem)
+        tools.add_command(label="Test all channels ...", command=self.selftest_dialog)
+        tools.add_command(label="Site status ...", command=self.status_dialog)
+        tools.add_command(label="App checkup ...", command=self.checkup_dialog)
+        tools.add_command(label="Check the installation", command=self.install_check)
+        tools.add_command(label="Sign-in status ...", command=self.signin_status_dialog)
+        tools.add_command(label="Antivirus helper ...", command=lambda: self.antivirus_dialog())
+        tools.add_separator()
+        tools.add_command(label="Record live TV ...", command=self.live_dialog)
+        tools.add_command(label="Pick episodes from a season / feed ...", command=self.pick_clicked)
+        tools.add_command(label="Update yt-dlp now", command=self.update_ytdlp)
+        tools.add_command(label="Update all the other tools now", command=lambda: self._auto_tool_update(force=True))
+        tools.add_command(label="Check for a %s update" % APP_NAME, command=lambda: self._auto_app_check(force=True))
+        tools.add_command(label="Diagnose a URL ...", command=self.diagnose_clicked)
+        tools.add_command(label="Site login for this session (email + password) ...", command=self.login_dialog)
+        tools.add_command(label="Site engines (custom yt-dlp builds) ...", command=self.engines_dialog)
+        tools.add_separator()
+        tools.add_command(label="Build %s ..." % APP_FILE, command=self.build_exe_clicked,
+                          state="disabled" if getattr(sys, "frozen", False) else "normal")
+        tools.add_command(label="Export my setup ...", command=self.export_clicked)
+        tools.add_command(label="Import a setup ...", command=self.import_clicked)
+        tools.add_separator()
+        tools.add_command(label="Open app folder", command=lambda: open_path(BASE_DIR))
+        tools.add_command(label="Open logs folder", command=lambda: (os.makedirs(LOG_DIR, exist_ok=True), open_path(LOG_DIR)))
+        tools.add_command(label="%s on GitHub (releases, issues)" % APP_NAME, command=lambda: open_url(APP_REPO_URL))
+        menu.add_cascade(label="Tools", menu=tools)
+        menu.add_command(label="\u263e Dark mode", command=self.toggle_dark)
+        self.menubar, self.dark_index = menu, menu.index("end")
+        self.root.config(menu=menu)
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, padx=6, pady=(6, 2))
+        page = ttk.Frame(self.tabs)
+        self.tabs.add(page, text="  Downloads  ")
+        self._build_watch_tab()
+        self._build_history_tab()
+        self._build_plugins_tab()
+        sr = ttk.Frame(page)
+        sr.pack(fill="x", padx=8, pady=(6, 0))
+        ttk.Label(sr, text="Search shows").pack(side="left")
+        self.s_term = tk.StringVar()
+        e = ttk.Entry(sr, textvariable=self.s_term, width=34)
+        e.pack(side="left", padx=6)
+        e.bind("<Return>", lambda ev: self.search_clicked())
+        ttk.Combobox(sr, textvariable=self.v["search_in"], values=["All 5 channels"] + SEARCH_CHANNELS,
+                     width=15, state="readonly").pack(side="left")
+        ttk.Button(sr, text="Search", command=self.search_clicked).pack(side="left", padx=6)
+        ttk.Label(sr, foreground="#888", text="iView, 10, SBS, 7plus and 9Now").pack(side="left", padx=4)
+        top = ttk.LabelFrame(page, text="URLs (one per line - videos, playlists, channels)")
+        top.pack(fill="x", **pad)
+        self.urls = tk.Text(top, height=5, wrap="none", undo=True)
+        self.urls.pack(side="left", fill="x", expand=True, padx=6, pady=6)
+        bcol = ttk.Frame(top)
+        bcol.pack(side="right", fill="y", padx=6, pady=6)
+        ttk.Button(bcol, text="Paste", command=self.paste).pack(fill="x")
+        ttk.Button(bcol, text="Add to queue", command=self.add_urls).pack(fill="x", pady=4)
+        ttk.Button(bcol, text="Pick episodes ...", command=self.pick_clicked).pack(fill="x")
+        ttk.Button(bcol, text="Record live ...", command=self.live_dialog).pack(fill="x", pady=(4, 0))
+
+        opt = ttk.LabelFrame(page, text="Options (applied to items when you add them)")
+        opt.pack(fill="x", **pad)
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
+        ttk.Label(r, text="Mode").pack(side="left")
+        for m in ("Video", "Audio"):
+            ttk.Radiobutton(r, text=m, value=m, variable=self.v["mode"],
+                            command=self._mode_changed).pack(side="left", padx=4)
+        self.w_quality = self._combo(r, "Quality", "quality", QUALITIES, 8)
+        self.w_container = self._combo(r, "Container", "container", CONTAINERS, 6)
+        self.w_audio = self._combo(r, "Audio format", "audio_fmt", AUDIO_FORMATS, 6)
+        self._combo(r, "Browser cookies", "cookies", BROWSERS, 9)
+        ttk.Button(r, text="Settings ...", command=self.settings_dialog).pack(side="right")
+        ttk.Button(r, text="Sign in to a site ...", command=self.signin_dialog).pack(side="right", padx=6)
+
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
+        self.w_compat = ttk.Checkbutton(r, text="Prefer H.264/AAC", variable=self.v["compat"])
+        self.w_compat.pack(side="left")
+        self.w_subs = ttk.Checkbutton(r, text="Subtitles (embed)", variable=self.v["subs"])
+        self.w_subs.pack(side="left", padx=8)
+        self.w_sidesubs = ttk.Checkbutton(r, text="Sidecar .srt", variable=self.v["sidesubs"])
+        self.w_sidesubs.pack(side="left", padx=8)
+        ttk.Checkbutton(r, text="Embed metadata", variable=self.v["meta"]).pack(side="left")
+        ttk.Checkbutton(r, text="Embed thumbnail", variable=self.v["thumb"]).pack(side="left", padx=8)
+        ttk.Checkbutton(r, text="Save thumbnail (.jpg)", variable=self.v["thumbfile"]).pack(side="left")
+        ttk.Checkbutton(r, text="Whole playlist", variable=self.v["playlist"]).pack(side="left")
+        ttk.Checkbutton(r, text="Skip already downloaded", variable=self.v["archive"]).pack(side="left", padx=8)
+        self._combo(r, ".nfo", "nfo", NFO_STYLES, 18)
+
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
+        self._combo(r, "File naming", "template", list(TEMPLATES), 44, first=True)
+        ttk.Label(r, text="Speed limit").pack(side="left", padx=(12, 4))
+        ttk.Entry(r, textvariable=self.v["rate"], width=7).pack(side="left")
+        ttk.Label(r, text="(e.g. 2M)").pack(side="left", padx=4)
+        self._combo(r, "Fragments at once", "frags", FRAGMENTS, 4)
+        ttk.Checkbutton(r, text="Use aria2c", variable=self.v["aria2"]).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(r, text="AU site recipes", variable=self.v["recipes"]).pack(side="left", padx=(12, 0))
+        self._combo(r, "Ask if below", "min_quality", MIN_QUALITIES, 6)
+        self._combo(r, "At once", "parallel", PARALLEL, 3)
+
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
+        ttk.Label(r, text="Save to").pack(side="left")
+        ttk.Entry(r, textvariable=self.v["outdir"]).pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(r, text="Browse", command=self.browse).pack(side="left")
+        ttk.Button(r, text="Open", command=self.open_folder).pack(side="left", padx=4)
+
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=(3, 6))
+        ttk.Label(r, text="Extra yt-dlp args").pack(side="left")
+        ttk.Entry(r, textvariable=self.v["extra"]).pack(side="left", fill="x", expand=True, padx=4)
+
+        bar = ttk.Frame(page); bar.pack(fill="x", **pad)
+        self.b_start = ttk.Button(bar, text="Start", command=self.start)
+        self.b_start.pack(side="left")
+        self.b_stop = ttk.Button(bar, text="Stop", command=self.stop, state="disabled")
+        self.b_stop.pack(side="left", padx=4)
+        ttk.Button(bar, text="Remove selected", command=self.remove_selected).pack(side="left")
+        ttk.Button(bar, text="Retry failed", command=self.retry_failed).pack(side="left", padx=4)
+        ttk.Button(bar, text="Clear finished", command=self.clear_finished).pack(side="left")
+        ttk.Button(bar, text="Report a problem", command=self.report_problem).pack(side="right")
+        ttk.Button(bar, text="Test channels", command=self.selftest_dialog).pack(side="right", padx=6)
+
+        panes = ttk.PanedWindow(page, orient="vertical")
+        panes.pack(fill="both", expand=True, **pad)
+        qf = ttk.Frame(panes)
+        self.tree = ttk.Treeview(qf, columns=[c[0] for c in self.COLS], show="headings", height=8)
+        for cid, text, width in self.COLS:
+            self.tree.heading(cid, text=text)
+            self.tree.column(cid, width=width, anchor="w" if cid == "title" else "center",
+                             stretch=cid == "title")
+        sb = ttk.Scrollbar(qf, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.tree.bind("<Double-1>", self._row_double_click)
+        self.tree.bind("<Button-3>", self._row_menu)
+        panes.add(qf, weight=3)
+
+        lf = ttk.Frame(panes)
+        self.log_box = tk.Text(lf, height=8, state="disabled", wrap="word",
+                               bg="#111", fg="#ddd", insertbackground="#ddd", font="TkFixedFont")
+        sb2 = ttk.Scrollbar(lf, command=self.log_box.yview)
+        self.log_box.configure(yscrollcommand=sb2.set)
+        self.log_box.pack(side="left", fill="both", expand=True)
+        sb2.pack(side="right", fill="y")
+        panes.add(lf, weight=2)
+
+        self.total = ttk.Progressbar(self.root, maximum=100)
+        self.total.pack(fill="x", padx=8)
+        self.status = tk.StringVar(value="Ready")
+        ttk.Label(self.root, textvariable=self.status, anchor="w").pack(fill="x", padx=8, pady=(2, 6))
+
+    def _combo(self, parent, label, key, values, width, first=False):
+        ttk.Label(parent, text=label).pack(side="left", padx=(0 if first else 12, 4))
+        c = ttk.Combobox(parent, textvariable=self.v[key], values=values, width=width, state="readonly")
+        c.pack(side="left")
+        return c
+
+    def _mode_changed(self):
+        video = self.v["mode"].get() == "Video"
+        for w in (self.w_quality, self.w_container):
+            w.configure(state="readonly" if video else "disabled")
+        for w in (self.w_compat, self.w_subs, self.w_sidesubs):
+            w.configure(state="normal" if video else "disabled")
+        self.w_audio.configure(state="disabled" if video else "readonly")
+
+    # ---- plugins tab
+    PCOLS = (("have", "", 30), ("repo", "Repository", 270), ("stars", "Stars", 60),
+             ("updated", "Updated", 90), ("desc", "Description", 450))
+
+    def toggle_dark(self):
+        self.v["dark"].set(not self.v["dark"].get())
+        self.apply_theme()
+        self.save_settings()
+
+    def apply_theme(self):
+        dark = bool(self.v["dark"].get())
+        st = ttk.Style(self.root)
+        if not hasattr(self, "_light_theme"):
+            self._light_theme = st.theme_use()
+        c = self.DARK
+        if dark:
+            st.theme_use("clam")
+            st.configure(".", background=c["bg"], foreground=c["fg"], fieldbackground=c["field"],
+                         bordercolor=c["border"], darkcolor=c["bg"], lightcolor=c["bg"], troughcolor=c["field"],
+                         selectbackground=c["select"], selectforeground=c["fg"], insertcolor=c["fg"],
+                         arrowcolor=c["fg"])
+            st.map(".", foreground=[("disabled", c["muted"])])
+            st.configure("TButton", background=c["button"], padding=(10, 3))
+            st.map("TButton", background=[("pressed", c["select"]), ("active", c["hover"]), ("disabled", c["bg"])])
+            for w in ("TCheckbutton", "TRadiobutton"):
+                st.map(w, background=[("active", c["bg"])],
+                       indicatorcolor=[("selected", c["accent"]), ("!selected", c["field"])])
+            st.configure("TNotebook", background=c["bg"], tabmargins=(2, 4, 2, 0))
+            st.configure("TNotebook.Tab", background=c["button"], foreground=c["fg"], padding=(10, 4))
+            st.map("TNotebook.Tab", background=[("selected", c["bg"]), ("active", c["hover"])])
+            st.configure("Treeview", background=c["field"], fieldbackground=c["field"], foreground=c["fg"])
+            st.map("Treeview", background=[("selected", c["select"])], foreground=[("selected", c["fg"])])
+            st.configure("Treeview.Heading", background=c["button"], foreground=c["fg"], relief="flat")
+            st.map("Treeview.Heading", background=[("active", c["hover"])])
+            st.map("TCombobox", fieldbackground=[("readonly", c["field"]), ("disabled", c["bg"])],
+                   selectbackground=[("readonly", c["field"])], selectforeground=[("readonly", c["fg"])],
+                   background=[("readonly", c["button"])])
+            st.configure("TEntry", fieldbackground=c["field"], foreground=c["fg"])
+            st.configure("TLabelframe", background=c["bg"], bordercolor=c["border"])
+            st.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"])
+            st.configure("TProgressbar", background=c["accent"], troughcolor=c["field"])
+        else:
+            st.theme_use(self._light_theme)
+        lb_bg, lb_fg = (c["field"], c["fg"]) if dark else ("white", "black")
+        for opt, val in (("*TCombobox*Listbox.background", lb_bg), ("*TCombobox*Listbox.foreground", lb_fg),
+                         ("*TCombobox*Listbox.selectBackground", c["select"] if dark else "#0078d7"),
+                         ("*Menu.background", lb_bg), ("*Menu.foreground", lb_fg)):
+            self.root.option_add(opt, val)
+        base = c["bg"] if dark else st.lookup(".", "background") or "SystemButtonFace"
+        try:
+            self.root.configure(bg=base)
+            self.urls.configure(bg=c["field"] if dark else "white", fg=c["fg"] if dark else "black",
+                                insertbackground=c["fg"] if dark else "black")
+            self.menubar.entryconfig(self.dark_index, label="\u2600 Light mode" if dark else "\u263e Dark mode")
+        except (tk.TclError, AttributeError):
+            pass
+        for w in [self.root] + [x for x in self.root.winfo_children() if isinstance(x, tk.Toplevel)]:
+            if w is not self.root:
+                try:
+                    w.configure(bg=base)
+                except tk.TclError:
+                    pass
+            set_titlebar_dark(w, dark)
+        _pin_treeview_rowheight(self.root)  # a theme switch drops the row height - re-pin it
+
+    def _on_toplevel_map(self, event):
+        w = event.widget
+        if isinstance(w, tk.Toplevel) and not getattr(w, "_themed", False):
+            w._themed = True
+            if self.v["dark"].get():
+                try:
+                    w.configure(bg=self.DARK["bg"])
+                except tk.TclError:
+                    pass
+                set_titlebar_dark(w, True)
+
+    # ---- queue helper
+    def _setup_window(self, labels):
+        win = tk.Toplevel(self.root)
+        win.title("Setting up Royal Ripper")
+        win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, wraplength=460, text="Downloading the tools Royal Ripper uses - this happens once and takes a few "
+                                            "minutes. You can keep using the window meanwhile.").pack(anchor="w", padx=14, pady=(14, 8))
+        rows = {}
+        grid = ttk.Frame(win)
+        grid.pack(fill="x", padx=14)
+        for n, label in enumerate(labels):
+            ttk.Label(grid, text=label, width=14).grid(row=n, column=0, sticky="w", pady=2)
+            bar = ttk.Progressbar(grid, length=260, maximum=100)
+            bar.grid(row=n, column=1, padx=6, pady=2)
+            st = tk.StringVar(value="waiting")
+            ttk.Label(grid, textvariable=st, width=22).grid(row=n, column=2, sticky="w")
+            rows[label] = (bar, st)
+        ttk.Button(win, text="Hide", command=win.withdraw).pack(anchor="e", padx=14, pady=10)
+        self._setup_rows, self._setup_win = rows, win
+
+    def _setup_update(self, label, pct=None, text=None):
+        row = getattr(self, "_setup_rows", {}).get(label)
+        if not row:
+            return
+        try:
+            if pct is not None:
+                row[0].configure(value=pct)
+            if text is not None:
+                row[1].set(text)
+            if all(r[1].get().startswith(("\u2713", "\u2717")) for r in self._setup_rows.values()):
+                self.root.after(4000, lambda: self._setup_win.destroy())
+        except tk.TclError:
+            pass
+
+    def log(self, text):
+        if is_noisy_warning(text):
+            return  # yt-dlp prints this on every run of the site - the app fetches subs itself
+        full = getattr(self, "item_log", None)
+        if full is not None and len(full) < 5000:
+            full.append(text)
+        lines = getattr(self, "item_lines", None)
+        if lines is not None and keeps_item_line(text):
+            lines.append(text)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text:
+            self.cert_failed = True
+        low = text.lower()
+        if ("not available from your location" in low or "geo restriction" in low or "geo-restrict" in low) \
+                and not getattr(self, "geo_warned", False):
+            self.geo_warned = True
+            self.q.put(("log", "Note: the site thinks this connection is outside Australia. Some Australian "
+                               "connections get flagged this way (it's the site, not Royal Ripper). If the show "
+                               "plays in your browser on this PC, try again later; if it doesn't, the site is "
+                               "blocking this connection - an Australian VPN server is the only known fix."))
+        if text.startswith("[SBS] ") and not getattr(self, "sbs_warned", False):
+            self.sbs_warned = True  # the old built-in SBS support, which SBS has shut off (HTTP 410)
+            self.q.put(("log", "Note: the SBS fix plugin isn't loaded, so SBS will fail. Check that "
+                               "bin\\yt-dlp-plugins\\sbsfix2026 exists (re-extract the Royal Ripper zip "
+                               "if not), or reinstall it from the Plugins tab."))
+        self.q.put(("log", text))
+
+    def _pump(self):
+        logs, rows = [], {}
+        try:
+            for _ in range(2000):  # bounded, so a burst of output can't freeze the window
+                msg = self.q.get_nowait()
+                kind = msg[0]
+                if kind == "log":
+                    logs.append(msg[1])
+                elif kind == "item":
+                    rows.setdefault(msg[1], {}).update(msg[2])  # keep only the latest values
+                    self._journal_phase(msg[1], msg[2])  # the receipt's phase timeline
+                else:
+                    self._flush(logs, rows)
+                    logs, rows = [], {}
+                    if kind == "finished":
+                        self.running = False
+                        self.b_start.configure(state="normal")
+                        self.b_stop.configure(state="disabled")
+                        self._summary()
+                        self.log("\nQueue stopped." if self.stop_flag else "\nAll done.")
+                        _sweep_login_configs()  # nothing of ours should outlive a run
+                        st = self.run_stats
+                        if not self.stop_flag and self.v["notify"].get() and (st["done"] or st["failed"]):
+                            if st["new"]:
+                                text = "New episodes: " + ", ".join(st["new"][:4]) + (" ..." if len(st["new"]) > 4 else "")
+                            else:
+                                text = "%d done%s" % (st["done"], ", %d failed" % st["failed"] if st["failed"] else "")
+                            notify(APP_NAME + " - queue finished", text, self.v["sound"].get())
+                    elif kind in ("plugin_results", "plugin_installed"):
+                        self._plugin_msg(msg)
+                    elif kind == "call":
+                        try:
+                            msg[1]()
+                        except Exception as e:  # a window closed meanwhile, etc.
+                            self.q.put(("log", "(display update skipped: %s)" % e))
+                    elif kind == "syscerts_on":
+                        self.v["syscerts"].set(True)
+                        self.save_settings()
+                    elif kind == "expand":
+                        try:
+                            self._expand(msg[1], msg[2])
+                        finally:
+                            msg[3].set()
+                    elif kind == "tools_done":
+                        self.busy_tools = False
+                        if msg[1] and not tool_path("ffmpeg"):
+                            self._offer_ffmpeg()
+                        elif msg[1] or (len(msg) > 2 and msg[2]):
+                            still = [label for label, name, _ in self.SETUP_TOOLS if not tool_path(name)]
+                            if not getattr(self, "watch_timer", False):
+                                self.watch_timer = True
+                                self.root.after(20000, self._auto_watch)
+                            if not still:
+                                self.log("Setup finished - ready to download.")
+                            elif tool_path("yt-dlp") and tool_path("ffmpeg"):
+                                self.log("Ready to download. Still missing (optional): %s - it'll try again "
+                                         "next start, or use the Tools menu." % ", ".join(still))
+                            else:
+                                self.log("Setup didn't finish (missing: %s). Check the internet connection "
+                                         "and restart Royal Ripper, or use the Tools menu." % ", ".join(still))
+                            self._summary()
+        except queue_mod.Empty:
+            pass
+        self._flush(logs, rows)
+        self.root.after(100, self._pump)
+
+    def on_close(self):
+        if (self.running or self.live_procs) and not messagebox.askyesno(
+                APP_NAME, "Downloads or recordings are running. Quit anyway?"):
+            return
+        from ripper.gui import close_app  # the package finishes loading after this module
+        close_app(self)
+    def paste(self):
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            return
+        self.urls.insert("end", text.strip() + "\n")
+
+    def browse(self):
+        d = filedialog.askdirectory(initialdir=self.v["outdir"].get() or BASE_DIR)
+        if d:
+            self.v["outdir"].set(os.path.normpath(d))
+            self.save_settings()
+
+    def open_folder(self):
+        d = self.v["outdir"].get()
+        try:
+            os.makedirs(d, exist_ok=True)
+            if not open_path(d):
+                raise OSError("no file manager could be opened - the folder is: " + d)
+        except OSError as e:
+            messagebox.showerror(APP_NAME, "Can't open the save folder:\n%s\n\n%s" % (d, e))
+
+    # ---- queue management
+    def bg(self, fn):
+        """Run fn on its own daemon thread - the one way fire-and-forget background
+        work starts."""
+        threading.Thread(target=fn, daemon=True).start()
+
+    def ui(self, fn):
+        """Run fn on the window thread: the pump queue delivers it to the widget code,
+        where a crash in one ui job can't take a worker down."""
+        self.q.put(("call", fn))
+    def _bg(self, fn, done):
+        """Run fn() off the UI thread, then post `done` (a message tuple) with the result."""
+        def work():
+            try:
+                self.q.put(done + (fn(), None))
+            except Exception as e:
+                self.q.put(done + (None, e))
+        self.bg(work)
+
+    def opts(self):
+        return {k: var.get() for k, var in self.v.items()}
+
+    def save_settings(self):
+        try:
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.opts(), f, indent=2)
+        except OSError:
+            pass
+
+
+def _monitor_dpi_scale(mon):
+    """Windows' scaling factor for one particular monitor (1.0 = 100%) - the right answer
+    when monitors disagree, e.g. a 200% laptop panel next to a 100% desktop. None when it
+    can't be asked or the answer is nonsense, so callers fall back to the system scale."""
+    if not IS_WIN or not mon:
+        return None
+    try:
+        import ctypes
+        dx, dy = ctypes.c_uint(), ctypes.c_uint()
+        # 0 = MDT_EFFECTIVE_DPI: the scale Windows actually applies to apps on that monitor
+        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+            scale = dx.value / 96.0
+            if _sane_dpi(scale):
+                return scale
+    except Exception:
+        pass
+    return None
+
+
+def _screen_for_window(root):
+    """(width, height) in physical pixels of the monitor the window is actually on, so a
+    second (non-primary) display is sized correctly too. Falls back to the primary
+    screen's dimensions when the Windows API can't be reached."""
+    if IS_WIN:
+        try:
+            import ctypes
+
+            class _MONINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint),
+                            ("rcMonitor", ctypes.c_int * 4),
+                            ("rcWork", ctypes.c_int * 4),
+                            ("dwFlags", ctypes.c_uint)]
+            mi = _MONINFO()
+            mi.cbSize = ctypes.sizeof(_MONINFO)
+            mon = _monitor_of_window(root)
+            if mon and ctypes.windll.user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                w = abs(mi.rcMonitor[2] - mi.rcMonitor[0])
+                h = abs(mi.rcMonitor[3] - mi.rcMonitor[1])
+                if w > 0 and h > 0:
+                    return w, h
+        except Exception:
+            pass
+    try:
+        return root.winfo_screenwidth(), root.winfo_screenheight()
+    except Exception:
+        return 1920, 1080
+
+
+def _scale_for(dpi, screen_h=None):
+    """The maths behind ui_scale, on its own so it can be tested without a display.
+    Works for any resolution - there is no table of known screens, just a smooth ratio:
+    the resolution factor is screen_h / 1080 (720p -> 0.67, 1080p -> 1.0, 1440p -> 1.33,
+    4K and everything above capped at 1.5), multiplied by Windows' DPI scale, clamped to
+    [_SCALE_MIN, _SCALE_MAX]. When screen_h is unknown the resolution is ignored; when
+    the DPI can't be detected, callers pass 1.0 and the resolution does the adapting."""
+    res = 1.0
+    if screen_h:
+        res = min(_RES_FACTOR_MAX, screen_h / _RES_REFERENCE)
+    return min(_SCALE_MAX, max(_SCALE_MIN, dpi * res))
+
+
+def _window_size(scale, sw, sh):
+    """(width, height) for the main window on a sw x sh screen at the given UI scale:
+    design pixels x scale, never bigger than 94% / 90% of the screen, and never squeezed
+    below the design minimum while the screen has room."""
+    w = max(min(int(1100 * scale), int(sw * 0.94)), min(860, int(sw * 0.94)))
+    h = max(min(int(820 * scale), int(sh * 0.90)), min(540, int(sh * 0.90)))
+    return w, h
+
+
+def _pin_treeview_rowheight(root):
+    """ttk::treeview rows keep the system-DPI height and ignore tk's scaling, so on a big
+    display the queue's lines get cut in half. Pin the row height to the scaled font
+    (+4 is the theme's usual padding). Re-run after a ttk theme switch too: dark mode
+    swaps themes, and style settings don't follow it."""
+    try:
+        import tkinter.font as tkfont
+        linespace = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        ttk.Style(root).configure("Treeview", rowheight=linespace + 4)
+    except Exception:
+        pass
+
+
+def _apply_tk_scaling(root, scale):
+    """Make every font follow the UI scale: Tk's point-to-pixel ratio (so named fonts and
+    explicit point sizes all scale together, without double-counting the DPI a
+    high-DPI-aware process already applies to text - the old per-font scaling did exactly
+    that, blowing fonts up on 125/150%), plus the Treeview row height, which ignores it."""
+    try:
+        # pixels per point: 96/72 is the 100% reference, multiplied by our factor
+        root.tk.call("tk", "scaling", (96.0 / 72.0) * scale)
+    except Exception:
+        pass
+    _pin_treeview_rowheight(root)
+
+
+def ui_scale(root=None, screen_h=None, dpi=None):
+    """The factor to multiply design pixels by so the interface is the same physical size
+    on any screen and respects the user's Windows scaling - the maths is _scale_for,
+    which handles any resolution. When dpi is given it is used directly (the window's own
+    monitor, from _monitor_dpi_scale); otherwise the system DPI chain is asked, with every
+    answer sanity-checked and the screen resolution as the final generic fallback. When a
+    window is passed, Tk's scaling and the Treeview row height are set to match. Window
+    sizes multiply their design pixels by the returned factor and clamp to the screen
+    (_window_size)."""
+    if dpi is None:
+        dpi = _system_dpi_scale()
+    scale = _scale_for(dpi, screen_h)
+    if root is not None:
+        _apply_tk_scaling(root, scale)
+    return scale
+
+
+# ------------------------------------------------------------------------ GUI
+
+
+_SCALE_MIN, _SCALE_MAX = 0.75, 2.0  # never smaller/larger than this, whatever the screen
+_RES_REFERENCE = 1080.0             # the design screen: 1080 lines -> resolution factor 1.0
+_RES_FACTOR_MAX = 1.5               # 4K, 5K, 8K ... all share this ceiling
+
+
+def _sane_dpi(scale):
+    """True for a believable Windows scale factor (50%-400%). Remote-desktop and virtual
+    display drivers sometimes return 0 or nonsense; such an answer must fall through to
+    the next detection source instead of shrinking or blowing up the interface."""
+    return bool(scale) and 0.5 <= scale <= 4.0
+
+
+def _registry_dpi_scale():
+    """Scaling factor from the registry - AppliedDPI is what Windows writes when the user
+    picks 125/150/200% in Settings. Fallback for when the DPI APIs can't be reached.
+    Returns 1.0 (the screen resolution then takes over, see _scale_for) if it can't be
+    read or the value is nonsense."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
+            dpi, _ = winreg.QueryValueEx(k, "AppliedDPI")
+            scale = int(dpi) / 96.0
+            if _sane_dpi(scale):
+                return scale
+    except Exception:
+        pass
+    return 1.0
+
+
+def _system_dpi_scale():
+    """Windows' scaling factor for the system (1.0 = 100%, 1.25 = 125%, 1.5 = 150%):
+    the DPI APIs in order, then the registry, else 1.0 - the screen resolution takes
+    over as the generic fallback (see _scale_for). Every answer is sanity-checked, so
+    a virtual display driver returning 0 or nonsense falls through to the next source.
+    (GetDeviceCaps lives in gdi32, not user32 - an earlier version called the wrong
+    DLL, so the probe always threw and silently fell through to the registry.)"""
+    if not IS_WIN:
+        return 1.0
+    try:
+        import ctypes
+        try:
+            scale = ctypes.windll.shcore.GetDpiForSystem() / 96.0
+            if _sane_dpi(scale):
+                return scale
+        except Exception:
+            pass
+        try:
+            dc = ctypes.windll.user32.GetDC(None)
+            try:
+                scale = ctypes.windll.gdi32.GetDeviceCaps(dc, 88) / 96.0  # 88 = LOGPIXELSX
+            finally:
+                if dc:
+                    ctypes.windll.user32.ReleaseDC(None, dc)
+            if _sane_dpi(scale):
+                return scale
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return _registry_dpi_scale()
+
+
+def _monitor_of_window(root):
+    """Handle of the monitor the window is on (MONITOR_DEFAULTTONEAREST), or None."""
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+        return ctypes.windll.user32.MonitorFromWindow(root.winfo_id(), 2)
+    except Exception:
+        return None

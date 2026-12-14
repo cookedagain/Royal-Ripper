@@ -28,6 +28,19 @@ import zipfile
 from types import SimpleNamespace
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _rr_src():
+    """royalripper.py's source with the gui package's sources appended (in loader
+    order): the App class lives in ripper/gui/*.py since the split, so wiring
+    tests that scan the app's source must see the mixin modules too."""
+    parts = [open(os.path.join(BASE, "royalripper.py"), encoding="utf-8").read()]
+    for name in ("window", "queue", "dialogs", "search", "pick", "plugins",
+                 "library", "updates", "__init__"):
+        p = os.path.join(BASE, "ripper", "gui", name + ".py")
+        if os.path.isfile(p):
+            parts.append(open(p, encoding="utf-8").read())
+    return "\n".join(parts)
 sys.path.insert(0, BASE)
 
 import royalripper as rr  # noqa: E402
@@ -2015,18 +2028,23 @@ class HostedRetryTests(unittest.TestCase):
         at the 1.2.1/1.2.2 file it fails with "line 10003: hosted_download_retry(
         extra_headers=...)". """
         import ast
-        with open(rr.__file__, encoding="utf-8-sig") as f:
-            tree = ast.parse(f.read())
+        trees = []
         funcs = {}
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                names = {a.arg for a in node.args.posonlyargs + node.args.args
-                         + node.args.kwonlyargs}
-                if node.args.vararg:
-                    names.add("*" + node.args.vararg.arg)
-                if node.args.kwarg:
-                    names.add("**" + node.args.kwarg.arg)
-                funcs[node.name] = names
+        for path in [rr.__file__] + sorted(
+                glob.glob(os.path.join(BASE, "ripper", "*.py"))
+                + glob.glob(os.path.join(BASE, "ripper", "gui", "*.py"))):
+            with open(path, encoding="utf-8-sig") as f:
+                trees.append((path, ast.parse(f.read())))
+        for _path, tree in trees:
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names = {a.arg for a in node.args.posonlyargs + node.args.args
+                             + node.args.kwonlyargs}
+                    if node.args.vararg:
+                        names.add("*" + node.args.vararg.arg)
+                    if node.args.kwarg:
+                        names.add("**" + node.args.kwarg.arg)
+                    funcs[node.name] = names
         # The split moved functions into ripper modules, so the old "main has
         # >200 functions" sanity check became a total: functions across
         # royalripper.py plus every ripper module must still reach the
@@ -2035,7 +2053,8 @@ class HostedRetryTests(unittest.TestCase):
         PRE_SPLIT_FUNC_COUNT = 393
         total = 0
         for path in [rr.__file__] + sorted(
-                glob.glob(os.path.join(BASE, "ripper", "*.py"))):
+                glob.glob(os.path.join(BASE, "ripper", "*.py"))
+                + glob.glob(os.path.join(BASE, "ripper", "gui", "*.py"))):
             with open(path, encoding="utf-8-sig") as f:
                 ptree = ast.parse(f.read())
             total += sum(1 for n in ptree.body
@@ -2044,13 +2063,15 @@ class HostedRetryTests(unittest.TestCase):
                                 "module functions went missing in the split: "
                                 "%d < %d" % (total, PRE_SPLIT_FUNC_COUNT))
         problems = []
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id in funcs):
-                for kw in node.keywords:
-                    if kw.arg is not None and kw.arg not in funcs[node.func.id]:
-                        problems.append("line %d: %s(%s=...)" % (
-                            node.lineno, node.func.id, kw.arg))
+        for _path, tree in trees:
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id in funcs):
+                    for kw in node.keywords:
+                        if kw.arg is not None and kw.arg not in funcs[node.func.id]:
+                            problems.append("%s line %d: %s(%s=...)" % (
+                                os.path.basename(_path), node.lineno,
+                                node.func.id, kw.arg))
         self.assertEqual(problems, [])
 
 
@@ -4884,8 +4905,7 @@ class ProtectedCdnSpinTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                       encoding="utf-8").read()
+        cls.src = _rr_src()
         start = cls.src.index("captured, not the console window")
         end = cls.src.index("code = run_nm3u8(args", start)
         cls.leg = cls.src[start:end]
@@ -5737,9 +5757,7 @@ class WeatherRetryTests(unittest.TestCase):
     def test_the_worker_gate_only_runs_for_tagged_items(self):
         """The tag pops off: a plain download never waits, and a restart-saved tag
         still gates just the once."""
-        self.assertIn('item.pop("weather_check", None)', open(
-            os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-            encoding="utf-8").read())
+        self.assertIn('item.pop("weather_check", None)', _rr_src())
 
 
 class ReceiptTests(unittest.TestCase):
@@ -5866,8 +5884,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(ripper.jobs._sha256_file(p), hashlib.sha256(data).hexdigest())
 
     def test_the_worker_starts_and_receipts_only_when_set(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('if item["opts"].get("receipts"):', src)
         self.assertIn("self._write_receipt(item)", src)
         self.assertIn("self._journal_phase(msg[1], msg[2])", src)
@@ -6074,8 +6091,7 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertNotIn("verified", e)  # plain downloads don't claim it
 
     def test_the_check_runs_before_the_receipt_and_after_the_subs(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertLess(src.index("self._decode_verify(iid, item, label)"),
                         src.index("self._write_receipt(item)"))  # the receipt can record the verdict
         self.assertIn('text="Verify a finished download decodes (slower, thorough)"', src)
@@ -6333,8 +6349,7 @@ class SiteChangedTests(unittest.TestCase):
 
     def test_no_dialog_when_nothing_is_stored_and_the_loop_resets(self):
         self.assertIsNone(ripper.jobs.stored_fingerprint([], {"url": "u"}, "aid-x"))  # first download
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('item["site_compare"] = None', src)  # a season page loops through here
         self.assertIn("None if o.get(\"watch\")", src)  # watch runs keep today's skip
         self.assertIn("new_final = os.path.join(work, os.path.basename(final))", src)
@@ -6393,8 +6408,7 @@ class AudioDescriptionTests(unittest.TestCase):
         self.assertEqual(rr.pick_audio_track(desc_only)["role"], "description")
 
     def test_the_preference_is_wired_through(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('"prefer_ad": bool(o.get("audiodesc"))', src)
         self.assertIn('text="Prefer the audio-description track when a show has one"', src)
 
@@ -6445,8 +6459,7 @@ class AllAudioTests(unittest.TestCase):
         self.assertEqual(len(got), 2)
 
     def test_all_audio_is_wired_through(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('"all_audio": bool(o.get("allaudio"))', src)
         self.assertIn('text="Keep every audio track the site offers (described + main)"', src)
 
@@ -6840,7 +6853,7 @@ class OnlyNewWiringTests(unittest.TestCase):
         self.assertEqual(kept2, [])
 
     def test_every_show_page_branch_filters_new_only(self):
-        src = open(rr.__file__, encoding="utf-8").read()
+        src = _rr_src()
         self.assertEqual(src.count("self._only_new("), 4)  # tvnz, threenow, 10 season, playlist
 
 
@@ -7108,8 +7121,7 @@ class SliceCrawlTests(unittest.TestCase):
         self.assertIn("couldn't read the video stream's init segment", "".join(logs))
 
     def test_the_route_is_third_after_both_downloader_routes(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn("got = _slice_crawl(protected_src or manifest, mpd_text, url, work, best=best", src)
         self.assertIn('self._journal_note(item, route="slice crawler")', src)
         keep = src.index("keeping N_m3u8DL-RE's download")
@@ -7265,8 +7277,7 @@ class CheckupTests(unittest.TestCase):
         self.assertEqual(rr.checkup_nz()[0], "FIX")
 
     def test_the_menu_offers_it_and_the_report_stays_read_only(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('label="App checkup ..."', src)
         self.assertLess(src.index('label="App checkup ..."'), src.index('label="Check the installation"'))
         self.assertIn("rows = app_checkup()", src)  # the dialog runs the read-only checks
@@ -7422,15 +7433,13 @@ class WatchAirTests(unittest.TestCase):
         self.assertFalse(ripper.nz.air_due([{"name": "X"}], today="2026-12-12"))
         self.assertFalse(ripper.nz.air_due([], today="2026-12-12"))
         self.assertFalse(ripper.nz.air_due(None, today="2026-12-12"))
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn("air_due(self.watch) or (self.v[\"watch_daily\"].get()", src)
         self.assertIn("self.watch_check(auto=True)", src)  # the daily engine stays the engine
 
     def test_the_row_and_the_watch_tab_say_what_they_wait_for(self):
         self.assertTrue(rr.phase_explain("Waiting for the next episode"))
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn("keep, note = self._watch_hold_unaired(o, m.group(2), eps)", src)
         hold_at = src.index("keep, note = self._watch_hold_unaired(")
         only_at = src.index('urls, _skipped = self._only_new([u for _, u, _, _ in keep], o)', hold_at)
@@ -7497,8 +7506,7 @@ class ExplainRowTests(unittest.TestCase):
         self.assertEqual(ripper.jobs.explain_row_text("Queued", "Queued", None)[1], [])
 
     def test_the_menu_offers_it_always_enabled(self):
-        src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
-                   encoding="utf-8").read()
+        src = _rr_src()
         self.assertIn('label="Why is it doing this?"', src)
         menu_at = src.index('label="Why is it doing this?"')
         self.assertNotIn("state=", src[menu_at:menu_at + 120])  # never greyed out

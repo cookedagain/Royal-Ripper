@@ -1,0 +1,1792 @@
+"""The queue tab and the worker: enqueueing, rows, receipts, the journal,
+the worker loop, _run_recipe and the per-item machinery."""
+import os
+import re
+import subprocess
+import threading
+import time
+import json
+import tkinter as tk
+from tkinter import ttk, messagebox
+from ripper.tools import SETUP_TOOLS
+
+COLS = (("title", "Title / URL", 380), ("mode", "Mode", 90), ("status", "Status", 110),
+        ("pct", "Progress", 80), ("speed", "Speed", 90), ("eta", "ETA", 70))
+
+
+
+
+import shutil
+import tempfile
+import ripper
+from ripper.checkup import needs_account_hint, show_in_folder
+from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
+from ripper.library import add_history, archive_id, expiry_of, in_archive, plex_move, plex_rel, probe_media, save_thumbnail, unseen_episodes, write_nfo
+from ripper.logs import friendly_error, mask_args, scrub
+from ripper.net import canonical_site, cert_hint, host_matches, proxy_for, tls_args, url_host
+from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
+from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PLEX, PROG_TEMPLATE, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
+from ripper.plugins import plugin_args
+from ripper.sites import BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback, WORK_DIR, drop_login_configs, find_feed, firefox_site, is_audio_page, login_site, recipe_for, saved_login_usable, signin_browser, ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons, ten_show_slug
+from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, tool_path, tool_version
+from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs, fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args, nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached, widevine_keys_patient
+class QueueMixin:
+    def _enqueue(self, url, o, label=None, extra=None):
+        self._maybe_ask_ten_login(url)
+        if label is None:
+            label = "Audio " + o["audio_fmt"] if o["mode"] == "Audio" else o["quality"] + " " + o["container"]
+        iid = self.tree.insert("", "end", values=(url, label, "Queued", "", "", ""))
+        self.items[iid] = dict({"url": url, "opts": dict(o), "status": "Queued"}, **(extra or {}))
+        return iid
+
+    # ---- show search
+    def _save_queue_soon(self):
+        if getattr(self, "_queue_save_pending", False):
+            return
+        self._queue_save_pending = True
+
+        def go():
+            self._queue_save_pending = False
+            try:
+                save_queue(list(self.items.values()))
+            except Exception:
+                pass
+        self.root.after(1500, go)
+
+    def _restore_queue(self):
+        saved = load_queue()
+        if not saved:
+            return
+        for it in saved:
+            o = dict(self.opts(), **it["opts"])
+            st = it.get("status") if it.get("status") in ("Queued", "Failed", "Stopped") else "Queued"
+            label = "Audio " + o.get("audio_fmt", "") if o.get("mode") == "Audio" else "%s %s" % (o.get("quality", ""), o.get("container", ""))
+            iid = self.tree.insert("", "end", values=(it["url"], label, it.get("shown") or st, "", it.get("title", ""), ""))
+            self.items[iid] = {"url": it["url"], "opts": o, "status": st, "title": it.get("title", ""),
+                               "shown": it.get("shown", "")}
+        n_q = sum(1 for it in saved if it.get("status") in ("Queued", "Working"))
+        self.log("Restored %d download(s) from last time%s." % (len(saved), " - press Start to carry on" if n_q else ""))
+        self._summary()
+
+    # ---- 1.0.8: helper tools kept up to date
+    def _row_file(self, iid):
+        item = self.items.get(iid) or {}
+        for f in reversed(item.get("files") or []):
+            if os.path.exists(f):
+                return f
+        return None
+
+    def _row_double_click(self, event):
+        iid = self.tree.identify_row(event.y)
+        item = self.items.get(iid)
+        if not item:
+            return
+        f = self._row_file(iid)
+        if item["status"] == "Failed":
+            self.report_item(iid)
+        elif f:
+            show_in_folder(f)
+        elif item["status"] == "Done":
+            open_path(item["opts"]["outdir"])
+
+    def _row_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        item = self.items.get(iid)
+        if not item:
+            return
+        self.tree.selection_set(iid)
+        f = self._row_file(iid)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Play / open the file", state="normal" if f else "disabled",
+                      command=lambda: open_path(f))
+        m.add_command(label="Show in folder", command=lambda: show_in_folder(f) if f else open_path(item["opts"]["outdir"]))
+        m.add_separator()
+        if item.get("live"):
+            m.add_command(label="Stop recording" if item["status"] == "Recording" else "Cancel recording",
+                          state="normal" if item["status"] in ("Recording", "Scheduled") else "disabled",
+                          command=lambda: self.stop_live(iid))
+        m.add_command(label="Retry", state="normal" if item["status"] in ("Failed", "Stopped", "Done") else "disabled",
+                      command=lambda: self._retry_one(iid))
+        m.add_command(label="Remove from list", state="disabled" if item["status"] in ("Working", "Recording") else "normal",
+                      command=self.remove_selected)
+        m.add_command(label="Copy link", command=lambda: (self.root.clipboard_clear(), self.root.clipboard_append(item["url"])))
+        m.add_command(label="Why is it doing this?", command=lambda: self._explain_row(iid))
+        m.add_command(label="Make a report for this item", state="normal" if item.get("log") else "disabled",
+                      command=lambda: self.report_item(iid))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def _explain_row(self, iid):
+        """Right-click > 'Why is it doing this?': the phase in plain words, then
+        the item's own log lines. Running rows read the worker's live log (the
+        item holds the list while it runs); finished rows read the final one."""
+        item = self.items.get(iid)
+        if not item:
+            return
+        shown = self.tree.set(iid, "status") if self.tree.exists(iid) \
+            else item.get("shown") or item.get("status") or ""
+        para, lines = explain_row_text(item.get("status") or "", shown, item.get("log"))
+        win = tk.Toplevel(self.root)
+        win.title("Why is it doing this?")
+        win.transient(self.root)
+        ttk.Label(win, wraplength=520, justify="left", font=("Segoe UI", 10, "bold"),
+                  text=(item.get("title") or item["url"])).pack(anchor="w", padx=14, pady=(14, 2))
+        ttk.Label(win, wraplength=520, justify="left", foreground="#555",
+                  text='the row says "%s"' % shown).pack(anchor="w", padx=14, pady=2)
+        ttk.Label(win, wraplength=520, justify="left", text=para).pack(anchor="w", padx=14, pady=6)
+        if lines:
+            ttk.Label(win, wraplength=520, justify="left", foreground="#888",
+                      text="What it logged for this item (latest %d):" % len(lines)
+                      ).pack(anchor="w", padx=14, pady=(6, 2))
+            box = tk.Text(win, height=min(14, max(4, len(lines))), width=76, wrap="none",
+                          font=("Consolas", 9))
+            box.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+            box.insert("1.0", "\n".join(lines))
+            box.configure(state="disabled")
+        else:
+            ttk.Label(win, wraplength=520, justify="left", foreground="#888",
+                      text="It hasn't started yet, so nothing is logged for it."
+                      ).pack(anchor="w", padx=14, pady=4)
+        ttk.Button(win, text="Close", command=win.destroy).pack(pady=(2, 12))
+        win.lift()
+
+    def _retry_one(self, iid):
+        it = self.items.get(iid)
+        if it and it.get("live"):
+            if it["status"] not in ("Recording", "Scheduled"):
+                self.live_stop.discard(iid)
+                it["status"] = "Scheduled"
+                self._start_live(iid)
+            return
+        if it and it["status"] != "Working":
+            self._requeue_row(iid)
+            self._summary()
+
+    # ---- small helpers
+    def remove_selected(self):
+        for iid in self.tree.selection():
+            if self.items.get(iid, {}).get("status") not in ("Working", "Recording"):
+                if self.items.get(iid, {}).get("live"):
+                    self.stop_live(iid)
+                self.tree.delete(iid)
+                self.items.pop(iid, None)
+        self._summary()
+
+    def clear_finished(self):
+        for iid, it in list(self.items.items()):
+            if it["status"] in ("Done", "Failed", "Stopped"):
+                self.tree.delete(iid)
+                del self.items[iid]
+        self._summary()
+
+    def _requeue_row(self, iid, status="Queued", row_text=None):
+        """Put a row back in the waiting state: the item's status is set and the row
+        shows it in the Status column with progress, speed and ETA cleared. row_text
+        lets the row carry a note ('Queued (auto-retry)') while the item's real status
+        stays 'Queued' so the worker will claim it."""
+        it = self.items[iid]
+        it["status"] = status
+        if self.tree.exists(iid):
+            self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"),
+                                        row_text or status, "", "", ""))
+
+    def retry_failed(self):
+        for iid, it in self.items.items():
+            if it["status"] in ("Failed", "Stopped") and not it.get("live"):
+                self._requeue_row(iid)
+        self._summary()
+
+    def _arm_auto_retry(self, iid, item, why):
+        """The one automatic second try for a failed download (Settings > General),
+        armed to fire about ten minutes later - site rough patches like a licence
+        server's 502 storm usually pass by then. Returns the row label, extended
+        when armed. The retried flag lives only in memory, so a fresh start of the
+        app lets an old failure try once again."""
+        if not item["opts"].get("autoretry") or item.get("retried") or item.get("live"):
+            return why
+        item["retried"] = True
+        item["fail_why"] = why  # the weather-aware gate classifies the retry from this
+        self.log("Will auto-retry this once in about %d minutes." % (AUTO_RETRY_WAIT // 60))
+        timer = threading.Timer(AUTO_RETRY_WAIT, lambda: self.ui(
+            lambda: self._auto_retry_due(iid)))
+        timer.daemon = True
+        timer.start()
+        return why + " - will retry once in about %d minutes" % (AUTO_RETRY_WAIT // 60)
+
+    def _auto_retry_due(self, iid):
+        """The auto-retry timer fired (on the window thread): requeue the item unless
+        the user has retried it themselves, removed it, or it isn't failed any more."""
+        item = self.items.get(iid)
+        if not item or item["status"] != "Failed":
+            return
+        if (item.get("opts") or {}).get("weatherretry", True):
+            item["weather_check"] = True  # the worker asks the site to settle before trying
+        self._requeue_row(iid, "Queued", "Queued (auto-retry)")
+        self.log("Auto-retrying %s." % (item.get("title") or item["url"]))
+        self._summary()
+        if not self.running:
+            self.start()
+
+    def _weather_wait(self, iid, item):
+        """The weather-aware retry's gate: ask the failing site to settle (two clean
+        probes in a row) before the retry is spent. The row says what's happening;
+        the wait is capped, so a stuck site can never hold the queue hostage."""
+        status = lambda t: self.q.put(("item", iid, dict(status=t, speed="", eta="")))
+        wait_site_calm(item.get("fail_why") or "", item["url"], status=status,
+                       stop=lambda: self.stop_flag, log=self.log, cap=WEATHER_CAP)
+
+    # ---- download receipts
+    def _journal_start(self, item):
+        """The download's receipt journal, carried on the item and kept across the
+        automatic retry - the counters accumulate, never reset."""
+        j = item.get("journal")
+        if not j:
+            j = item["journal"] = {"url": item["url"], "site": url_host(item["url"]) or "",
+                                   "app": VERSION, "start": time.time(), "phases": [],
+                                   "attempts": 0, "retries": 0,
+                                   "quality": item["opts"].get("quality", "")}
+        j["url"] = item["url"]  # a 10 season expansion or address repair may have moved it
+        j["attempts"] += 1
+        return j
+
+    def _journal_note(self, item, **fields):
+        """What the running route learned (which route ran, where the keys came from,
+        the picture size picked) - a no-op when receipts are off or there's no journal."""
+        j = item.get("journal")
+        if j:
+            for k, v in fields.items():
+                if v:
+                    j[k] = v
+
+    def _journal_phase(self, iid, kw):
+        """Every row status a running item announces, timestamped - the pump calls
+        this for each item message, so no phase can dodge the receipt. The same
+        status repeated (the percent ticks) isn't recorded twice, and months-long
+        queues can't grow the list without bound."""
+        try:
+            j = (self.items.get(iid) or {}).get("journal")
+            st = kw.get("status")
+            if j and st and (not j["phases"] or j["phases"][-1][1] != st):
+                j["phases"].append([round(time.time(), 3), st])
+                del j["phases"][:-120]
+        except Exception:
+            pass
+
+    def _write_receipt(self, item):
+        """The finished download's receipt: engines, phases, counts, keys source,
+        files with sizes and SHA-256. One .json per download in the receipts
+        folder; a re-download overwrites its receipt. Never raises."""
+        try:
+            j = item.get("journal")
+            files = [f for f in (item.get("files") or []) if f and os.path.isfile(f)]
+            if not j or not files:
+                return
+            j["end"] = time.time()
+            j["duration_s"] = round(j["end"] - j["start"], 1)
+            j["tools"] = {name: tool_version(name) for name in
+                          ("yt-dlp", "ffmpeg", "N_m3u8DL-RE", "aria2c")}
+            if item.get("expires"):
+                j["expires"] = item["expires"]
+            if item.get("streamhash"):
+                j["streamhash"] = item["streamhash"]  # per-stream packet hashes (decode-verify ran)
+            j["files"] = [{"name": os.path.basename(f), "size": os.path.getsize(f),
+                           "sha256": _sha256_file(f)} for f in files]
+            stem = os.path.splitext(os.path.basename(files[0]))[0]
+            safe = "".join(c if c not in '<>:"/\\|?*' else "_" for c in stem) or "download"
+            path = _receipts_file(safe)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            _save_json(path, j)
+            self.log("Wrote the receipt to receipts\\%s.receipt.json" % safe)
+        except Exception as e:
+            self.log("The receipt couldn't be written (%s)." % e)
+
+    # ---- decode-verify: the ritual, automated
+    def _decode_verify(self, iid, item, label):
+        """Settings > General says so: the finished file is decoded all the way through
+        before the app says Done - the release ritual, automated. The row says
+        'Verifying' while it runs; success marks the row and the history, and a file
+        that won't decode cleanly fails late, where the same net as any other failure
+        (the auto-retry included) takes it from there."""
+        if self.stop_flag or not item["opts"].get("decodeverify"):
+            return "Done", label
+        files = [f for f in item.get("files") or [] if f and os.path.splitext(f)[1].lower() in MEDIA_EXTS]
+        if not files:
+            return "Done", label
+        self.q.put(("item", iid, {"status": "Verifying", "speed": "", "eta": ""}))
+        self.log("Decoding %s to check it plays all the way through ..." % os.path.basename(files[0]))
+        for f in files:
+            ok, detail, hashes = decode_verified(f, stop=lambda: self.stop_flag)
+            if hashes and not item.get("streamhash"):
+                item["streamhash"] = hashes  # the site-changed compare's fingerprints, collected on the way
+            if detail == "stopped":
+                return "Stopped", label
+            if ok:
+                self._journal_note(item, verified=True)
+                continue
+            first = (detail.splitlines() or ["no answer from ffmpeg"])[0]
+            self.log("Decoding found a problem in %s: %s" % (os.path.basename(f), first))
+            return "Failed", "The file doesn't decode cleanly - the download failed late."
+        item["decoded"] = True
+        return "Done", "Done \u2713 (decode-verified)"
+
+    # ---- the site-changed compare
+    def _site_changed_resolve(self, iid, item, info, final, new_final, work, tag):
+        """The compare verdict. Identical: the new copy is dropped, the row says the old
+        one was kept, nothing is recorded twice. Changed: the user chooses - keep both
+        (the site's copy filed beside yours under the service's name), replace (the old
+        copy moved into a .old folder one level deep), or keep theirs.
+        -> (result, errors, label), or the path to publish when the new copy won."""
+        old_fp = item.get("site_compare")
+        new_fp = media_fingerprint(new_final, ohash_from_streamhash(item.get("streamhash")))
+        if new_fp and fingerprints_match(new_fp, old_fp):
+            self.log("The site's copy is the same as the one you have (same size, length and streams).")
+            shutil.rmtree(work, ignore_errors=True)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+            return "Done", 0, "Done \u2713 - the site's copy is identical; kept the copy you had"
+        why = fingerprint_why(new_fp, old_fp)
+        ans, done = {}, threading.Event()
+        self.ui(lambda: self._ask_site_changed(item.get("title") or os.path.basename(final), why,
+                                               old_fp, new_fp, ans, done))
+        while not done.wait(0.5):
+            if self.stop_flag:
+                break  # the run stopped: nothing gets lost - the new copy is kept
+        choice = ans.get("choice") if done.is_set() else "both"
+        if choice == "mine":
+            shutil.rmtree(work, ignore_errors=True)
+            self.log("Kept your copy; the site's copy was different (%s)." % why)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+            return "Done", 0, "Done \u2713 - the site's copy changed; kept yours"
+        if choice == "replace":
+            old_dir = os.path.join(os.path.dirname(final), ".old")
+            os.makedirs(old_dir, exist_ok=True)
+            shutil.move(final, os.path.join(old_dir, os.path.basename(final)))
+            shutil.move(new_final, final)
+            self.log("Replaced your copy - the old one is kept in .old\\%s." % os.path.basename(final))
+        else:  # keep both
+            final = site_tagged_path(final, tag)
+            shutil.move(new_final, final)
+            self.log("Kept both - the site's copy saved as %s." % os.path.basename(final))
+        return final
+
+    def _ask_site_changed(self, title, why, old_fp, new_fp, ans, done):
+        win = tk.Toplevel(self.root)
+        win.title("The site's copy changed")
+        win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, wraplength=460, justify="left", font=("Segoe UI", 10, "bold"),
+                  text=title).pack(anchor="w", padx=14, pady=(14, 4))
+        ttk.Label(win, wraplength=460, justify="left", text=(
+            "You already have this one, and the site's new copy is different: %s.\n\n"
+            "Keep both files, replace your copy with the site's new one, or keep yours "
+            "as it is?" % why)).pack(anchor="w", padx=14, pady=4)
+
+        def pick(choice):
+            ans.update(choice=choice)
+            win.destroy()
+            done.set()
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=14, pady=(6, 14))
+        ttk.Button(b, text="Keep both", command=lambda: pick("both")).pack(side="left")
+        ttk.Button(b, text="Replace mine", command=lambda: pick("replace")).pack(side="left", padx=6)
+        ttk.Button(b, text="Keep mine", command=lambda: pick("mine")).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", lambda: pick("mine"))
+        win.lift()
+
+    def _summary(self):
+        if hasattr(self, "root"):
+            self._save_queue_soon()
+        st = [i["status"] for i in self.items.values()]
+        done = sum(x in ("Done", "Failed", "Stopped") for x in st)
+        self.total.configure(value=100 * done / len(st) if st else 0)
+        self.status.set("%d queued, %d done, %d failed%s" % (
+            st.count("Queued"), st.count("Done"), st.count("Failed"),
+            "  -  running" if self.running else ""))
+
+    # ---- per-download-thread state (several downloads can run at once)
+    _tls = threading.local()
+
+    def _proc_get(self):
+        return getattr(QueueMixin._tls, "proc", None)
+
+    def _proc_set(self, p):
+        running = self.__dict__.setdefault("_running_procs", set())
+        old = getattr(QueueMixin._tls, "proc", None)
+        if old is not None:
+            running.discard(old)
+        QueueMixin._tls.proc = p
+        if p is not None:
+            running.add(p)
+    proc = property(_proc_get, _proc_set)
+    item_lines = property(lambda self: getattr(QueueMixin._tls, "item_lines", None),
+                          lambda self, v: setattr(QueueMixin._tls, "item_lines", v))
+    item_log = property(lambda self: getattr(QueueMixin._tls, "item_log", None),
+                        lambda self, v: setattr(QueueMixin._tls, "item_log", v))
+    cert_failed = property(lambda self: getattr(QueueMixin._tls, "cert_failed", False),
+                           lambda self, v: setattr(QueueMixin._tls, "cert_failed", v))
+
+    def _kill_all(self):
+        for p in list(self.__dict__.get("_running_procs", ())):
+            kill_tree(p)
+
+    # ---- tools (yt-dlp / ffmpeg)
+    SETUP_TOOLS = SETUP_TOOLS
+
+    def start(self):
+        if self.running or self.busy_tools:
+            return
+        if self.urls.get("1.0", "end").strip():
+            self.add_urls()
+        if not any(i["status"] == "Queued" for i in self.items.values()):
+            return messagebox.showinfo(APP_NAME, "Nothing queued. Paste some URLs first.")
+        exe = tool_path("yt-dlp")
+        if not exe:
+            return self._check_tools()
+        wants_aria = any(i["opts"].get("aria2") for i in self.items.values() if i["status"] == "Queued")
+        if wants_aria and not tool_path("aria2c"):
+            if IS_WIN:
+                if messagebox.askyesno(APP_NAME, "aria2c is ticked but not installed.\n\nDownload it now? "
+                                                 "(Press Start again when it's done.)"):
+                    return self.tool_job(install_aria2c)
+            else:
+                messagebox.showinfo(APP_NAME, "aria2c is ticked but not installed. Install it with:\n\n  %s"
+                                              "\n\nDownloading without it for now." % SYSTEM_INSTALL["aria2c"])
+        qitems = [i for i in self.items.values() if i["status"] == "Queued"]
+        # the heads-up describes the drive the QUEUED items will actually land on -
+        # the save folder in the GUI may have moved on since they were queued
+        outdir = qitems[0]["opts"]["outdir"] if qitems else self.v["outdir"].get()
+        min_gb = (qitems[0]["opts"].get("min_free_gb") if qitems else None) \
+            or self.v["min_free_gb"].get()
+        free = disk_free_gb(outdir)
+        note = start_disk_note(free, disk_minimum_gb(min_gb))
+        if note and not messagebox.askyesno(APP_NAME, note):
+            return
+        if free is not None:
+            self.log("Save drive: %.1f GB free." % free)
+        auto_assign_engines(self.log)
+        self.run_stats = {"done": 0, "failed": 0, "new": []}
+        self.low_choice = None
+        try:
+            self.parallel_n = int(self.v["parallel"].get())
+        except (ValueError, KeyError):
+            self.parallel_n = 1
+        self.running, self.stop_flag = True, False
+        self.b_start.configure(state="disabled")
+        self.b_stop.configure(state="normal")
+        self.bg(lambda: self._worker(exe))
+
+    def stop(self):
+        self.stop_flag = True
+        for iid in list(getattr(self, "live_procs", {})):
+            self.stop_live(iid)
+        self._kill_all()
+        self.log("Stopping ...")
+
+    def _next(self):
+        # Runs on a worker thread: only touch plain data here, never Tk widgets. Claims the item
+        # under a lock so two download threads never take the same one.
+        with self.__dict__.setdefault("_claim_lock", threading.Lock()):
+            for iid, item in list(self.items.items()):
+                if item["status"] == "Queued":
+                    item["status"] = "Working"
+                    return iid
+        return None
+
+    def _worker(self, exe):
+        """Run the queue with 1-3 downloads at once (Settings: 'At once')."""
+        if not hasattr(self, "run_stats"):
+            self.run_stats = {"done": 0, "failed": 0, "new": []}
+        n = max(1, min(3, int(getattr(self, "parallel_n", 1) or 1)))
+        try:
+            extra = [threading.Thread(target=self._worker_loop, args=(exe,), daemon=True) for _ in range(n - 1)]
+            for i, t in enumerate(extra):
+                time.sleep(0.4 if i == 0 else 0.2)  # stagger the starts a little
+                t.start()
+            self._worker_loop(exe)
+            for t in extra:
+                t.join()
+        finally:
+            self.q.put(("finished",))
+
+    def _worker_loop(self, exe):
+        while not self.stop_flag:
+            iid = self._next()
+            if iid is None:
+                break
+            item = self.items.get(iid)
+            if item is None:  # removed from the queue a moment ago
+                continue
+            free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
+            need = disk_minimum_gb(item["opts"].get("min_free_gb"))
+            if free is not None and need > 0 and free < need:
+                msg = ("The save drive has only %.1f GB free (the limit in Settings is %g GB), so the queue "
+                       "is paused. Free up some space or pick another save folder, then press Start." % (free, need))
+                self.log(msg)
+                self.q.put(("item", iid, {"status": "Waiting - drive low on space"}))
+                self.ui(lambda m=msg: messagebox.showwarning(APP_NAME, m))
+                if item["opts"].get("notify", True):
+                    notify(APP_NAME, "Paused - the save drive is nearly full", item["opts"].get("sound", True))
+                item["status"] = "Queued"
+                self.stop_flag = True
+                break
+            item["status"] = "Working"
+            self.q.put(("item", iid, {"status": "Starting"}))
+            if item["opts"].get("receipts"):
+                self._journal_start(item)  # started before the gate: the settle-wait is receipted too
+            else:
+                item.pop("journal", None)
+            if item.pop("weather_check", None):
+                self._weather_wait(iid, item)
+                if self.stop_flag:  # stop mid-wait: the row goes back to the queue
+                    item["status"] = "Queued"
+                    self.q.put(("item", iid, {"status": "Queued"}))
+                    break
+            label = None
+            self.item_lines = []
+            self.item_log = ["%s  %s" % (time.strftime("%H:%M:%S"), item["url"])]
+            item["log"] = self.item_log  # live: the row menu reads it while it runs
+            item.pop("sub_warn", None)
+            item["files"] = []
+            item["infos"] = []
+            item["started"] = time.time()
+
+            def attempt():
+                self.cert_failed = False
+                j = item.get("journal")
+                if j:
+                    if j.get("ran"):
+                        j["retries"] += 1  # a whole-attempt re-run: certs, file lock, net hiccup, verify
+                    j["ran"] = True
+                result, errors, *extra = self._run_item(exe, iid, item)
+                return result, errors, (extra[0] if extra else None)
+
+            try:
+                result, errors, label = attempt()
+                if result == "Failed" and self.cert_failed and not ripper.net.USE_SYSTEM_CERTS and not self.stop_flag:
+                    self._use_system_certs()
+                    self.log("Retrying with Windows' certificate checks ...")
+                    result, errors, label = attempt()
+                    if result == "Failed" and self.cert_failed:
+                        self.log("Still failing the security check. If the error says 'expired' or "
+                                 "'not yet valid', fix this PC's date and time. Otherwise turn off "
+                                 "your antivirus's HTTPS/web scanning for a moment and try again.")
+                text = "\n".join(self.item_lines or [])
+                if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
+                    self.log("A file was briefly locked (often the antivirus finishing its scan) - "
+                             "trying the download once more; it resumes where it left off.")
+                    result, errors, label = attempt()
+                elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
+                    self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
+                    for _ in range(24):
+                        if self.stop_flag:
+                            break
+                        time.sleep(0.5)
+                    result, errors, label = attempt()
+                elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
+                      and SBS_REGISTERED_TEXT.search(text)
+                      and item["opts"].get("cookies", "None") != "None"):
+                    self.log("SBS says this needs a signed-in account even though cookies were sent "
+                             "(the saved session may have expired) - trying once without them ...")
+                    saved_cookies = item["opts"].get("cookies", "None")
+                    item["opts"]["cookies"] = "None"
+                    result, errors, label = attempt()
+                    item["opts"]["cookies"] = saved_cookies
+                if result == "Done" and not self.stop_flag:
+                    bad = verify_media(item.get("files") or [], self.log)
+                    if bad and not self.stop_flag:
+                        self.log("%s may be incomplete - downloading once more ..." %
+                                 ", ".join(os.path.basename(b) for b in bad))
+                        result, errors, label = attempt()
+                        if result == "Done" and verify_media(item.get("files") or [], self.log):
+                            result = "Failed"
+                            label = ("The downloaded file doesn't check out (it may be incomplete) "
+                                     "- Retry to try again")
+                if result == "Done" and not self.stop_flag:
+                    result, label = self._encode_item(iid, item, label)
+                if result == "Done":
+                    self._write_sidecars(item)
+                if result == "Done":
+                    self._check_item_subs(item)
+                if result == "Done" and not self.stop_flag:
+                    result, label = self._decode_verify(iid, item, label)
+                if result == "Done":
+                    self._write_receipt(item)
+                if result == "Done":
+                    self._fingerprint_item(item)  # what the site delivered, for the site-changed compare
+            except Exception as e:  # e.g. the save folder's drive was unplugged
+                self.log("Couldn't download %s: %s" % (item["url"], e))
+                if is_virus_block(e):
+                    self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
+                result, errors = "Failed", 0
+            self.proc = None
+            item["status"] = result
+            if result == "Failed":
+                why = label or friendly_error(self.item_lines) or "Failed - see the log"
+                self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
+                why = self._arm_auto_retry(iid, item, why)
+                exp = item.get("expires")
+                if exp and exp - time.time() < 7 * 86400:
+                    why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
+                    notify(APP_NAME, "%s failed and leaves the site %s - retry before then" % (
+                        item.get("title") or "An episode", time.strftime("%a %d %b", time.localtime(exp))),
+                        item["opts"].get("sound", True))
+                shown = why + "  - double-click for a report"
+            elif result == "Done":
+                shown = label or ("Done \u2713 - subtitles look incomplete" if item.get("sub_warn") else "Done \u2713")
+            else:
+                shown = label or result
+            item["shown"] = shown
+            item["log"] = self.item_log or []
+            self.item_lines = None
+            self.item_log = None
+            self._bump("done" if result == "Done" else "failed" if result == "Failed" else "other")
+            watch = item["opts"].get("watch")
+            got = [f for f in item.get("files") or [] if os.path.exists(f)]
+            if result == "Done" and got:
+                self.ui(lambda i=iid, it=item: self._finished_file(i, it))
+                if watch:
+                    self._bump("new", item.get("title") or os.path.basename(got[0]))
+                    self.ui(lambda w=watch, n=len(got): self._watch_got(w, n))
+            if watch and result == "Done" and not got:  # nothing new for this show: tidy the row away
+                self.ui(lambda i=iid: (self.tree.delete(i) if self.tree.exists(i) else None,
+                                       self.items.pop(i, None), self._summary()))
+                continue
+            self.q.put(("item", iid, {"status": shown, "speed": "", "eta": "",
+                                      **({"pct": "100%"} if result == "Done" else {})}))
+
+    def _bump(self, key, value=1):
+        with self.__dict__.setdefault("_stats_lock", threading.Lock()):
+            if key == "new":
+                self.run_stats["new"].append(value)
+            else:
+                self.run_stats[key] = self.run_stats.get(key, 0) + value
+
+    def _encode_item(self, iid, item, label):
+        """Re-encode this item's newly downloaded videos if Settings > Encoding says so."""
+        o = item["opts"]
+        if not o.get("encode") or o["mode"] != "Video":
+            return "Done", label
+        files = [f for f in item.get("files") or [] if f.lower().endswith(VIDEO_EXTS) and os.path.isfile(f)
+                 and os.path.getmtime(f) >= item.get("started", 0) - 5]  # never re-encode older files
+        for n, f in enumerate(files, 1):
+            if self.stop_flag:
+                return "Stopped", label
+            name = os.path.basename(f)
+            before = os.path.getsize(f)
+            self.log("Re-encoding %s (%s) ..." % (name, encoder_name(o)))
+            last = [0.0]
+
+            def on_pct(v, n=n):
+                if v - last[0] >= 1 or v >= 99:
+                    last[0] = v
+                    self.q.put(("item", iid, {"status": "Encoding %d%%" % v + (" (%d/%d)" % (n, len(files)) if len(files) > 1 else ""),
+                                              "pct": "%.0f%%" % v, "speed": "", "eta": ""}))
+            try:
+                used = encode_file(f, o, on_pct, self._set_proc, self.log, stopped=lambda: self.stop_flag)
+            except RuntimeError as e:
+                if self.stop_flag:
+                    return "Stopped", label
+                self.log("Couldn't encode %s: %s (the original download was kept)" % (name, e))
+                return "Failed", "Re-encoding failed - the original was kept"
+            self.log("Re-encoded %s with %s: %.0f MB -> %.0f MB" % (name, used, before / 1048576, os.path.getsize(f) / 1048576))
+            item.setdefault("reencoded", []).append(os.path.normcase(os.path.abspath(f)))
+        return "Done", label
+
+    def _use_system_certs(self):
+        """Called from the download thread when yt-dlp hits a certificate failure."""
+        ripper.net.set_use_system_certs(True)
+        self.log(cert_hint("CERTIFICATE_VERIFY_FAILED"))
+        self.q.put(("syscerts_on",))
+
+    def _set_proc(self, p):
+        self.proc = p
+        if self.stop_flag:  # Stop was pressed while this was starting
+            kill_tree(p)
+
+    def _queue_after(self, iid, urls):
+        """Insert URLs into the queue right after this row (done on the window's thread)."""
+        done = threading.Event()
+        self.q.put(("expand", iid, urls, done))
+        done.wait(10)
+
+    def _only_new(self, urls, o):
+        """The queue-only-new preference: drop the episode addresses the history
+        already has. -> (kept, how many were dropped)."""
+        if not o.get("onlynew"):
+            return urls, 0
+        kept, skipped = unseen_episodes(urls)
+        if skipped:
+            self.log("Queue only new: %d of those %d episode(s) are already in your history "
+                     "- queued the other %d." % (skipped, len(urls), len(kept)))
+        return kept, skipped
+
+    def _run_item(self, exe, iid, item):
+        """Download one queue item. Returns (result, error_count[, status label])."""
+        o = item["opts"]
+        base = item.setdefault("base_rate", o.get("rate", ""))
+        rate = scheduled_rate(dict(o, rate=base))
+        if rate != o.get("rate", ""):
+            o = item["opts"] = dict(o, rate=rate)
+        if o.get("sched_on") and rate and rate != base:
+            self.log("Daytime speed limit: %s (until %s)." % (rate, o.get("sched_to")))
+        os.makedirs(o["outdir"], exist_ok=True)
+        site = login_site(item["url"])
+        login = self.login or (saved_login_usable(site, self.log) if site else None) or \
+            (self.site_logins.get(site) if site else None)
+        ff = firefox_site(item["url"])
+        if ff and o.get("cookies", "None") == "None":
+            browser, state = signin_browser(ff, o.get("signin_browser"))
+            if state == "ready":
+                self.log("Using your %s sign-in for %s." % (BROWSER_LABEL[browser], FIREFOX_SITES[ff]))
+                o = item["opts"] = dict(o, cookies=browser)
+            elif state == "close_firefox":
+                self.log("Your %s sign-in is in Firefox, but Firefox is open so it can't be read yet - close "
+                         "Firefox and Retry for the best quality." % FIREFOX_SITES[ff])
+            elif ff == "7plus.com.au":
+                self.log("Note: 7plus only gives full quality to signed-in accounts (otherwise often around "
+                         "504p). Use 'Sign in to a site' > 7plus.")
+        if site and not login:
+            self.log("Note: %s needs your %s email and password (it can't use browser sign-ins). Press "
+                     "'Sign in to a site' and choose %s." % (PASSWORD_SITES[site], PASSWORD_SITES[site], PASSWORD_SITES[site]))
+        season = ten_season_of(item["url"])
+        if season and o.get("ten_season"):
+            self.q.put(("item", iid, {"status": "Finding the season"}))
+            self.log("\n10 episode link - 'a pasted episode link queues its whole season' is on, "
+                     "so queueing %s instead of just that episode." % season)
+            self._queue_after(iid, [season])
+            self.log("Queued the season: %s" % season)
+            return "Done", 0, "Queued the season"
+        show = ten_show_slug(item["url"])
+        if show:
+            self.q.put(("item", iid, {"status": "Finding seasons"}))
+            self.log("\n10 show page: %s - looking up its seasons ..." % show)
+            seasons = ten_show_seasons(show, self.log)
+            if seasons:
+                kind = "season" if "/episodes/" in seasons[0] and "/tpv" not in seasons[0] else "episode"
+                self._queue_after(iid, seasons)
+                self.log("Queued %d %s(s): %s" % (len(seasons), kind, ", ".join(u.rsplit("/", 1)[-1] for u in seasons)))
+                return "Done", 0, "Queued %d %ss" % (len(seasons), kind)
+            self.log("Couldn't find the seasons for this show. On 10's site, open the show, pick a season "
+                     "under Episodes and paste that address (it ends in /episodes/season-...), or paste "
+                     "a single episode's address.")
+            return "Failed", 1, "Show page - paste a season URL"
+        m = TVNZ_SHOW.search(item["url"])
+        if m:
+            self.q.put(("item", iid, {"status": "Finding episodes"}))
+            self.log("\nTVNZ+ show page: %s - listing its episodes ..." % item["url"])
+            eps = tvnz_show_episodes(m.group(1), self.log)
+            if eps:
+                urls, _skipped = self._only_new([u for _, u, _, _ in eps], o)
+                if urls:
+                    self._queue_after(iid, urls)
+                    self.log("Queued %d episode(s): %s" % (len(urls), ", ".join(u.rsplit("/", 1)[-1] for u in urls)))
+                    return "Done", 0, "Queued %d episodes" % len(urls)
+                self.log("Every episode of that show is already in your history - nothing new to queue.")
+                return "Done", 0, "Nothing new - all in history"
+            self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
+                     "paste its own address instead.")
+            return "Failed", 1, "Show page - no episodes found"
+        m = THREENOW_SHOW.search(item["url"])
+        if m:
+            self.q.put(("item", iid, {"status": "Finding episodes"}))
+            self.log("\nThreeNow show page: %s - listing its episodes ..." % item["url"])
+            eps = threenow_show_episodes(m.group(2), m.group(1), self.log)
+            if eps:
+                keep, note = self._watch_hold_unaired(o, m.group(2), eps)
+                if keep:
+                    urls, _skipped = self._only_new([u for _, u, _, _ in keep], o)
+                    if urls:
+                        self._queue_after(iid, urls)
+                        self.log("Queued %d episode(s): %s" % (len(urls), ", ".join(u.rsplit("/", 1)[-1] for u in urls)))
+                        return "Done", 0, "Queued %d episodes" % len(urls)
+                    if note:  # the fresh ones are all had; the rest are dated ahead
+                        return "Done", 0, "Waiting for the next episode"
+                    self.log("Every episode of that show is already in your history - nothing new to queue.")
+                    return "Done", 0, "Nothing new - all in history"
+                if note:  # every episode is dated ahead: the check did its job
+                    return "Done", 0, "Waiting for the next episode"
+            self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
+                     "paste its own address instead.")
+            return "Failed", 1, "Show page - no episodes found"
+        if IVIEW_LIST.search(item["url"]):
+            self.log("This is an iView channel/category page with lots of shows. Use 'Pick episodes' to "
+                     "choose the shows you want from it.")
+            return "Done", 0, "Channel page - use 'Pick episodes'"
+        if is_audio_page(item["url"]) and o["mode"] == "Video":
+            self.log("Radio / podcast page - saving it as audio (%s)." % o["audio_fmt"])
+            o = item["opts"] = dict(o, mode="Audio")
+        if o["mode"] == "Audio" and is_audio_page(item["url"]) and not item.get("feed"):
+            feed = find_feed(item["url"])
+            if feed and feed != item["url"]:
+                self.log("Found its podcast feed: %s" % feed)
+                item["feed"] = feed
+        eng = engine_for(item["url"])
+        if eng:
+            standard = exe
+            exe = eng[1]
+            self.log("Using engine %s for %s" % (os.path.basename(exe), eng[0]))
+            try:
+                return self._run_item_with(exe, iid, item, o, login)
+            except OSError as e:  # e.g. WinError 216/193: antivirus-damaged or wrong file
+                spot = getattr(e, "filename", "") or ""
+                if getattr(e, "winerror", None) not in (193, 216) and exe not in (spot, str(e)):
+                    raise  # a download/mux hiccup, not an engine problem - report it honestly
+                BAD_ENGINES.add(exe)
+                if is_virus_block(e):
+                    self.ui(lambda n=os.path.basename(exe), e=e: self.antivirus_dialog(
+                        names=[n], reason=str(e)))
+                self.log("The %s engine won't start on this PC (%s) - using the standard yt-dlp instead. "
+                         "If your antivirus quarantined it, restore it or set this site to 'standard yt-dlp' "
+                         "in Settings > Tools & engines." % (eng[0], str(e).split(".")[0]))
+                exe = standard
+        return self._run_item_with(exe, iid, item, o, login)
+
+    def _run_item_with(self, exe, iid, item, o, login):
+        hint = needs_account_hint(item["url"], o, login)
+        if hint:
+            self.log(hint)
+        rec = recipe_for(item["url"]) if o.get("recipes", True) and o["mode"] == "Video" else None
+        if rec and rec[0] in set(filter(None, o.get("recipes_off", "").split(","))):
+            self.log("%s recipe is switched off in Settings - downloading the plain way." % rec[1]["name"])
+            rec = None
+        if rec:
+            try:
+                return self._run_recipe(exe, iid, item, rec, login)
+            except RecipeFallback as e:
+                if self.stop_flag:
+                    return "Stopped", 0
+                self.log("%s recipe skipped (%s) - downloading the normal way." % (rec[1]["name"], e))
+        work = None
+        run_opts = o
+        if o["mode"] == "Audio":
+            # Audio jobs run in a private folder. Otherwise, if the same video was also saved as
+            # Video, yt-dlp reuses that file for the audio and then deletes it after converting.
+            work = os.path.join(o["outdir"], AUDIO_WORK)
+            os.makedirs(work, exist_ok=True)
+            run_opts = dict(o, outdir=work)
+        args = build_args(exe, item.get("feed") or item["url"], run_opts, login)
+        self.log("\n> " + subprocess.list2cmdline(mask_args(args[:1] + args[8:])))
+        fd, saved_list = tempfile.mkstemp(prefix="royalripper_files_", suffix=".txt")
+        os.close(fd)
+        args = args[:-2] + ["--print-to-file", "after_move:" + SAVED_FIELDS, saved_list] + args[-2:]
+        if o["thumb"] and not thumb_supported(o):
+            self.log("Note: %s files can't hold a thumbnail, so that option is skipped for this item."
+                     % (o["audio_fmt"] if o["mode"] == "Audio" else o["container"]).upper())
+        code, errors = self._run_ytdlp(args, iid, o)
+        infos = []
+        try:
+            with open(saved_list, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        infos.append(json.loads(line))
+                    except ValueError:
+                        pass
+            os.remove(saved_list)
+        except OSError:
+            pass
+        infos = [i for i in infos if isinstance(i, dict) and i.get("filepath")]
+        if work:
+            move_finished(work, o["outdir"], self.log)
+            for i in infos:
+                if i["filepath"].startswith(work):
+                    i["filepath"] = os.path.join(o["outdir"], os.path.relpath(i["filepath"], work))
+        if o["template"] == PLEX:
+            for i in infos:
+                i["filepath"] = plex_move(i["filepath"], i, o["outdir"], o["mode"] == "Audio", self.log)
+        item["files"] = [i["filepath"] for i in infos]
+        item["infos"] = infos
+        if code != 0 and not self.stop_flag and not item.get("feed") and \
+                any("unsupported url" in l.lower() for l in self.item_lines or []):
+            feed = find_feed(item["url"])
+            if feed and feed != item["url"]:
+                self.log("That page has a podcast/RSS feed - downloading from it as audio instead: %s" % feed)
+                item["feed"] = feed
+                item["opts"] = dict(o, mode="Audio")
+                return self._run_item(exe, iid, item)
+        if self.stop_flag:
+            return "Stopped", errors
+        if code != 0 and not item.get("feed") and not rec and o["mode"] == "Video" \
+                and o.get("recipes", True) \
+                and drm_suspect("\n".join(self.item_lines or [])):
+            # A DRM-only title on a site with no recipe: the plain route can't pick a
+            # format, but the pack's protected (Widevine) route is site-agnostic - its
+            # page read, licence finder and browser-CDM download all work on any URL.
+            # A bare recipe dict keeps the site-specific bits (swaps, N_m3u8DL-RE) off.
+            self.log("This one is DRM-protected - trying the protected (Widevine) route.")
+            try:
+                return self._run_recipe(exe, iid, item,
+                                        (None, {"name": "the DRM route"}), login)
+            except RecipeFallback:
+                pass  # the protected route couldn't resolve this one either - the plain
+                      # failure above stands
+        return ("Done" if code == 0 else "Failed"), errors
+
+    def _run_ytdlp(self, args, iid, o, title=None):
+        """Run a yt-dlp download, feeding progress and stages to the queue row. -> (code, errors)"""
+        errors, tail, told, phase, parts, last_post = 0, "", None, None, 0, 0.0
+        smooth = SmoothProgress()
+        try:
+            try:
+                self._set_proc(popen(args))
+            except OSError as e:
+                self.log("Could not run yt-dlp: %s" % e)
+                return 1, 1
+            for raw in self.proc.stdout:
+                line = raw.rstrip()
+                prog = parse_progress(line)
+                if prog:
+                    pct, pct_txt, speed, eta, res, ptitle = prog
+                    if res and o["mode"] == "Video" and told != res:
+                        told = res
+                        want = o["quality"]
+                        height = res.split("x")[-1]
+                        short = want != "Best" and height.isdigit() and int(height) < int(want.rstrip("p"))
+                        self.log("Getting %s%s" % (res, (
+                            " - the best this site offers for this title without DRM (you asked for up to %s)"
+                            % want) if short else ""))
+                    now = time.monotonic()
+                    fresh = phase != "Downloading"
+                    if fresh or pct >= 100 or now - last_post >= 0.25:  # don't flood the window
+                        last_post = now
+                        phase = "Downloading"
+                        label = "Downloading" + (" part %d" % parts if parts > 1 else "")
+                        speed, eta = smooth.feed(speed, eta, "part %d" % parts)
+                        if ptitle and iid in self.items:
+                            self.items[iid]["title"] = title or ptitle
+                        self.q.put(("item", iid, {"title": tail + (title or ptitle), "pct": pct_txt,
+                                                  "speed": speed, "eta": eta, "status": label}))
+                    continue
+                new = phase_of(line)
+                if new == "Downloading":
+                    parts += 1  # video and audio arrive as separate parts, each starting at 0%
+                elif new and new != phase:
+                    phase = new
+                    upd = {"status": new}
+                    if new != "Retrying":
+                        upd.update(speed="", eta="")
+                    self.q.put(("item", iid, upd))
+                if line.startswith("[download] Downloading item "):
+                    tail = "[%s] " % line[28:].replace(" of ", "/")
+                    parts = 0
+                if line.startswith("ERROR:"):
+                    errors += 1
+                if line:
+                    self.log(line)
+            return self.proc.wait(), errors
+        finally:
+            drop_login_configs()
+
+    def _clear_work_video(self, work):
+        for f in os.listdir(work):  # leftovers of a failed attempt
+            if f.startswith("video"):
+                path = os.path.join(work, f)
+                if os.path.isdir(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.remove(path)
+
+    def _capture(self, args, cwd=None):
+        """Like run_capture, but also returns the stderr text so failure reasons can be read."""
+        p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", bufsize=1,
+                             creationflags=NO_WINDOW, start_new_session=not IS_WIN)
+        self._set_proc(p)
+        err_lines = []
+
+        def pump():
+            for line in p.stderr:
+                line = line.rstrip()
+                # the "UNPLAYABLE formats" notice is developer noise - the protected route
+                # asks for it on purpose, so it would print on every DRM download
+                if line and not line.startswith("[debug]") \
+                        and not line.startswith("WARNING: You have asked for UNPLAYABLE formats") \
+                        and "If you experience any issues while using this option" not in line:
+                    err_lines.append(line)
+                    self.log(line)
+        t = threading.Thread(target=pump, daemon=True)
+        t.start()
+        out = p.stdout.read()
+        code = p.wait()
+        t.join(5)
+        return code, out, "\n".join(err_lines)
+
+    def _protected_resolve(self, exe, o, url, auth, extra):
+        """The recipe's own read, with unplayable formats allowed and pages written, so a
+        DRM-protected episode still yields its details plus stream, licence and captions."""
+        tmp = os.path.join(o["outdir"], WORK_DIR, "protected-pages")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, exist_ok=True)
+        args = [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] \
+            + tls_args() + plugin_args(exe) + [
+             "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
+             "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
+             "--print", "filename", "--print", "%()j",
+             "--allow-unplayable-formats", "--ignore-no-formats-error", "--write-pages"] \
+            + seven_title_args(url) + auth + extra + ["--", url]
+        code, out, err = self._capture(args, cwd=tmp)
+        found, fname = [], None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    found.append((fname, json.loads(line)))
+                except ValueError:
+                    pass
+                fname = None
+            elif line:
+                fname = line
+        if code != 0 or not found:
+            self.log("The protected read couldn't read the page either.")
+            return None
+        source, text_tracks = protected_source_from_pages(tmp)
+        if not source:
+            self.log("The playback data didn't hold a Widevine DASH source.")
+            return None
+        shutil.rmtree(tmp, ignore_errors=True)  # the dumps served their purpose
+        fname, info = found[0]
+        return {"fname": fname, "info": info, "source": source, "text_tracks": text_tracks or []}
+
+    def _run_recipe(self, exe, iid, item, rec, login):
+        """Rip Pack-style download for an Australian service. Raises RecipeFallback if the
+        page can't be read the recipe way (the caller then downloads normally)."""
+        site, r = rec
+        o, url = item["opts"], item["url"]
+        auth = auth_args(o, login)
+        have_ff = os.path.isfile(os.path.join(BIN_DIR, "ffmpeg" + EXE))
+
+        def status(text, **kw):
+            self.q.put(("item", iid, dict(status=text, **kw)))
+        status("Reading page", speed="", eta="")
+        self.log("\n%s recipe: %s" % (r["name"], url))
+
+        # 1. Read the page. Each video found prints its save path, then its details as JSON;
+        # a season/series page prints one pair per episode (works on old and new yt-dlp alike).
+        extra = split_extra(o.get("extra", ""))
+        prot = None
+        if site in ("tvnz.co.nz", "threenow.co.nz"):
+            # the NZ recipes skip yt-dlp entirely: the sites' own APIs say everything
+            try:
+                prot = nz_resolve(site, url, self.log)
+            except NZError as e:
+                self.log(str(e))
+                raise RecipeFallback(str(e))
+            found, fname, err, code = [(prot["fname"], prot["info"])], prot["fname"], "", 0
+        else:
+            def read_the_page(u):
+                c, out, err = self._capture(
+                    [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--simulate", "--flat-playlist"] + tls_args() + plugin_args(exe) + [
+                     "--yes-playlist" if o["playlist"] else "--no-playlist", "--windows-filenames",
+                     "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
+                     "--print", "filename", "--print", "%()j"] + seven_title_args(u) + auth + extra + ["--", u])
+                found, fname = [], None
+                for line in out.splitlines():
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            found.append((fname, json.loads(line)))
+                        except ValueError:
+                            pass
+                        fname = None
+                    elif line:
+                        fname = line
+                return c, found, fname, err
+
+            code, found, fname, err = read_the_page(url)
+            if self.stop_flag:
+                return "Stopped", 0
+            if code != 0 or not found:
+                fixed = ten_repair_episode(url, self.log)
+                if fixed and fixed.lower() != url.strip().rstrip("/").lower():
+                    self.log("10 moved this episode - using its current address: %s" % fixed)
+                    url = item["url"] = fixed
+                    code, found, fname, err = read_the_page(url)
+                    if self.stop_flag:
+                        return "Stopped", 0
+        if code != 0 or not found:
+            host = url_host(url)
+            if host_matches(host, "10.com.au") or host_matches(host, "10play.com.au"):
+                # A 10 season page: it no longer carries the episode links yt-dlp reads, so
+                # expand the page's own episode data instead.
+                eps = ten_season_episodes(url, self.log)
+                if eps:
+                    urls, _skipped = self._only_new([u for _, u in eps], o)
+                    if urls:
+                        self._queue_after(iid, urls)
+                        self.log("Queued %d episode(s) from the 10 season page." % len(urls))
+                        return "Done", 0, "Queued %d episodes" % len(urls)
+                    self.log("Every episode of that season is already in your history - nothing new to queue.")
+                    return "Done", 0, "Nothing new - all in history"
+            if drm_suspect(err):
+                self.log("This one is DRM-protected - trying the protected (Widevine) route.")
+                prot = self._protected_resolve(exe, o, url, auth, extra)
+                if prot:
+                    found = [(prot["fname"], prot["info"])]
+            if not prot:
+                raise RecipeFallback("couldn't read the page")
+        fname, info = found[0]
+        if len(found) > 1 or info.get("_type") in ("url", "url_transparent", "playlist"):
+            urls = []
+            for _, e in found:  # a series page lists links to each episode's own page
+                u = e.get("url") if e.get("_type") in ("url", "url_transparent") else e.get("webpage_url")
+                if (u or "").startswith(("http://", "https://")) and u != url and u not in urls:
+                    if o.get("match") and e.get("title") and o["match"].lower() not in str(e["title"]).lower():
+                        continue
+                    urls.append(u)
+            if not urls and o.get("match"):
+                self.log("Nothing on %s matches '%s'." % (url, o["match"]))
+                return "Done", 0, "Nothing matches the filter"
+            if not urls:  # several videos on this one page, not links to episode pages
+                raise RecipeFallback("this page holds several videos rather than episode links")
+            urls, _skipped = self._only_new(urls, o)
+            if not urls:
+                self.log("Every episode on that page is already in your history - nothing new to queue.")
+                return "Done", 0, "Nothing new - all in history"
+            self._queue_after(iid, urls)
+            self.log("Queued %d episode(s) from %s" % (len(urls), info.get("playlist_title") or url))
+            return "Done", 0, "Queued %d episodes" % len(urls)
+
+        # 2. Where it will be saved, and whether it's already there.
+        if not fname:
+            raise RecipeFallback("no file name")
+        # Honour the container setting (MP4 by default). MKV is what the pack used and still
+        # keeps forced-subtitle flags and track titles best; webm can't hold these streams
+        # without re-encoding, so recipe sites save MKV when webm is asked for.
+        ext = ".mkv" if o["container"] == "webm" else "." + o["container"]
+        if o["container"] == "webm":
+            self.log("webm can't hold these streams without re-encoding - saving as MKV instead.")
+        final = with_outdir(os.path.splitext(fname)[0] + ext, o["outdir"])
+        if o["template"] == PLEX:
+            final = os.path.join(o["outdir"], plex_rel(info, ext))
+        title = info.get("title") or os.path.basename(final)
+        item["title"] = title
+        if o.get("match") and o["match"].lower() not in title.lower():
+            self.log("Skipped (title doesn't contain '%s'): %s" % (o["match"], title))
+            return "Done", 0, "Skipped (filter)"
+        self.q.put(("item", iid, {"title": title}))
+        exp = expiry_of(info)
+        if exp:
+            item["expires"] = exp
+            self.log("Available until %s." % time.strftime("%a %d %b %Y", time.localtime(exp)))
+        aid = archive_id(info)
+        item["site_compare"] = None  # reset per episode: a season page loops through here
+        if o["archive"] and aid and in_archive(aid):
+            old_fp = None if o.get("watch") else stored_fingerprint(
+                getattr(self, "history", []), item, aid, self.log)
+            if not old_fp:
+                self.log("Already downloaded (in archive.txt): " + title)
+                item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+                return "Done", 0, "Skipped (archive)"
+            item["site_compare"] = old_fp
+            self.log("Already in the archive - downloading again to compare "
+                     "(the site may have changed this one).")
+        if not item["site_compare"] and os.path.exists(final):
+            self.log("Already downloaded: " + final)
+            item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or item["url"])]
+            return "Done", 0
+        os.makedirs(os.path.dirname(final), exist_ok=True)
+        if o["thumb"]:
+            self.log("Note: thumbnails aren't added to %s downloads." % r["name"])
+        work = os.path.join(o["outdir"], WORK_DIR, safe_name(info.get("id") or title))
+        os.makedirs(work, exist_ok=True)
+
+        # 3. Video: protected (7plus DRM), N_m3u8DL-RE (7plus), the higher-quality stream, the
+        # standard stream, the page.
+        manifest = manifest_of(info)
+        heights = stream_heights(info)
+
+        # 2b. A DRM-protected episode: get its real ladder, init data and content keys up front,
+        # so everything after this downloads through the protected route.
+        keys_file = protected_src = licence = None
+        if prot:
+            status("Reading protected stream", pct="")
+            pssh, pheights, mpd_text, prot = nz_prot_pssh(
+                prot, url,
+                (lambda: nz_resolve(site, url, self.log))
+                if site in ("tvnz.co.nz", "threenow.co.nz") else None,
+                log=self.log, stop=lambda: self.stop_flag)
+            protected_src = seven_renditions(prot["source"].get("src"), url)
+            if pheights:
+                heights = pheights
+            if not pssh:
+                if not mpd_text:
+                    self.log("The stream's manifest didn't come through the NZ connection "
+                             "- try the download again.")
+                    return "Failed", 0, "the manifest didn't come through"
+                self.log("The protected stream carries no DRM init data (PSSH) - can't ask for a licence.")
+                return "Failed", 0, "DRM-protected, no PSSH"
+            licence = prot["source"]["key_systems"]["com.widevine.alpha"]["license_url"]
+
+        if heights:
+            self.log("Picture sizes on offer: %s" % ", ".join("%dp" % h for h in heights))
+        cap = None if o["quality"] == "Best" else int(o["quality"].rstrip("p"))
+        swaps = swap_candidates(info, r) if cap is None or cap >= 1080 else []
+        seven = None if prot else (seven_stream_state(info) if host_matches(url_host(url), "7plus.com.au") else None)
+        best = min(heights[0], cap) if heights and cap else (heights[0] if heights else 0)
+        self.log("About to download: %s | %s | %s%s%s" % (
+            title, r["name"], "%dp" % best if best else "quality not listed",
+            " (trying 1080p first)" if swaps else "",
+            {"signed": " | 7plus signed-in stream \u2713", "anonymous": " | 7plus ANONYMOUS stream (max 504p)"}.get(seven, "")))
+        self._journal_note(item, picked=("%dp" % best) if best else "")
+        low = self._below_minimum(item, title, r["name"], best, swaps, seven)
+        if low:
+            return "Failed", 0, low
+        tries = []
+        if cap is None or cap >= 1080:
+            tries += [("higher-quality stream", u) for u in swap_candidates(info, r)]
+        if tries:
+            tries.append(("standard stream", manifest))
+        tries.append(("page", url))
+        nm = tool_path("N_m3u8DL-RE") if r.get("nm3u8") else None
+        if r.get("nm3u8") and not nm:
+            self.log("Tip: %s downloads best with N_m3u8DL-RE (Tools > Get N_m3u8DL-RE). "
+                     "Using yt-dlp for now." % r["name"])
+        if protected_src:
+            # the browser-DRM route below doesn't need N_m3u8DL-RE - it only comes
+            # in as the fallback when that route can't run
+            tries.insert(0, ("protected stream", protected_src))
+        elif nm and manifest:
+            tries.insert(0, ("N_m3u8DL-RE", manifest))
+        media = []
+        fallback_small = None
+        retried = {}
+        n = 0
+        while n < len(tries):
+            label, src = tries[n]
+            n += 1
+            if self.stop_flag:
+                return "Stopped", 0
+            self._clear_work_video(work)
+            self.log("Downloading with N_m3u8DL-RE ..." if label == "N_m3u8DL-RE" else "Downloading the %s ..." % label)
+            status("Downloading", pct="")
+            if label == "N_m3u8DL-RE" or label == "protected stream":
+                code = None
+                if label == "protected stream":
+                    keys = widevine_keys_cached(pssh)
+                    if keys:
+                        # banked from an earlier licence grant: skip the browser route
+                        # (which re-signs every storm cycle and can't resume) and go
+                        # straight to the resumable downloader.
+                        self.log("Widevine keys banked from an earlier licence - going "
+                                 "straight to the resumable downloader.")
+                        keys_file = os.path.join(work, "widevine-keys.txt")
+                        with open(keys_file, "w", encoding="utf-8") as fh:
+                            fh.write(keys)
+                        self._journal_note(item, licence="banked keys cache")
+                    else:
+                        # the per-user route first: the user's own browser Widevine signs
+                        # the licence and decrypts every sample itself - no device files
+                        # needed. Device files (bin\widevine) stay as the fallback.
+                        status("Downloading (browser DRM)", pct="")
+
+                        def prot_log(line):
+                            self.log(line)
+                            # the protected route's storms (licence 502s, geo-walled
+                            # segment 403s, device attempts) used to leave the row
+                            # saying nothing - turn its log lines into the same
+                            # plain-words phases the downloader reports
+                            low = line.lower()
+                            if "signs the licence" in low:
+                                status("Signing the licence", speed="", eta="")
+                            elif "signed the licence" in low:
+                                status("Decrypting", speed="", eta="")
+                            elif "licence ok" in low:
+                                status("Keys granted", speed="", eta="")
+                            elif "rough patch" in low:
+                                status("Waiting for the licence server", speed="", eta="")
+                            elif ("didn't answer" in low or "didn't come through" in low
+                                  or "didn't work" in low or "trying the whole" in low):
+                                status("Retrying", speed="", eta="")
+
+                        got = hosted_download_retry(
+                            (pssh, licence, protected_src, mpd_text, url, work, best,
+                             prot_log, status, lambda: self.stop_flag),
+                            kw={"extra_headers": prot.get("licence_headers"),
+                                "threads": frag_threads(o),
+                                "prefer_ad": bool(o.get("audiodesc")),
+                                "all_audio": bool(o.get("allaudio"))},
+                            log=self.log, stop=lambda: self.stop_flag,
+                            clear=lambda: self._clear_work_video(work),
+                            weather=o.get("weatherretry", True), status=status)
+                        if got:
+                            self._journal_note(item, route="browser CDM", licence="browser CDM")
+                            code = 0
+                        else:
+                            status("Getting keys", pct="")
+                            keys = widevine_keys_patient(pssh, licence, prot_log, url,
+                                                         prot.get("licence_headers"),
+                                                         stop=lambda: self.stop_flag)
+                            if keys:
+                                self._journal_note(item, licence="Widevine licence (device)")
+                                keys_file = os.path.join(work, "widevine-keys.txt")
+                                with open(keys_file, "w", encoding="utf-8") as fh:
+                                    fh.write(keys)
+                            else:
+                                self.log("No Widevine keys for the protected stream (no device "
+                                         "file and the browser route didn't work).")
+                                code = 1
+                if code is None:
+                    if not nm:
+                        self.log("N_m3u8DL-RE is needed to download a protected stream "
+                                 "(Tools > Get N_m3u8DL-RE).")
+                        code = 1
+                    else:
+                        self._journal_note(item, route="device keys")
+                        args = nm_protected_args(nm, src, work, o, keys_file=keys_file,
+                                                 proxy=proxy_for(src), heights=heights,
+                                                 cap=cap, ff=tool_path("ffmpeg"))
+                        last = [0.0]
+                        smooth = SmoothProgress()
+
+                        def on_pct(v):
+                            if abs(v - last[0]) >= 0.5 or v >= 100:
+                                last[0] = v
+                                status("Downloading", pct="%.1f%%" % v)
+
+                        def on_tracks(tracks):
+                            row = nm_row_text(tracks)
+                            if row:
+                                speed, eta = smooth.feed(
+                                    row[2], row[3], re.sub(r"\s+\d+/\d+$", "", row[0]))
+                                status(row[0], pct="%.1f%%" % row[1],
+                                       speed=speed, eta=eta)
+
+                        def nm_log(line):
+                            self.log(line)
+                            tag = nm_phase(line)
+                            if tag:
+                                status(tag, speed="", eta="")
+
+                        if label == "protected stream":
+                            # captured, not the console window: the window swallows errors and its
+                            # run died mid-download without a trace. --no-ansi-color makes a pipe safe.
+                            # The CDN 403s an exit for a stretch after a burst of segment
+                            # requests (proved 13:38: the manifest itself answered 403 ten
+                            # times, then 200 on the same exit minutes later), and the leg's
+                            # own 10 retries are spent inside ~30s - inside one burst. The
+                            # keys are already in hand, so the leg re-spins 30s apart instead
+                            # of costing the episode; tmp segments persist, so a mid-download
+                            # death resumes too. And a death need not say so: rerun #4 died
+                            # at 68/456 with the tool exiting 0 and cleaning its own tmp, so
+                            # the spin ends on a finished file in the work dir, not on the
+                            # exit code.
+                            for spin in range(3):
+                                if self.stop_flag:
+                                    code = 1
+                                    break
+                                if spin:
+                                    self.log("The downloader didn't come back with a finished "
+                                             "file - waiting 30s for the CDN to cool "
+                                             "(attempt %d of 3)." % (spin + 1))
+                                    status("Waiting for the CDN", speed="", eta="")
+                                    for _ in range(30):
+                                        if self.stop_flag:
+                                            break
+                                        time.sleep(1.0)
+                                    if o.get("weatherretry", True) and len(args) > 1:
+                                        # the 403 wave that spent the tool's own retries is
+                                        # usually still standing - ask it to settle first
+                                        wait_site_calm("", args[1],
+                                                       status=lambda t: status(t, speed="", eta=""),
+                                                       stop=lambda: self.stop_flag, log=self.log,
+                                                       cap=WEATHER_SPIN_CAP)
+                                        if self.stop_flag:
+                                            code = 1
+                                            break
+                                code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
+                                                          on_tracks)
+                                if code != 0:
+                                    self.log("The downloader stopped (exit code %s)." % code)
+                                done = any(f.startswith("video") and f.lower().endswith(MEDIA_EXTS)
+                                           and not f.endswith(".small")
+                                           for f in os.listdir(work))
+                                if code == 0 and done:
+                                    break
+                        else:
+                            self._journal_note(item, route="N_m3u8DL-RE")
+                            code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)
+            else:
+                self._journal_note(item, route="yt-dlp")
+                args = [exe, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
+                        "--progress-template", PROG_TEMPLATE, "--windows-filenames",
+                        "-N", o.get("frags") if o.get("frags") in FRAGMENTS else "4",
+                        "-f", "bv*+ba/b", "--merge-output-format", "mkv", "--no-playlist",
+                        "-P", work, "-o", "video.%(ext)s"]
+                sort = (["res:%d" % cap] if cap else []) + (["vcodec:h264", "acodec:aac"] if o["compat"] else [])
+                if sort:
+                    args += ["-S", ",".join(sort)]
+                if have_ff:
+                    args += ["--ffmpeg-location", BIN_DIR]
+                if o.get("rate", "").strip():
+                    args += ["-r", o["rate"].strip()]
+                args += aria2_args(o) + tls_args() + plugin_args(exe) + extra + (auth if label == "page" else [])
+                p = proxy_for(src)
+                if p:
+                    args += ["--proxy", p]
+                args += ["--", src]
+                code, _ = self._run_ytdlp(args, iid, o, title)
+            if self.stop_flag:
+                return "Stopped", 0
+            media = sorted((os.path.join(work, f) for f in os.listdir(work)
+                            if f.startswith("video") and f.lower().endswith(MEDIA_EXTS)
+                            and not f.endswith(".small")),
+                           key=os.path.getsize, reverse=True)
+            if code == 0 and not media:
+                self.log("The downloader reported success (exit code 0) but left no finished "
+                         "file in the work dir - treating the attempt as a failure.")
+            if code == 0 and media:
+                got = video_height(media[0])
+                want = min(heights[0], cap) if heights and cap else (heights[0] if heights else 0)
+                if got:
+                    self.log("Got %dp%s" % (got, " (best on offer: %dp)" % heights[0] if heights and heights[0] != got else ""))
+                if label == "N_m3u8DL-RE" and got and want and got < want and len(tries) > 1:
+                    self.log("N_m3u8DL-RE picked a smaller picture than the site offers - trying yt-dlp instead.")
+                    keep = media[0] + ".small"
+                    os.replace(media[0], keep)
+                    media = []
+                    fallback_small = keep
+                    continue
+                break
+            if code != 0 and filelock_hit(self.item_lines):
+                waits = (10, 25, 50)   # escalating backoff - the lock is usually the antivirus
+                done = retried.get((label, src), 0)
+                if done < len(waits):
+                    retried[(label, src)] = done + 1
+                    tries.insert(n, (label, src))
+                    self.log("The file was briefly locked while it was being written (often the "
+                             "antivirus checking a big file) - trying %s again in %d seconds "
+                             "(attempt %d of %d)." % (label, waits[done], done + 1, len(waits)))
+                    time.sleep(waits[done])
+                    media = []
+                    continue
+            self.log("%s didn't work%s" % ("N_m3u8DL-RE" if label == "N_m3u8DL-RE" else "The " + label,
+                                            " - trying the next option." if src != url else "."))
+            media = []
+        if not media and fallback_small and os.path.exists(fallback_small):
+            self.log("The other options didn't work - keeping N_m3u8DL-RE's download.")
+            os.replace(fallback_small, fallback_small[:-6])
+            media = [fallback_small[:-6]]
+        if not media and prot and pssh and mpd_text:
+            # third bite of the cherry: the slice crawler, run only when every
+            # downloader route above has lost - it needs the keys those routes
+            # banked, decrypts with them, and hands the finished file to the
+            # same mux tail every route shares. The manifest address must be the
+            # one the protected flow itself read (a DRM episode's yt-dlp formats
+            # carry no manifest_url, and the crawler's parser refuses to guess
+            # where the segments hang without one).
+            got = _slice_crawl(protected_src or manifest, mpd_text, url, work, best=best, log=self.log,
+                               status=status, should_stop=lambda: self.stop_flag,
+                               prefer_ad=bool(o.get("audiodesc")))
+            if got:
+                self._journal_note(item, route="slice crawler")
+                media = got
+        if not media:
+            return "Failed", 1
+
+        # 4. Subtitles, fetched separately like the pack did.
+        if o["subs"]:
+            status("Getting subs", pct="")
+            # From the episode page first; 7plus (and sometimes others) keep captions inside the
+            # stream instead, which is where the Rip Pack fetched them from.
+            fetched = None
+            if prot and prot.get("text_tracks") and tool_path("ffmpeg"):
+                fetched = fetch_text_tracks(prot["text_tracks"], work, tool_path("ffmpeg"),
+                                            self.log, url)
+                if fetched:
+                    self.log("Fetched %d caption track(s) from the playback data." % len(fetched))
+            if not fetched:
+                for src in [url] + ([manifest] if manifest else []):
+                    run_capture([exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--skip-download"]
+                                + tls_args() + plugin_args(exe) + [
+                                 "--write-subs", "--sub-langs", "all,-live_chat", "--convert-subs", "srt",
+                                 "--no-playlist", "-P", work, "-o", "subs.%(ext)s"]
+                                + (["--ffmpeg-location", BIN_DIR] if have_ff else [])
+                                + (auth if src == url else []) + extra + ["--", src],
+                                self.log, self._set_proc)
+                    if self.stop_flag:
+                        return "Stopped", 0
+                    if any(f.startswith("subs.") and f.lower().endswith(".srt") for f in os.listdir(work)):
+                        break
+                    if src == url and manifest:
+                        self.log("No subtitles on the page - checking the stream itself ...")
+                if not any(f.startswith("subs.") and f.lower().endswith(".srt")
+                           for f in os.listdir(work)) and prot and mpd_text \
+                        and protected_src and media \
+                        and not any(x.get("codec_type") == "subtitle"
+                                    for x in probe_media(media[0]).get("streams", [])):
+                    # TVNZ+ keeps its captions on the manifest's own wvtt text track,
+                    # which the playback data doesn't mention - pull them from there.
+                    # The manifest's address is the protected route's own src, the one
+                    # mpd_text was read from; the recipe's manifest_of is often None
+                    # on these sites.
+                    got = fetch_dash_subs(protected_src, mpd_text, work, self.log, url,
+                                          stop=lambda: self.stop_flag)
+                    if got:
+                        self.log("Pulled %d caption track(s) from the DASH manifest." % len(got))
+        if o["subs"]:
+            convert_subs_subtitleedit(work, self.log)
+        subs = pick_subs([os.path.join(work, f) for f in os.listdir(work)]) if o["subs"] else []
+        if o["subs"] and not subs:
+            item.setdefault("sub_warn", []).append("no subtitle tracks found")
+            self.log("Subtitle check: %s gave no subtitle tracks at all." % r["name"])
+        if subs and media:
+            dur = media_duration(media[0])
+            for sf in subs:
+                if sub_info(sf)[1] or not sf.lower().endswith(".srt"):
+                    continue  # forced subtitles are meant to be sparse
+                for problem in subtitle_problems(sf, dur):
+                    item.setdefault("sub_warn", []).append(problem)
+                    self.log("Subtitle check (%s): %s - the site's file may be incomplete." % (os.path.basename(sf), problem))
+
+        # 5. Mux into the final file.
+        ffmpeg = tool_path("ffmpeg")
+        if not ffmpeg:
+            self.log("ffmpeg is needed to finish %s downloads (Tools > Get ffmpeg)." % r["name"])
+            return "Failed", 1
+        status("Muxing", pct="")
+        meta = {}
+        if o["meta"]:
+            meta = {"title": info.get("episode") or info.get("title"), "show": info.get("series"),
+                    "season_number": info.get("season_number"), "episode_sort": info.get("episode_number"),
+                    "description": (info.get("description") or "")[:500]}
+        os.makedirs(os.path.dirname(final) or ".", exist_ok=True)
+        tracks = media[:1] + [m for m in media[1:] if m.lower().endswith(AUDIO_EXTS)]
+        mkvmerge = tool_path("mkvmerge") if o.get("use_mkvmerge", True) and final.lower().endswith(".mkv") else None
+        new_final = final
+        if item.get("site_compare"):
+            # the old copy must not be touched before the verdict: the new one is muxed
+            # inside the work dir and only moves out once the compare has had its say
+            new_final = os.path.join(work, os.path.basename(final))
+        try:
+            if mkvmerge:
+                try:
+                    mux_mkvmerge(mkvmerge, tracks, subs, new_final, meta)
+                    self.log("Muxed with mkvmerge")
+                except RuntimeError as e:
+                    self.log("%s - using ffmpeg instead" % e)
+                    mux_pack(ffmpeg, tracks, subs, new_final, meta)
+            else:
+                mux_pack(ffmpeg, tracks, subs, new_final, meta)
+        except RuntimeError as e:
+            self.log(str(e))
+            return "Failed", 1
+        if item.get("site_compare"):
+            verdict = self._site_changed_resolve(iid, item, info, final, new_final, work, r["name"])
+            if not isinstance(verdict, str):
+                return verdict  # identical or kept mine: nothing more to publish
+            final = verdict  # the site's new copy is the one being published
+        self.log("Saved %s%s" % (final, " with %d subtitle track(s)" % len(subs) if subs else ""))
+        item["files"] = [final]
+        item["infos"] = [dict(info, filepath=final, webpage_url=info.get("webpage_url") or url)]
+        if o.get("thumbfile") and info.get("thumbnail"):
+            if save_thumbnail(info["thumbnail"], os.path.splitext(final)[0] + ".jpg", self.log):
+                self.log("Saved the thumbnail")
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            os.rmdir(os.path.join(o["outdir"], WORK_DIR))
+        except OSError:
+            pass
+        if o["archive"] and aid and not item.get("site_compare"):
+            try:
+                with open(ARCHIVE_FILE, "a", encoding="utf-8") as f:
+                    f.write(aid + "\n")
+            except OSError:
+                pass
+        return "Done", 0
+
+    # ---- UI thread message pump
+    def _expand(self, parent, urls):
+        """Put a season's episodes into the queue right after the season row."""
+        p = self.items.get(parent)
+        if not p:
+            return
+        idx = self.tree.index(parent) if self.tree.exists(parent) else None
+        mode = self.tree.set(parent, "mode") if self.tree.exists(parent) else ""
+        known = {i["url"] for i in self.items.values() if i["status"] in ("Queued", "Working")}
+        new = []
+        for n, url in enumerate(u for u in urls if u not in known):
+            iid = self.tree.insert("", "end" if idx is None else idx + 1 + n,
+                                   values=(url, mode, "Queued", "", "", ""))
+            new.append((iid, {"url": url, "opts": dict(p["opts"], items=""), "status": "Queued"}))
+        order = list(self.items.items())  # keep the worker's order the same as the screen's
+        at = next(i for i, (k, _) in enumerate(order) if k == parent) + 1
+        self.items = dict(order[:at] + new + order[at:])
+        self._summary()
+
+    def _write_log_file(self, logs):
+        """Keep a copy of the log on disk (logs/royalripper-YYYY-MM-DD.txt) for problem reports."""
+        try:
+            os.makedirs(LOG_DIR, exist_ok=True)
+            path = os.path.join(LOG_DIR, "royalripper-%s.txt" % time.strftime("%Y-%m-%d"))
+            with open(path, "a", encoding="utf-8") as f:
+                if not getattr(self, "log_started", False):
+                    self.log_started = True
+                    f.write("\n===== %s v%s started %s =====\n" % (APP_NAME, VERSION, time.strftime("%H:%M:%S")))
+                f.write("\n".join(scrub(l) for l in logs) + "\n")
+        except OSError:
+            pass
+
+    def _flush(self, logs, rows):
+        if logs:
+            self._write_log_file(logs)
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", "\n".join(logs) + "\n")
+            lines = int(self.log_box.index("end-1c").split(".")[0])
+            if lines > 3000:
+                self.log_box.delete("1.0", "%d.0" % (lines - 2500))
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+        if rows:
+            for iid, cols in rows.items():
+                if self.tree.exists(iid):
+                    for col, val in cols.items():
+                        self.tree.set(iid, col, val)
+            self._summary()
+
+    def add_urls(self):
+        lines = [l.strip() for l in self.urls.get("1.0", "end").splitlines() if l.strip()]
+        # "10.com.au/show" or "www.sbs.com.au/..." pasted without https:// - add it
+        lines = ["https://" + l if re.match(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/|$)", l, re.I) else l
+                 for l in lines]
+        bad = [l for l in lines if not l.lower().startswith(("http://", "https://"))]
+        if bad:
+            messagebox.showwarning(APP_NAME, "Not a URL, skipped:\n" + "\n".join(bad[:5]))
+        known = {i["url"] for i in self.items.values() if i["status"] in ("Queued", "Working")}
+        o = self.opts()
+        for url in lines:
+            if url in bad or url in known:
+                continue
+            known.add(url)
+            self._enqueue(url, o)
+        self.urls.delete("1.0", "end")
+        self.save_settings()
+        self._summary()
+
+    def _write_sidecars(self, item):
+        """.nfo and .srt sidecars next to each finished file (after any re-encode, so the details match)."""
+        o = item["opts"]
+        style = o.get("nfo", "Off")
+        reencoded = set(item.get("reencoded") or [])
+        for info in item.get("infos") or []:
+            f = info.get("filepath")
+            if not (f and os.path.isfile(f) and f.lower().endswith(MEDIA_EXTS + (".flac", ".wav"))):
+                continue
+            if style != "Off":
+                if style.startswith("Scene") and os.path.normcase(os.path.abspath(f)) in reencoded:
+                    # A scene .nfo labels the file WEB-DL (untouched from the site); a re-encoded
+                    # file isn't one, so it gets no scene .nfo rather than a wrong label.
+                    self.log("No scene .nfo for %s - it was re-encoded, so it isn't an untouched WEB-DL."
+                             % os.path.basename(f))
+                else:
+                    out = write_nfo(f, info, style, self.log)
+                    if out:
+                        self.log("Wrote %s" % os.path.basename(out))
+            if o.get("sidesubs"):
+                write_srt_sidecars(f, self.log)
+
+    def _below_minimum(self, item, title, channel, best, swaps, seven):
+        """If the best on offer is under the minimum quality, ask (or decide for watch-list runs).
+        -> None to carry on, or a status label for a skipped item."""
+        o = item["opts"]
+        try:
+            want = int(str(o.get("min_quality", "Off")).rstrip("p"))
+        except ValueError:
+            return None
+        if not best or best >= want or swaps:  # unknown, fine, or a 1080p try still to come
+            return None
+        why = ("7plus gave the anonymous stream - it only gives 720p to accounts signed in through Firefox. "
+               "Use 'Sign in to a site' > 7plus, close Firefox, then Retry."
+               if seven == "anonymous" or (channel == "7plus" and seven != "signed") else
+               "%s doesn't offer more for this one." % channel)
+        label = "Only %dp - %s" % (best, "sign in to 7plus, then Retry" if "7plus gave" in why else "below %dp" % want)
+        choice = getattr(self, "low_choice", None)
+        if o.get("watch"):
+            choice = "skip"
+        if choice is None:
+            ans, done = {}, threading.Event()
+            self.ui(lambda: self._ask_low(title, channel, best, want, why, ans, done))
+            while not done.wait(0.5):
+                if self.stop_flag:
+                    return "Stopped before download"
+            choice = ans.get("choice", "skip")
+            if ans.get("all"):
+                self.low_choice = choice
+        self.log(("Downloading anyway at %dp (below the %dp minimum)." % (best, want)) if choice == "download" else
+                 "Skipped %s: only %dp on offer (minimum %dp). %s" % (title, best, want, why))
+        return None if choice == "download" else label
+
+    def _ask_low(self, title, channel, best, want, why, ans, done):
+        win = tk.Toplevel(self.root)
+        win.title("Below %dp" % want)
+        win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, wraplength=460, justify="left", font=("Segoe UI", 10, "bold"), text=title).pack(anchor="w", padx=14, pady=(14, 4))
+        ttk.Label(win, wraplength=460, justify="left", text="%s only offers %dp for this one - your minimum is %dp.\n\n%s"
+                  % (channel, best, want, why)).pack(anchor="w", padx=14, pady=4)
+        every = tk.BooleanVar(value=False)
+        ttk.Checkbutton(win, text="Do the same for the rest of this run", variable=every).pack(anchor="w", padx=14, pady=4)
+
+        def pick(choice):
+            ans.update(choice=choice, all=every.get())
+            win.destroy()
+            done.set()
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=14, pady=(6, 14))
+        ttk.Button(b, text="Download anyway (%dp)" % best, command=lambda: pick("download")).pack(side="left")
+        ttk.Button(b, text="Skip it", command=lambda: pick("skip")).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", lambda: pick("skip"))
+        win.lift()
+
+    # ---- channel self-test
+    SELFTEST = (("ABC iView", "abc.net.au", "Gardening Australia"), ("10", "10.com.au", "The Project"),
+                ("SBS On Demand", "sbs.com.au", "Insight"), ("7plus", "7plus.com.au", "Home and Away"),
+                ("9Now", "9now.com.au", "A Current Affair"))
+
+    def _fingerprint_item(self, item):
+        """The download's content fingerprint, taken while the worker is here - the
+        site-changed compare needs to know what this episode was when it landed.
+        Never raises."""
+        try:
+            f = next((f for f in item.get("files") or []
+                      if f and os.path.splitext(f)[1].lower() in MEDIA_EXTS and os.path.isfile(f)), None)
+            if f:
+                fp = media_fingerprint(f, ohash_from_streamhash(item.get("streamhash")))
+                if fp:
+                    item["fingerprint"] = fp
+        except Exception:
+            pass
+
+    def _finished_file(self, iid, item, title=None):
+        """History entry for a finished download (runs on the window's thread)."""
+        files = [f for f in item.get("files") or [] if os.path.exists(f)]
+        if not files:
+            return
+        entry = {"time": time.strftime("%Y-%m-%d %H:%M"), "title": title or item.get("title") or
+                 os.path.splitext(os.path.basename(files[0]))[0], "url": item["url"],
+                 "site": canonical_site(url_host(item["url"])).replace("www.", ""), "files": files}
+        if item.get("decoded"):
+            entry["verified"] = True  # the decode-verify pass gave it the all-clear
+        if item.get("fingerprint"):
+            entry["fingerprint"] = item["fingerprint"]  # what the site delivered, content-wise
+            entry["aid"] = archive_id((item.get("infos") or [{}])[0])
+        add_history(entry)
+        self.history = getattr(self, "history", [])
+        self.history.append(entry)
+        self._fill_history()
+
+    # ---- history tab
+    def _progress_log(self, label, log):
+        """A log() for one tool's installer that turns '  40% of 80.0 MB' lines into its progress bar."""
+        def out(text):
+            m = re.match(r"^\s+(\d+)% of ([\d.]+) MB", text)
+            if m:
+                self.ui(lambda: self._setup_update(label, int(m.group(1)), "%s%% of %s MB" % m.groups()))
+            else:
+                log(text)
+        return out
+
+    # ---- episode picker
+
+
+QueueMixin.COLS = COLS  # the original App carried it as a class attribute

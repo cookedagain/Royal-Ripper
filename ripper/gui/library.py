@@ -1,0 +1,304 @@
+"""The history and watch-list tabs."""
+import os
+import re
+import subprocess
+import time
+import tkinter as tk
+from royalripper import refresh_banked_keys
+from tkinter import ttk, messagebox
+
+from ripper.checkup import show_in_folder
+from ripper.library import save_watch, stamp_age, write_stamp
+from ripper.net import tls_args
+from ripper.nz import (_pretty_day, air_due, expect_air_note, hold_future_episodes,
+                       threenow_air_dates)
+from ripper.paths import (APP_NAME, ARCHIVE_FILE, BASE_DIR, HISTORY_FILE,
+                          LAST_WATCH_FILE, NO_WINDOW, split_extra)
+from ripper.plugins import plugin_args
+from ripper.sites import find_feed, is_audio_page, ten_show_seasons, ten_show_slug
+from ripper.tools import open_path, tool_path
+
+
+class LibraryMixin:
+    def _build_history_tab(self):
+        page = ttk.Frame(self.tabs)
+        self.tabs.add(page, text="  History  ")
+        r = ttk.Frame(page); r.pack(fill="x", padx=8, pady=6)
+        ttk.Label(r, text="Search").pack(side="left")
+        self.h_term = tk.StringVar()
+        ttk.Entry(r, textvariable=self.h_term, width=34).pack(side="left", padx=6)
+        self.h_term.trace_add("write", lambda *a: self._fill_history())
+        self.h_count = tk.StringVar()
+        ttk.Label(r, textvariable=self.h_count).pack(side="left", padx=8)
+        f = ttk.Frame(page); f.pack(fill="both", expand=True, padx=8, pady=4)
+        self.h_tree = ttk.Treeview(f, columns=("when", "title", "site", "file"), show="headings", selectmode="browse")
+        for cid, text, w in (("when", "Downloaded", 120), ("title", "Title", 360), ("site", "Site", 120),
+                             ("file", "File", 320)):
+            self.h_tree.heading(cid, text=text)
+            self.h_tree.column(cid, width=w, anchor="w", stretch=cid in ("title", "file"))
+        sb = ttk.Scrollbar(f, command=self.h_tree.yview)
+        self.h_tree.configure(yscrollcommand=sb.set)
+        self.h_tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.h_tree.bind("<Double-1>", lambda e: self._history_action("folder"))
+        b = ttk.Frame(page); b.pack(fill="x", padx=8, pady=(4, 8))
+        for text, act in (("Play / open", "open"), ("Show in folder", "folder"), ("Copy link", "copy"),
+                          ("Download again", "again")):
+            ttk.Button(b, text=text, command=lambda a=act: self._history_action(a)).pack(side="left", padx=(0, 6))
+        ttk.Button(b, text="Clear history", command=self._clear_history).pack(side="right")
+        self._fill_history()
+
+    def _fill_history(self):
+        if not hasattr(self, "h_tree"):
+            return
+        self.h_tree.delete(*self.h_tree.get_children())
+        term = self.h_term.get().strip().lower()
+        shown = 0
+        for n in range(len(self.history) - 1, -1, -1):
+            e = self.history[n]
+            files = e.get("files") or [""]
+            if term and term not in ("%s %s %s %s" % (e.get("title"), e.get("site"), e.get("url"), files[0])).lower():
+                continue
+            self.h_tree.insert("", "end", iid=str(n), values=(e.get("time", ""), e.get("title", ""),
+                                                               e.get("site", ""), os.path.basename(files[0])))
+            shown += 1
+            if shown >= 2000:
+                break
+        self.h_count.set("%d download(s)" % len(self.history))
+
+    def _history_action(self, act):
+        sel = self.h_tree.selection()
+        if not sel:
+            return
+        e = self.history[int(sel[0])]
+        f = next((x for x in e.get("files") or [] if os.path.exists(x)), None)
+        if act == "copy":
+            self.root.clipboard_clear()
+            self.root.clipboard_append(e.get("url", ""))
+        elif act == "again":
+            self._enqueue(e["url"], self.opts())
+            self._summary()
+            self.tabs.select(0)
+        elif not f:
+            messagebox.showinfo(APP_NAME, "That file isn't there any more (moved or deleted).")
+        elif act == "open":
+            open_path(f)
+        else:
+            show_in_folder(f)
+
+    def _clear_history(self):
+        if messagebox.askyesno(APP_NAME, "Clear the download history? (The files themselves aren't touched.)"):
+            self.history = []
+            try:
+                os.remove(HISTORY_FILE)
+            except OSError:
+                pass
+            self._fill_history()
+
+    # ---- watch list tab
+    def _build_watch_tab(self):
+        page = ttk.Frame(self.tabs)
+        self.tabs.add(page, text="  Watch list  ")
+        ttk.Label(page, wraplength=940, justify="left", text=(
+            "Shows here are checked for new episodes, which are downloaded with the options on the "
+            "Downloads tab. Only episodes that aren't in archive.txt are fetched.")).pack(anchor="w", padx=8, pady=(8, 2))
+        add = ttk.LabelFrame(page, text="Add a show, season, channel or podcast")
+        add.pack(fill="x", padx=8, pady=4)
+        self.w_url, self.w_name, self.w_match = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.w_skip = tk.BooleanVar(value=True)
+        r = ttk.Frame(add); r.pack(fill="x", padx=6, pady=3)
+        ttk.Label(r, text="Link").pack(side="left")
+        ttk.Entry(r, textvariable=self.w_url).pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Label(r, text="Name").pack(side="left")
+        ttk.Entry(r, textvariable=self.w_name, width=22).pack(side="left", padx=6)
+        r = ttk.Frame(add); r.pack(fill="x", padx=6, pady=(3, 6))
+        ttk.Label(r, text="Only titles containing").pack(side="left")
+        ttk.Entry(r, textvariable=self.w_match, width=20).pack(side="left", padx=6)
+        ttk.Label(r, text="(optional)").pack(side="left")
+        ttk.Checkbutton(r, text="Skip the episodes already out (only get new ones)",
+                        variable=self.w_skip).pack(side="left", padx=12)
+        ttk.Button(r, text="Add to watch list", command=self.watch_add).pack(side="right")
+        f = ttk.Frame(page); f.pack(fill="both", expand=True, padx=8, pady=4)
+        self.w_tree = ttk.Treeview(f, columns=("name", "url", "match", "last", "got"), show="headings")
+        for cid, text, w in (("name", "Name", 200), ("url", "Link", 360), ("match", "Titles containing", 120),
+                             ("last", "Last checked", 120), ("got", "Episodes got", 90)):
+            self.w_tree.heading(cid, text=text)
+            self.w_tree.column(cid, width=w, anchor="w", stretch=cid == "url")
+        self.w_tree.pack(fill="both", expand=True)
+        b = ttk.Frame(page); b.pack(fill="x", padx=8, pady=(4, 8))
+        ttk.Button(b, text="Check all now", command=lambda: self.watch_check()).pack(side="left")
+        ttk.Button(b, text="Check selected", command=lambda: self.watch_check(self.w_tree.selection())).pack(side="left", padx=6)
+        ttk.Button(b, text="Remove selected", command=self.watch_remove).pack(side="left")
+        ttk.Checkbutton(b, text="Check once a day by itself", variable=self.v["watch_daily"],
+                        command=self.save_settings).pack(side="left", padx=12)
+        self.w_status = tk.StringVar()
+        ttk.Label(b, textvariable=self.w_status).pack(side="right")
+        self._fill_watch()
+
+    def _fill_watch(self):
+        self.w_tree.delete(*self.w_tree.get_children())
+        for n, w in enumerate(self.watch):
+            last = w.get("last", "never")
+            ea = w.get("expect_air") or {}
+            if ea.get("date"):  # the premiere the watch list is waiting for
+                last += " - next airs %s" % _pretty_day(ea["date"])
+            self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
+                                                              last, w.get("got", 0)))
+
+    def watch_add(self):
+        url = self.w_url.get().strip()
+        if not url:
+            return messagebox.showinfo(APP_NAME, "Paste the show's link first.")
+        if not url.lower().startswith(("http://", "https://")):
+            url = "https://" + url
+        if any(w["url"] == url for w in self.watch):
+            return messagebox.showinfo(APP_NAME, "That's already on the watch list.")
+        name = self.w_name.get().strip() or url.rstrip("/").rsplit("/", 1)[-1].replace("-", " ").title()[:60]
+        entry = {"url": url, "name": name, "match": self.w_match.get().strip(), "last": "never", "got": 0,
+                 "added": time.strftime("%Y-%m-%d")}
+        self.watch.append(entry)
+        save_watch(self.watch)
+        self._fill_watch()
+        self.w_url.set(""); self.w_name.set(""); self.w_match.set("")
+        self.log("Watch list: added %s" % name)
+        if self.w_skip.get():
+            self._watch_mark_existing(entry)
+
+    def _watch_mark_existing(self, entry):
+        """Record the episodes already out in archive.txt, so only new ones get downloaded."""
+        exe = tool_path("yt-dlp")
+        if not exe:
+            return
+        self.w_status.set("Noting the episodes already out for %s ..." % entry["name"])
+        o = self.opts()
+
+        def work():
+            urls = [entry["url"]]
+            show = ten_show_slug(entry["url"])
+            if show:
+                urls = ten_show_seasons(show, self.log) or urls
+            elif is_audio_page(entry["url"]):
+                urls = [find_feed(entry["url"]) or entry["url"]]
+            count = lambda: sum(1 for _ in open(ARCHIVE_FILE, encoding="utf-8")) if os.path.isfile(ARCHIVE_FILE) else 0
+            before = count()
+
+            def mark(u):
+                args = [exe, "--ignore-config", "--no-warnings", "--simulate", "--force-write-archive",
+                        "--download-archive", ARCHIVE_FILE, "--yes-playlist", "--ignore-errors"] + tls_args() + plugin_args(exe)
+                if o["cookies"] != "None":
+                    args += ["--cookies-from-browser", o["cookies"]]
+                args += split_extra(o.get("extra", ""))
+                if entry.get("match"):
+                    args += ["--match-filters", "title~='(?i)%s'" % re.escape(entry["match"]).replace("'", "\\'")]
+                try:
+                    subprocess.run(args + ["--", u], capture_output=True, timeout=1800, creationflags=NO_WINDOW)
+                except (OSError, subprocess.SubprocessError) as e:
+                    self.log("Couldn't list %s: %s" % (u, e))
+            for u in urls:
+                mark(u)
+            if count() == before and not show:  # a page yt-dlp can't read: try the feed it advertises
+                feed = find_feed(entry["url"])
+                if feed and feed not in urls:
+                    mark(feed)
+            after = count()
+            msg = "%s: %d episode(s) already out - only new ones will be downloaded." % (entry["name"], after - before)
+            self.log("Watch list: " + msg)
+            self.ui(lambda: self.w_status.set(msg))
+        self.bg(work)
+
+    def watch_remove(self):
+        drop = {int(i) for i in self.w_tree.selection()}
+        self.watch = [w for n, w in enumerate(self.watch) if n not in drop]
+        save_watch(self.watch)
+        self._fill_watch()
+
+    def watch_check(self, rows=None, auto=False):
+        todo = [self.watch[int(i)] for i in rows] if rows else list(self.watch)
+        if not todo:
+            if not auto:
+                messagebox.showinfo(APP_NAME, "The watch list is empty - add a show first.")
+            return
+        known = {i["url"] for i in self.items.values() if i["status"] in ("Queued", "Working")}
+        for w in todo:
+            if w["url"] in known:
+                continue
+            o = dict(self.opts(), archive=True, playlist=True, watch=w.get("name") or w["url"],
+                     match=w.get("match", ""))
+            self._enqueue(w["url"], o, label="Watch: " + (w.get("name") or "")[:30])
+            w["last"] = time.strftime("%Y-%m-%d %H:%M")
+        save_watch(self.watch)
+        self._fill_watch()
+        write_stamp(LAST_WATCH_FILE)
+        self.log("Watch list: checking %d show(s) for new episodes ..." % len(todo))
+        self._summary()
+        if not self.running:
+            self.start()
+
+    def _auto_watch(self):
+        try:
+            # the daily engine stays as it was; an entry waiting for an episode
+            # whose air day has arrived gets its catch-up check on next start
+            if self.watch and tool_path("yt-dlp") and not self.busy_tools and (
+                    air_due(self.watch) or (self.v["watch_daily"].get()
+                                            and stamp_age(LAST_WATCH_FILE) > 20 * 3600)):
+                self.watch_check(auto=True)
+        finally:
+            self.root.after(3600 * 1000, self._auto_watch)
+
+    def _auto_keys_refresh(self):
+        # the banked Widevine keys get re-granted once a day at startup, so a
+        # licence storm later in the day finds a warm cache instead of an aged
+        # one (a cold cache is what let yesterday's storm kill the downloads)
+        try:
+            stamp = os.path.join(BASE_DIR, ".keys-refresh-day")
+            if stamp_age(stamp) > 24 * 3600:
+                def job():
+                    try:
+                        refresh_banked_keys(self.log)
+                    finally:
+                        write_stamp(stamp)
+                self.bg(job)
+        finally:
+            self.root.after(3600 * 1000, self._auto_keys_refresh)
+
+    def _watch_got(self, name, n):
+        for w in self.watch:
+            if (w.get("name") or w["url"]) == name:
+                w["got"] = int(w.get("got", 0)) + n
+        save_watch(self.watch)
+        self._fill_watch()
+
+    def _watch_expect_air(self, name, held):
+        """Record what a watch entry is waiting for: the next unaired episode of
+        its show (|held| earliest first, from the show's own listing). No dates
+        worth waiting for drops the note - old entries never had one."""
+        for w in self.watch:
+            if (w.get("name") or w["url"]) == name:
+                if held:
+                    w["expect_air"] = {"ep": held[0]["ep"], "date": held[0]["date"],
+                                       "label": held[0]["label"]}
+                else:
+                    w.pop("expect_air", None)
+        save_watch(self.watch)
+        self._fill_watch()
+
+    def _watch_hold_unaired(self, o, show_id, eps):
+        """The air-time aware half of a watch check on a ThreeNow show page:
+        episodes the catalogue dates after today wait instead of queueing a
+        download the site can't serve yet. A manual queue (no watch name) takes
+        them all, as always. -> (episodes to queue now, the note or '')."""
+        name = o.get("watch")
+        if not name:
+            return eps, ""
+        dates = threenow_air_dates(show_id, self.log)
+        if not dates:
+            return eps, ""  # no readable dates: exactly the old behavior
+        keep, held = hold_future_episodes(eps, dates, time.strftime("%Y-%m-%d"))
+        self.ui(lambda w=name, h=held: self._watch_expect_air(w, h))  # the note now says what this listing says
+        if not held:
+            return keep, ""
+        note = expect_air_note(held)
+        self.log("Watch list: %s" % note)
+        return keep, note
+
+    # ---- settings window

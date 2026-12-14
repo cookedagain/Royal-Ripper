@@ -20,7 +20,7 @@ import urllib.request
 
 import ripper.nz
 from ripper.library import probe_media
-from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, EXE,
+from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, EXE, LANG2, PROG_TAG,
                           FRAGMENTS, IS_WIN,
                           LANG3, LANG_NAMES, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE,
                           TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
@@ -1843,3 +1843,97 @@ def phase_of(line):
 
 from ripper.paths import split_extra
 from ripper.plugins import plugin_args
+
+
+# ---- sidecar naming and yt-dlp progress parsing (from royalripper.py)
+
+
+def srt_sidecar_target(path, lang):
+    """Where a subtitle track's .srt sidecar lives: "Show [id].en.srt" next to the file.
+    An unknown/unspecified language gets the plain name - players pick "Show.srt" up too."""
+    stem = os.path.splitext(path)[0]
+    lang = (lang or "").strip().lower()
+    if lang in ("", "und"):
+        return stem + ".srt"
+    return "%s.%s.srt" % (stem, LANG2.get(lang, lang))
+
+
+def parse_progress(line):
+    """Return (percent_float, percent_text, speed, eta, resolution, title) or None."""
+    if not line.startswith(PROG_TAG + "|"):
+        return None
+    parts = line.split("|", 5)
+    if len(parts) < 6:
+        return None
+    pct_txt = parts[1].strip()
+    try:
+        pct = float(pct_txt.rstrip("%"))
+    except ValueError:
+        pct = 0.0
+    res = parts[4].strip()
+    if not res[:1].isdigit():  # "NA", "unknown", "audio only"
+        res = ""
+    return pct, pct_txt, parts[2].strip(), parts[3].strip(), res, parts[5].strip()
+
+
+
+# pywidevine and everything it pulls in. construct 2.8.8 exists only as an sdist (pip builds
+# it); the wheels are for Windows x64 on Python 3.12-3.14. On other setups the plain install
+# is used and logged. The pycryptodome wheel is the cp37-abi3 one pywidevine 1.9.0 resolves to.
+_PYWIDEVINE_PINS = """\
+pywidevine==1.9.0 --hash=sha256:70b5726abc2c3fe763f070da853b7c87d6aeb6131a27778743187258bf97e492
+certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+charset-normalizer==3.5.3 --hash=sha256:40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13 \
+--hash=sha256:b66a0e045cf859d7418f26a554509b65f21ebb6d90a95152460781939e8264f4
+click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+construct==2.8.8 --hash=sha256:1b84b8147f6fd15bcf64b737c3e8ac5100811ad80c830cb4b2545140511c4157
+idna==3.21 --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+protobuf==6.33.6 --hash=sha256:0cd27b587afca21b7cfa59a74dcbd48a50f0a6400cfb59391340ad729d91d326
+pycryptodome==3.24.1 --hash=sha256:c00aa444033bac0379413728e92223c7e2f2b5b85fb3e9284fee19239b6ad8a4
+pymp4==1.4.0 --hash=sha256:3401666c1e2a97ac94dffb18c5a5dcbd46d0a436da5272d378a6f9f6506dd12d
+pyyaml==6.0.4 --hash=sha256:131d11bd9b60d705a6388366d77ed67850995a4d2be85fe149785a257c17e531 \
+--hash=sha256:0a3a351f04dc124f9357512bdb80ac37cd1750cf1371da33e7cbb96d80ac865f \
+--hash=sha256:1d2f08c122727c86f8303bb1dd45159ca1de1f2d68798e671ec46974e321008e
+requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+Unidecode==1.4.0 --hash=sha256:c3c7606c27503ad8d501270406e345ddb480a7b5f38827eafe4fa82a137f0021
+urllib3==2.8.0 --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
+"""
+
+
+def write_srt_sidecars(path, log=lambda t: None):
+    """One .srt per embedded subtitle track, written next to the finished file.
+
+    Players without mov_text/WebVTT-in-mp4 support (Windows Movies & TV, WMP) show nothing
+    for embedded subtitles even when the track carries the default flag - a sidecar file
+    plays everywhere. Bitmap subtitle formats (PGS/DVB) can't be converted and are skipped
+    with a note. -> number of sidecars written."""
+    ffmpeg = tool_path("ffmpeg")
+    if not ffmpeg or not os.path.isfile(path):
+        return 0
+    streams = [s for s in probe_media(path).get("streams", [])
+               if s.get("codec_type") == "subtitle"]
+    used, written = set(), 0
+    for i, s in enumerate(streams):
+        target = srt_sidecar_target(path, (s.get("tags") or {}).get("language"))
+        if target in used:  # two tracks in one language: Show.en.srt, Show.en.2.srt
+            base, k = target[:-4], 2
+            while "%s.%d.srt" % (base, k) in used:
+                k += 1
+            target = "%s.%d.srt" % (base, k)
+        used.add(target)
+        try:
+            r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path,
+                                "-map", "0:s:%d" % i, "-c:s", "srt", target],
+                               capture_output=True, text=True, timeout=120,
+                               creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("Couldn't write %s: %s" % (os.path.basename(target), e))
+            continue
+        if os.path.isfile(target) and os.path.getsize(target) > 0:
+            written += 1
+            log("Wrote %s" % os.path.basename(target))
+        else:
+            detail = (r.stderr or "").strip().splitlines()
+            log("Couldn't write %s%s" % (os.path.basename(target),
+                                         ": " + detail[-1] if detail else " - ffmpeg wrote nothing"))
+    return written
