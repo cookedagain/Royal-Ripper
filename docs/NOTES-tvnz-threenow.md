@@ -1483,3 +1483,42 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   smoke == all good (visible window).
 - Also committed the previously untracked AGENTS.md, CLAUDE.md and
   docs/PROPOSAL-module-split.md; stray e.mp4 and ripper/bin/ left out.
+
+
+### Step 12 - _run_recipe carved into phases (commits b41a2e8 + c3721fb)
+- First a characterization test: RunRecipeCharacterisationTests in
+  tests/test_royalripper.py (committed green against the unsplit code,
+  b41a2e8). Five tests pin today's behaviour of App._run_recipe on a fake
+  app: a plain page download finishing and publishing (work dir removed,
+  info/item/files wired), the archive.txt append, RecipeFallback on an
+  unreadable page, the "Skipped (archive)" early return, and the
+  "Skipped (filter)" early return. The two early-return tests needed a page
+  read result even when skipping - capture feeds the details JSON the skip
+  path parses.
+- Then the carve (c3721fb): the ~545-line _run_recipe in ripper/gui/queue.py
+  became four phase methods - _recipe_prepare (read page/API, pick save name
+  and folder, skip when already downloaded), _recipe_run (protected/CDM route,
+  N_m3u8DL-RE, stream tries, slice crawler), _recipe_verify (subtitles),
+  _recipe_finish (mux, publish, remember) - sharing one SimpleNamespace state
+  object built by a short dispatcher _run_recipe that keeps the same
+  signature and docstring contract (raises RecipeFallback; early returns come
+  back as (status, code[, note]) tuples unchanged).
+- Mechanics: the split script cut the body at the numbered section comments
+  (# 2b, # 4, # 5) and renamed the ~25 locals to st.<name> with a tokenize
+  pass (bytes-preserving except the renames). Two gotchas worth recording:
+  keyword-argument NAMES had to stay bare (licence=..., keys_file=...,
+  heights=..., status=... - tokenize can't tell a kwarg name from a variable
+  read), and the old `def status(...)` helper became `st.status = status`
+  inside the dispatcher. No fixes were smuggled in; behaviour is the
+  characterization suite's word.
+- Test fallout (expected, all documented as retargets): five source-scan
+  strings now say st.o/st.work/st.media/st.protected_src instead of the bare
+  locals (AllAudio, AudioDescription, SiteChanged weather/loop-reset,
+  SliceCrawl route-order); the two AlreadyDownloadedSidecarsTests and the
+  characterization fixture bind methods by name, so the four phase methods
+  joined their bind lists; _rr_src() now closes its file handles.
+- Gates: suite 531 OK (526 + 5 new, skipped=6, ~67 s); pyflakes clean;
+  share census 0 (paths 1 / tools 1 pre-existing); kwarg sweep OK (class
+  methods aren't module-level so the >= 393 total is unchanged at 396);
+  GUI smoke == all good; SplitGuards (fresh-import + protected hash) green
+  inside the suite.
