@@ -578,6 +578,22 @@ class SplitGuards(unittest.TestCase):
         self.assertEqual(getattr(socket.getaddrinfo, "__module__", ""), "ripper.net")
         self.assertIsNotNone(ripper.net._doh_state["orig"])
 
+    def test_protected_block_is_verbatim(self):
+        # The protected (Widevine) block must stay byte-for-byte the pre-split
+        # text: from its start banner to the next section banner, hashed and
+        # compared against the constant recorded from pre-split main.
+        import hashlib
+        PROTECTED_BLOCK_SHA256 = "d7cd4ce4b85435c11a3a3844fb05b397abfffd7777dc5ca7f7453ea6f1ac4a67"
+        src = open(os.path.join(BASE, "royalripper.py"), encoding="utf-8").read()
+        lines = src.splitlines(keepends=True)
+        a = next(n for n, l in enumerate(lines) if "Protected (Widevine) streams" in l)
+        z = next(n for n in range(a + 1, len(lines)) if "already-downloaded archive" in lines[n])
+        block = "".join(lines[a:z])
+        self.assertEqual(hashlib.sha256(block.encode("utf-8")).hexdigest(),
+                         PROTECTED_BLOCK_SHA256,
+                         "the protected (Widevine) block changed - it must stay verbatim")
+
+
     def test_rr_patch_targets_exist(self):
         # Every rr.NAME the tests rebind must exist on the royalripper module and
         # still be owned by it - a name that only sits there as a re-export of a

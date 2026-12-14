@@ -99,7 +99,7 @@ from ripper.nz import (TVNZ_CDN, TVNZ_EV, TVNZ_EDGE, TVNZ_QUERY, TVNZ_API_USER,
                        _tvnz_clean_manifest_url, tvnz_show_episodes,
                        threenow_show_episodes, _pretty_day, threenow_air_dates,
                        hold_future_episodes, expect_air_note, air_due,
-                       _threenow_playback, _threenow_hop)
+                       _threenow_playback, _threenow_hop, _NZ_STREAM_HOSTS)
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from
 # the zip's royalripper.py with a ^VERSION = " regex, and RoyalRipper.bat findstr's
 # it. ripper/paths.py carries the same value; a test fails if the two ever differ.
@@ -4889,8 +4889,8 @@ def tvnz_authorize(content_id, log=lambda t: None):
         raise NZError("TVNZ+ wouldn't start this episode: %s" % json.dumps(auth)[:160])
     for u in (data.get("contentUrl"), data.get("licenseUrl")):
         host = url_host(u or "")
-        if host and host not in ripper.nz._NZ_STREAM_HOSTS:
-            ripper.nz._NZ_STREAM_HOSTS.append(host)
+        if host and host not in _NZ_STREAM_HOSTS:
+            _NZ_STREAM_HOSTS.append(host)
     data["contentUrl"] = _tvnz_clean_manifest_url(data.get("contentUrl"))
     data["edgeToken"] = edge_token  # the licence proxy refuses requests without it
     return data
