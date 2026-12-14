@@ -1417,3 +1417,27 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   before the notebook has a selected tab and self.tabs.index("current") raises
   TclError 'expected integer but got ""' - Tk swallows it, nothing dies. Left
   unfixed (moves-only); suggest a guard at the de-scaffold step.
+
+
+### Step 10 - ripper/update.py + ripper/checkup.py (commit 49a0058)
+- update.py: EXPORT_FILES, export_setup, import_setup, APP_REPO/URL/ASSET,
+  LAST_APP_CHECK_FILE, APP_UPDATE_DIR, version_tuple, check_app_update (beta
+  channel included), _bat_path, prepare_app_update, OLD_NAMES,
+  migrate_old_install, headless_update, INSTALL_CHECK_FILE, BAT_MARKER_RE,
+  APP_BATS, SHIPPED_FILES, _install_check_due, _restore_bat, _restore_shipped,
+  install_selfcheck (~380 lines).
+- checkup.py: CORE/EXTRA_CHECKUP_TOOLS, _probe_runnable, default_checkup_checks,
+  app_checkup, checkup_report_text, issue_url, make_problem_report,
+  show_in_folder, diagnose, needs_account_hint (~330 lines). checkup imports
+  update (for check_app_update/APP_REPO_URL); update does not import checkup.
+  Neither imports gui.
+- Both appended to ripper.MODULES - first run of the suite failed 6/11 tests
+  because patches via rr.* weren't reaching them without it. SplitGuards homes
+  tuple extended with update + checkup.
+- main carries an if-False lint shim for rr.-only names (APP_REPO,
+  INSTALL_CHECK_FILE, SHIPPED_FILES plus the earlier plugin trio).
+- Lazy royalripper imports added: none. Test retargets: 0 (propagation still on).
+- Gates: suite 526 OK; pyflakes clean everywhere; census 0 everywhere; kwarg
+  total 396 (main 81, paths 9, logs 4, net 17, tools 52, sites 62, nz 26, jobs
+  81, library 24, plugins 10, update 12, checkup 18); GUI smoke == all good
+  (window visible).
