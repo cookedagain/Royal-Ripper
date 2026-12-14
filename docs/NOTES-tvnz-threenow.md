@@ -1554,3 +1554,37 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   531 after (Ran 531 / OK (skipped=6) through both the gate entry point and
   discovery). pyflakes clean on all ten tests/*.py files; GUI smoke
   == all good; ripper/ and royalripper.py untouched by this step.
+
+
+### Step 14 - share() scaffolding removed (commit 33f8f1c)
+- The strict census (symtable-based: any global-scope name read anywhere in a
+  module that is not module-bound and not a builtin) showed the real injected
+  dependencies. The old AST census had under-counted (function-local stores
+  masked missing globals). Findings and fixes:
+  - paths.py read nine encoding/GUI tables (ENC_*, GPU_VENDORS, NFO_STYLES,
+    MIN_QUALITIES, PARALLEL) that live in jobs.py, plus SIGNIN_BROWSER_CHOICES
+    from sites.py; the old `if False:` lint stubs are gone and load_settings
+    now imports them lazily (jobs/sites import paths, so module level would be
+    circular).
+  - nz.py read _url_keys from net.py via injection; net.py imports it from
+    library.py, so nz now does `from ripper.library import _url_keys` inside
+    the function.
+- share() is now a facade-only shim: it copies the union of the ripper
+  modules' top-level names into the main module ONLY (rr.<name> stays the
+  patch/read surface the tests use), keeps the duplicate-name check and the
+  SHARED_GLOBALS exclusion, and still installs the propagating __setattr__ on
+  every module. The ripper modules themselves receive no injection any more.
+  The ripper package docstring and the royalripper.py loader comment updated.
+- Test retargets to the owning module (suite proves the ownership): nice_name
+  -> ripper.paths, _wvtt_cues/fetch_dash_subs/_fetch_slice/_slice_crawl/
+  CRAWL_CHUNK -> rr (they still live in the main module), WORK_DIR ->
+  ripper.sites, stamp_age -> ripper.library. Count 531 before and after
+  (Ran 531 / OK skipped=6).
+- Census end state: strict census 0 injected names everywhere (the two
+  "leftovers" are __file__, set by the import machinery, and
+  __conditional_annotations__, a CPython 3.14 symtable pseudo-symbol - both
+  unrelated to share()). Old census: 0 everywhere except __file__ in
+  paths/tools. kwarg sweep 65 module functions, no unknown keyword calls.
+  pyflakes clean; GUI smoke == all good; fresh import of royalripper OK
+  (VERSION 1.4.0). ripper/bin/ runtime junk that rode into the first commit
+  was untracked again and .gitignore gained ripper/bin/.
