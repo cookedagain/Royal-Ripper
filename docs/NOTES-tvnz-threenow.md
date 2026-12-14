@@ -1522,3 +1522,35 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   methods aren't module-level so the >= 393 total is unchanged at 396);
   GUI smoke == all good; SplitGuards (fresh-import + protected hash) green
   inside the suite.
+
+
+### Step 13 - the test file split (commit ab125db)
+- tests/test_royalripper.py (~7,700 lines, 531 tests) split by theme: the old
+  module header (imports, BASE, _rr_src) plus every module-level helper that
+  used to sit between the classes (playback_object, the MPD/segment builders,
+  KID, MANIFEST/LICENCE, SEASON_PAGE/SHOW_PAGE) moved verbatim into
+  tests/_common.py with an explicit __all__ (underscore names included, so
+  star-import-replacement works). The 80 test classes went into eight themed
+  modules: suite_protected (21 classes), suite_sites (11), suite_net (8),
+  suite_tools (17), suite_gui (11), suite_queue (21), suite_updates (5),
+  suite_logins (8). Class bodies are byte-identical slices - moves, no edits.
+- tests/test_royalripper.py is now a thin entry point that pulls the eight
+  modules together through the load_tests protocol, so the gate command
+  (python -m unittest tests.test_royalripper) and the docstring's discovery
+  run (unittest discover -s tests -p "test_*.py") both collect every test
+  exactly once (the suite_* names don't match the discovery pattern).
+- Suite modules import what they use explicitly from tests._common, computed
+  by a scope-aware AST pass (a reference inside a method that locally binds
+  the name - e.g. a method-local "import shutil" - does not need the module
+  import; class bases like unittest.TestCase do). One cross-module reference
+  (suite_sites uses suite_tools.FakeJsonRead) goes through the module:
+  tests.suite_tools.FakeJsonRead, keeping unittest's loader from double-
+  collecting the helper. tests/__init__.py added (empty).
+- One retarget: SplitGuards.test_rr_patch_targets_exist scanned
+  tests/test_royalripper.py for rr.* rebindings; it now scans every
+  tests/suite_*.py. (Found when the shrunken aggregator made it fail with
+  "the scan found no patch targets".)
+- Count printed before/after as the plan asks: 531 before the split,
+  531 after (Ran 531 / OK (skipped=6) through both the gate entry point and
+  discovery). pyflakes clean on all ten tests/*.py files; GUI smoke
+  == all good; ripper/ and royalripper.py untouched by this step.
