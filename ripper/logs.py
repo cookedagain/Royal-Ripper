@@ -1,0 +1,107 @@
+"""Log hygiene: scrubbing account details and turning yt-dlp's error text plain."""
+import re
+
+# ------------------------------------------------------------- noisy warnings
+# yt-dlp warnings that print on every run of a site and only worry people - App.log drops
+# them from the window and the per-item report. (The protected route's UNPLAYABLE notice
+# is filtered separately in _capture.)
+NOISY_WARNINGS = ("Ignoring subtitle tracks found in the HLS manifest",)
+
+
+def is_noisy_warning(text):
+    return any(w in text for w in NOISY_WARNINGS)
+
+
+# ------------------------------------------------------------- friendly errors
+# yt-dlp's error text turned into one plain-English line for the Status column and the log.
+# Checked in order; the first match wins.
+FRIENDLY_ERRORS = (
+    (r"invalid username/password", "10 didn't accept that email/password - check it in 'Sign in to a site' > 10"),
+    (r"\[10play\].*(?:login required|log in)|login required to access this video",
+     "10 needs your 10 email and password - press 'Sign in to a site' and choose 10"),
+    (r"only available for registered users|login required|account credentials|needs a signed-in|"
+     r"you need to log in|please log in|sign in to",
+     "Needs you to be signed in - use 'Sign in to a site', then Retry"),
+    (r"(?s)(?=.*\bwidevine)(?=.*http error 50[23]\b)",
+     "The site's licence server is having a rough patch - wait a few minutes, then Retry"),
+    (r"\bdrm\b|widevine|playready", "This one is protected, so it can't be downloaded"),
+    (r"tvnz.*only plays in new zealand|tvnz.*wouldn't start this episode|40050151|20106",
+     "TVNZ+ only plays in New Zealand - set up your NZ connection in Tools > 'Per-site proxies ...'"),
+    (r"tvnz\+ needs a one-time sign-in|tvnz\+'s sign-in has run out|tvnz.*sign in again",
+     "TVNZ+ needs a one-time sign-in - use 'Sign in to a site' > TVNZ+"),
+    (r"video_not_found|geoblock",
+     "ThreeNow says that episode isn't available from here - it may have left the service"),
+    (r"not available from your location|geo.?restrict", "The site thinks you're overseas - see the log"),
+    (r"http error 410", "The site has switched that address off (SBS: the SBS fix isn't loaded)"),
+    (r"plutotv", "Pluto TV support in yt-dlp is broken right now - check the Plugins tab for a Pluto plugin"),
+    (r"known to use drm", "This site protects everything, so it can't be downloaded"),
+    (r"unsupported url", "That link isn't a downloadable page - paste an episode or season link"),
+    (r"requested format is not available", "That quality isn't available - try Quality: Best"),
+    (r"ffmpeg not found|ffprobe and ffmpeg not found|ffmpeg is not installed|ffmpeg is needed",
+     "ffmpeg is missing - Settings > Tools & engines > Reinstall"),
+    (r"could not find .*cookies|failed to decrypt with dpapi|could not copy chrome cookie|cookies database|"
+     r"failed to load cookies",
+     "Couldn't read the browser sign-in - close the browser, or use 'Sign in to a site'"),
+    (r"certificate_verify_failed|certificate verify failed",
+     "A security check was blocked (antivirus?) - see the log"),
+    (r"no space left|errno 28|disk full|not enough space|low on space", "The save drive is full"),
+    (r"permission denied|access is denied|errno 13", "Can't save there - pick another folder in Settings"),
+    (r"http error 404|not found", "Not found - the episode may have expired or been removed"),
+    (r"http error 429|too many requests", "The site is limiting you - wait a while, then Retry"),
+    (r"http error 403|forbidden", "The site refused it - try Update yt-dlp, or sign in"),
+    (r"http error 50[23]\b|\bbad gateway\b",
+     "The site is having a rough patch on its end (bad gateway) - wait a few minutes, then Retry"),
+    (r"timed out|timeout|connection reset|name resolution|getaddrinfo failed|network is unreachable|"
+     r"connection refused|remote end closed",
+     "Network problem - check the internet connection, then Retry"),
+    (r"error while decoding|decoding error|error splitting the input|invalid nal unit",
+     "The file doesn't decode cleanly - the download failed late."),
+    (r"encoding failed|couldn't encode", "Re-encoding failed - see the log (the original was kept)"),
+)
+
+
+def friendly_error(lines):
+    """Plain-English explanation of the first recognisable problem in these log lines, or None."""
+    low = "\n".join(l for l in lines if l).lower()
+    for pattern, message in FRIENDLY_ERRORS:
+        if re.search(pattern, low):
+            return message
+    return None
+
+def mask_args(args):
+    """Copy of a command line that is safe to show: account details are starred out."""
+    out, hide = [], False
+    for a in args:
+        out.append("****" if hide else a)
+        hide = a in ("--username", "-u", "--password", "-p")
+    return out
+
+
+_SCRUB = (
+    (re.compile(r"(?i)(?<=://)[^\s/@]+(?::[^@\s/]*)?@"), "[login]@"),  # user:password@host in URLs (per-site proxies)
+    (re.compile(r"eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"), "[token]"),
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
+    (re.compile(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/'\"\r\n]+"), r"\1[user]"),
+    (re.compile(r"(/(?:Users|home)/)[^/'\"\r\n]+"), r"\1[user]"),
+    (re.compile(r"(?i)(--pass(?:word)?[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
+    (re.compile(r"(?i)(--username[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
+    # any query parameter whose NAME mentions a credential - by any site, not a fixed list
+    # (token/sig/auth/key/hdn/policy/session/jwt anywhere in the parameter name)
+    (re.compile(r"(?i)([?&][^=&\s]*(?:token|sig|auth|key|hdn|policy|session|jwt)[^=&\s]*=)[^&\s'\"]+"),
+     r"\1[removed]"),
+    (re.compile(r"(?i)(bearer\s+)\S+"), r"\1[token]"),
+    # whole header values: Authorization, anything X-*-Auth, X-N10-SIG, and Cookie contents
+    (re.compile(r"(?i)\b(authorization|x-[a-z0-9-]*auth|x-n10-sig|cookie)(\s*:\s*)[^\r\n]+"),
+     r"\1\2[removed]"),
+    # a bare 32+ char hex/base64-ish secret after "kid:" or "key:" (e.g. a JWK in a log line)
+    (re.compile(r"(?i)(\b(?:kid|key)\b[\"']?\s*:\s*[\"']?)([A-Za-z0-9+/=_-]{32,})"), r"\1[removed]"),
+    # ...or after "=" anywhere else - a value that long is a secret, not a name
+    (re.compile(r"(?<==)[A-Za-z0-9+/=_-]{32,}"), "[removed]"),
+)
+
+
+def scrub(text):
+    """Remove account details, tokens and Windows user names so a log is safe to share."""
+    for rx, sub in _SCRUB:
+        text = rx.sub(sub, text)
+    return text
