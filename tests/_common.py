@@ -1,0 +1,179 @@
+"""Shared fixtures, helpers and imports for the split test modules.
+
+Every tests/suite_*.py module starts with "from tests._common import *";
+this file holds the old tests/test_royalripper.py header (imports, BASE,
+_rr_src) plus the module-level helpers that used to sit between the test
+classes (playback_object, the MPD builders, page fixtures)."""
+"""Unit tests for the pure helpers in royalripper.py - no network, no window, stdlib only.
+
+Run from the repo root:   python tests\\test_royalripper.py
+or:                       python -m unittest discover -s tests -p "test_*.py"
+"""
+import builtins
+import contextlib
+import hashlib
+import http.client
+import io
+import json
+import glob
+import os
+import platform
+import re
+import shutil
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+import urllib.error
+import zipfile
+from types import SimpleNamespace
+import royalripper as rr  # noqa: E402
+import ripper  # noqa: E402  (patch targets: ripper.<module>.NAME, see SplitGuards)
+import ripper.paths  # noqa: E402
+__all__ = [
+    'BASE',
+    'KID',
+    'LICENCE',
+    'MANIFEST',
+    'MPD',
+    'MPD_URL',
+    'SEASON_PAGE',
+    'SHOW_PAGE',
+    'SimpleNamespace',
+    '_mk_init',
+    '_mk_seg',
+    '_mk_sub_init',
+    '_mkbox',
+    '_mkfull',
+    '_rr_src',
+    'builtins',
+    'contextlib',
+    'glob',
+    'hashlib',
+    'http',
+    'io',
+    'json',
+    'mock',
+    'os',
+    'platform',
+    'playback_object',
+    're',
+    'ripper',
+    'rr',
+    'shutil',
+    'ssl',
+    'struct',
+    'subprocess',
+    'sys',
+    'tempfile',
+    'time',
+    'unittest',
+    'urllib',
+    'zipfile',
+]
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def _rr_src():
+    """royalripper.py's source with the gui package's sources appended (in loader
+    order): the App class lives in ripper/gui/*.py since the split, so wiring
+    tests that scan the app's source must see the mixin modules too."""
+    parts = []
+    with open(os.path.join(BASE, "royalripper.py"), encoding="utf-8") as f:
+        parts.append(f.read())
+    for name in ("window", "queue", "dialogs", "search", "pick", "plugins",
+                 "library", "updates", "__init__"):
+        p = os.path.join(BASE, "ripper", "gui", name + ".py")
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                parts.append(f.read())
+    return "\n".join(parts)
+sys.path.insert(0, BASE)
+MANIFEST = "https://manifest.prod.boltdns.net/manifest/vos/v1/abc/manifest.mpd"
+LICENCE = "https://manifest.prod.boltdns.net/license/v1/cenc/widevine/abc"
+def playback_object(src=MANIFEST, licence=LICENCE, widevine=True):
+    systems = {"com.widevine.alpha": {"license_url": licence}} if widevine else {}
+    return {"src": src, "key_systems": systems}
+def _mkbox(typ, payload):
+    return struct.pack(">I", 8 + len(payload)) + typ + payload
+def _mkfull(typ, flags, version, payload):
+    return _mkbox(typ, bytes([version]) + flags.to_bytes(3, "big") + payload)
+KID = bytes(range(16))
+def _mk_init(track_id=1, iv_size=8):
+    """A minimal encrypted init segment: one encv (avc1) and one enca (mp4a) track."""
+    def entry(fourcc, fresh):
+        tenc = _mkfull(b"tenc", 0, 1, bytes([1, iv_size]) + KID)
+        sinf = _mkbox(b"sinf", _mkbox(b"schi", tenc))
+        return _mkbox(fourcc, b"\x00" * 6 + b"\x00\x01" + _mkbox(b"frma", fresh) + sinf)
+
+    def trak(tid, fourcc, fresh):
+        tkhd = _mkfull(b"tkhd", 3, 0, b"\x00" * 8 + struct.pack(">I", tid) + b"\x00" * 60)
+        stsd = _mkfull(b"stsd", 0, 0, struct.pack(">I", 1) + entry(fourcc, fresh))
+        return _mkbox(b"trak", tkhd + _mkbox(b"mdia", _mkbox(b"minf", _mkbox(b"stbl", stsd))))
+
+    return _mkbox(b"moov", trak(track_id, b"encv", b"avc1") + trak(track_id + 1, b"enca", b"mp4a"))
+def _mk_seg(track_id, samples, shorten_mdat=0):
+    """A minimal media segment: moof(traf(tfhd+trun+senc)) + mdat.
+
+    samples: [(iv8, subs_or_None, payload)] where subs are (clear, protected) pairs.
+    |shorten_mdat| trims the mdat payload to break the sizes-sum check on purpose.
+    """
+    sizes = [len(p) for _iv, _subs, p in samples]
+    payload = b"".join(p for _iv, _subs, p in samples)[:sum(sizes) - shorten_mdat]
+    tfhd = _mkfull(b"tfhd", 0, 0, struct.pack(">I", track_id))
+    trun = _mkfull(b"trun", 0x201, 0, struct.pack(">I", len(samples))
+                   + struct.pack(">i", 0) + b"".join(struct.pack(">I", s) for s in sizes))
+    senc = _mkfull(b"senc", 2, 0, struct.pack(">I", len(samples)) + b"".join(
+        iv + (struct.pack(">H", len(subs))
+              + b"".join(struct.pack(">HI", c, p) for c, p in subs) if subs is not None
+              else struct.pack(">H", 0))
+        for iv, subs, _p in samples))
+    traf = _mkbox(b"traf", tfhd + trun + senc)
+    moof = _mkbox(b"moof", traf)
+    # trun's data_offset points from the moof start to the mdat payload
+    doff = len(moof) + 8
+    trun = _mkfull(b"trun", 0x201, 0, struct.pack(">I", len(samples)) + struct.pack(">i", doff)
+                   + b"".join(struct.pack(">I", s) for s in sizes))
+    traf = _mkbox(b"traf", tfhd + trun + senc)
+    moof = _mkbox(b"moof", traf)
+    return moof + _mkbox(b"mdat", payload)
+MPD_URL = "https://manifest.prod.boltdns.net/manifest/vos/v1/abc/manifest.mpd?fastly_token=tok123"
+MPD = """<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT1M">
+ <Period>
+  <BaseURL>https://cdn.example.com/media/v1/dash/live/cenc/1/2/</BaseURL>
+  <AdaptationSet mimeType="video/mp4">
+   <SegmentTemplate timescale="25" duration="50" startNumber="0"
+    initialization="$RepresentationID$/init.m4f" media="$RepresentationID$/1x/segment$Number$.m4f"/>
+   <Representation id="v720" height="720" bandwidth="2000000"/>
+   <Representation id="v1080" height="1080" bandwidth="4000000"/>
+  </AdaptationSet>
+  <AdaptationSet mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" startNumber="1"
+    initialization="$RepresentationID$/init.m4f" media="$RepresentationID$/1x/segment$Number$.m4f"/>
+   <Representation id="a128" bandwidth="128000"/>
+  </AdaptationSet>
+ </Period>
+</MPD>
+"""
+def _mk_sub_init(timescale=600):
+    """A minimal wvtt init segment: moov > trak > mdia > mdhd carrying the timescale."""
+    mdhd = _mkfull(b"mdhd", 0, 0, b"\x00" * 8 + struct.pack(">I", timescale)
+                   + struct.pack(">I", 0) + b"\x00\x00" + b"\x00\x00")
+    return _mkbox(b"moov", _mkbox(b"trak", _mkbox(b"mdia", mdhd)))
+SEASON_PAGE = (
+    r'{\"heroCtas\":[{\"title\":\"Watch Latest\",\"link\":\"/big-brother/sh251001ntbfa/video/tpv261207hralg\",'
+    r'\"type\":\"Internal\"}],\"tabs\":[{\"key\":\"episodes\",\"label\":\"Episodes\"}],'
+    r'\"items\":[{\"urlCode\":\"tpv261207hralg\",\"title\":\"Ep.37\",\"subTitle\":\"Sun 07 Dec\"},'
+    r'{\"urlCode\":\"tpv261202mopye\",\"title\":\"Ep.33\",\"subTitle\":\"Wed 02 Dec\"}]}'
+)
+SHOW_PAGE = (
+    r'{\"tabSeasons\":{\"episodes\":{\"seasonOptions\":[{\"slug\":\"season-2026\",\"label\":\"Season 2026\",'
+    r'\"episodeCount\":37,\"urlCode\":\"ss261006jfxzk\"},{\"slug\":\"season-2025\",\"label\":\"Season 2025\",'
+    r'\"episodeCount\":26,\"urlCode\":\"ss250715xqqqa\"}]}}}'
+)
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
