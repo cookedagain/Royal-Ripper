@@ -7622,3 +7622,115 @@ class SigninStateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class RunRecipeCharacterisationTests(unittest.TestCase):
+    """Characterisation for App._run_recipe before it is carved into phases
+    (step 12 of docs/PROPOSAL-module-split.md): the same fake app must give the
+    same results before and after the split. Nothing here is a spec - it pins
+    today's behaviour, warts included."""
+
+    DETAILS = {"id": "abc123", "title": "Show S01E01", "extractor_key": "TestSite",
+               "webpage_url": "https://example.com/v/abc123"}
+
+    def app(self, tmp, calls, capture, **over):
+        o = dict(rr.DEFAULTS, outdir=tmp, subs=False)
+        o.update(over)
+        details = dict(self.DETAILS)
+
+        def fake_ytdlp(args, iid, oo, title=None):
+            calls.append(("ytdlp", args))
+            work = os.path.join(oo["outdir"], ripper.jobs.WORK_DIR,
+                                ripper.jobs.safe_name(details["id"]))
+            os.makedirs(work, exist_ok=True)
+            with open(os.path.join(work, "video.mp4"), "wb") as f:
+                f.write(b"v" * 64)
+            return 0, ""
+        app = SimpleNamespace(
+            stop_flag=False, history=[], item_lines=[], low_choice=None,
+            q=SimpleNamespace(put=lambda *a: calls.append(("q",) + a)),
+            log=lambda t: calls.append(("log", t)),
+            _capture=capture, _run_ytdlp=fake_ytdlp)
+        for name in ("_run_recipe", "_journal_note", "_journal_phase",
+                     "_clear_work_video", "_only_new", "_below_minimum",
+                     "_site_changed_resolve"):
+            setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
+        for target, value in (
+                ("recipe_for", lambda url: ("example.com", {"name": "FakeRecipe"})),
+                ("tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
+                ("video_height", lambda path: 1080),
+                ("mux_pack", lambda ff, tracks, subs, out, meta: (
+                    calls.append(("mux", [os.path.basename(t) for t in tracks],
+                                  list(subs), out, dict(meta))),
+                    open(out, "wb").close())[1]),
+                ("ARCHIVE_FILE", os.path.join(tmp, "archive.txt"))):
+            saved = getattr(rr, target, None)
+            setattr(rr, target, value)
+            self.addCleanup(setattr, rr, target, saved)
+        return app, o
+
+    def run_recipe(self, tmp, o, app):
+        item = {"url": "https://example.com/v/abc123", "opts": o}
+        got = app._run_recipe("yt-dlp", "i1", item,
+                              ("example.com", {"name": "FakeRecipe"}), None)
+        return got, item
+
+    def test_a_plain_page_download_finishes_and_publishes(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = "Show S01E01 [abc123].mp4\n" + json.dumps(self.DETAILS) + "\n"
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (0, out, ""))
+            got, item = self.run_recipe(tmp, o, app)
+            self.assertEqual(got, ("Done", 0))
+            final = os.path.join(tmp, "Show S01E01 [abc123].mp4")
+            self.assertTrue(os.path.isfile(final))
+            with open(final, "rb") as f:
+                self.assertEqual(f.read(), b"")
+            self.assertEqual(item["files"], [final])
+            self.assertEqual(item["title"], "Show S01E01")
+            self.assertEqual([i["filepath"] for i in item["infos"]], [final])
+            mux = [c for c in calls if c[0] == "mux"][0]
+            self.assertEqual(mux[3], final)  # the mux wrote straight to the final name
+            # the work dir is cleaned up afterwards
+            self.assertNotIn(ripper.jobs.WORK_DIR, os.listdir(tmp))
+
+    def test_the_recipe_archives_a_finished_download(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = "Show S01E01 [abc123].mp4\n" + json.dumps(self.DETAILS) + "\n"
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (0, out, ""), archive=True)
+            got, item = self.run_recipe(tmp, o, app)
+            self.assertEqual(got, ("Done", 0))
+            with open(os.path.join(tmp, "archive.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read().splitlines(), ["testsite abc123"])
+
+    def test_an_unreadable_page_raises_the_fallback(self):
+        import ripper.sites
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (1, "", "no such page"))
+            with self.assertRaises(ripper.sites.RecipeFallback):
+                self.run_recipe(tmp, o, app)
+
+    def test_an_archived_episode_skips_before_any_download(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "archive.txt"), "w", encoding="utf-8") as f:
+                f.write("testsite abc123\n")
+            out = "Show S01E01 [abc123].mp4\n" + json.dumps(self.DETAILS) + "\n"
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (0, out, ""), archive=True)
+            got, item = self.run_recipe(tmp, o, app)
+            self.assertEqual(got, ("Done", 0, "Skipped (archive)"))
+            self.assertEqual([i["filepath"] for i in item["infos"]],
+                             [os.path.join(tmp, "Show S01E01 [abc123].mp4")])
+            self.assertEqual([c[0] for c in calls].count("ytdlp"), 0)
+
+    def test_a_title_that_misses_the_filter_is_skipped(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = "Show S01E01 [abc123].mp4\n" + json.dumps(self.DETAILS) + "\n"
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (0, out, ""), match="Another Show")
+            got, item = self.run_recipe(tmp, o, app)
+            self.assertEqual(got, ("Done", 0, "Skipped (filter)"))
+            self.assertEqual([c[0] for c in calls].count("ytdlp"), 0)
+            self.assertFalse(os.path.isfile(os.path.join(tmp, "Show S01E01 [abc123].mp4")))
