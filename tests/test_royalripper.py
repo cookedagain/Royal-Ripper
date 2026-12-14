@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Unit tests for the pure helpers in royalripper.py - no network, no window, stdlib only.
 
 Run from the repo root:   python tests\\test_royalripper.py
@@ -30,6 +30,8 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 
 import royalripper as rr  # noqa: E402
+import ripper  # noqa: E402  (patch targets: ripper.<module>.NAME, see SplitGuards)
+import ripper.paths  # noqa: E402
 
 MANIFEST = "https://manifest.prod.boltdns.net/manifest/vos/v1/abc/manifest.mpd"
 LICENCE = "https://manifest.prod.boltdns.net/license/v1/cenc/widevine/abc"
@@ -529,6 +531,46 @@ class SecurityTests(unittest.TestCase):
 
     def test_version_bumped(self):
         self.assertEqual(rr.VERSION, "1.4.0")
+
+
+class SplitGuards(unittest.TestCase):
+    """Invariants of the module split (docs/PROPOSAL-module-split.md)."""
+
+    def test_version_literal_matches_paths(self):
+        # 1.3.2's updater reads ^VERSION = " out of the zip's royalripper.py and
+        # RoyalRipper.bat findstr's it, so the literal must stay in royalripper.py
+        # and must match the copy the package's paths module carries.
+        src = open(os.path.join(BASE, "royalripper.py"), encoding="utf-8").read()
+        m = re.search(r'^VERSION = "([\d.]+)"', src, re.M)
+        self.assertIsNotNone(m, "the literal VERSION line must stay in royalripper.py")
+        import ripper.paths
+        self.assertEqual(ripper.paths.VERSION, m.group(1))
+        self.assertEqual(rr.VERSION, ripper.paths.VERSION)
+
+    def test_importing_twice_gives_one_module(self):
+        # ripper modules do "from royalripper import ..." for the protected-stream
+        # helpers: that must reuse the running module, not load the file a second
+        # time (two copies of every lock and cache).
+        import royalripper as again
+        self.assertIs(again, rr)
+
+    def test_rr_patch_targets_exist(self):
+        # Every rr.NAME the tests rebind must exist on the royalripper module and
+        # still be owned by it - a name that only sits there as a re-export of a
+        # ripper module has to be patched as ripper.<module>.NAME instead.
+        src = open(os.path.join(BASE, "tests", "test_royalripper.py"), encoding="utf-8").read()
+        names = set(re.findall(r"\brr\.(\w+)\s*=", src))
+        names |= set(re.findall(r'setattr\(rr, "(\w+)"', src))
+        names |= set(re.findall(r'\._patch\("(\w+)"', src))
+        for tup in re.findall(r"zip\(\((.*?)\)", src, re.S):
+            names |= set(re.findall(r'"(\w+)"', tup))
+        self.assertTrue(names, "the scan found no patch targets")
+        for name in sorted(names):
+            self.assertTrue(hasattr(rr, name), "patch target missing: rr.%s" % name)
+            obj = getattr(rr, name)
+            if callable(obj) and not isinstance(obj, type):
+                self.assertIn(getattr(obj, "__module__", ""), ("royalripper", "__main__"),
+                              "rr.%s is a re-export now - patch ripper.<module>.%s" % (name, name))
 
 
 class EngineDownloadTests(unittest.TestCase):
@@ -2510,15 +2552,15 @@ class BetaUpdateTests(unittest.TestCase):
     All mocked - nothing here touches the network."""
 
     def setUp(self):
-        self.saved = (rr.gh_json, rr.load_settings)
+        self.saved = (rr.gh_json, ripper.paths.load_settings)
         self.addCleanup(setattr, rr, "gh_json", self.saved[0])
-        self.addCleanup(setattr, rr, "load_settings", self.saved[1])
+        self.addCleanup(setattr, ripper.paths, "load_settings", self.saved[1])
         self.urls = []
         self.settings = {}
         self.releases = []  # what /releases?per_page=20 returns (a list)
         self.latest = {}    # what /releases/latest returns (an object)
         rr.gh_json = self._gh
-        rr.load_settings = lambda: dict(self.settings)
+        ripper.paths.load_settings = lambda: dict(self.settings)
 
     def _gh(self, url):
         self.urls.append(url)
@@ -6795,8 +6837,10 @@ class SliceCrawlTests(unittest.TestCase):
         os.makedirs(self.work)
 
     def _patch(self, name, value):
-        self.addCleanup(setattr, rr, name, getattr(rr, name))
-        setattr(rr, name, value)
+        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
+        obj = getattr(ripper, mod) if mod else rr
+        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
+        setattr(obj, attr, value)
 
     def _keys_file(self, kids):
         p = os.path.join(self.tmp, "keys.json")
@@ -6999,8 +7043,10 @@ class CheckupTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _patch(self, name, value):
-        self.addCleanup(setattr, rr, name, getattr(rr, name))
-        setattr(rr, name, value)
+        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
+        obj = getattr(ripper, mod) if mod else rr
+        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
+        setattr(obj, attr, value)
 
     def test_a_report_composes_and_a_bad_check_cant_sink_it(self):
         def boom():
@@ -7026,7 +7072,7 @@ class CheckupTests(unittest.TestCase):
         self._patch("nz_connection_test",
                     lambda proxy=None: "The NZ connection works: 1.2.3.4 answers from New Zealand. "
                                        "TVNZ+ will play.")
-        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
+        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
                                               "signin_browser": ""})
         self._patch("disk_free_gb", lambda path: 100.0)
         self._patch("check_app_update", lambda: None)
@@ -7054,7 +7100,7 @@ class CheckupTests(unittest.TestCase):
         def dead(*a, **kw):
             raise RuntimeError("no machine")
         for name in ("tool_path", "tool_version", "signin_state", "saved_login_usable",
-                     "site_status", "nz_connection_test", "load_settings", "check_app_update"):
+                     "site_status", "nz_connection_test", "paths.load_settings", "check_app_update"):
             self._patch(name, dead)
         self._patch("disk_free_gb", dead)
         self._patch("SETTINGS_FILE", os.path.join(self.tmp, "gone.json"))
@@ -7081,19 +7127,19 @@ class CheckupTests(unittest.TestCase):
             self.assertTrue(line.startswith(("OK  ", "NOTE", "FIX ")), line)
 
     def test_the_writable_probe_takes_a_write_and_tidies_it(self):
-        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5"})
+        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5"})
         self.assertEqual(rr.checkup_writable(), ("OK", "takes writes"))
         self.assertEqual(os.listdir(self.tmp), [])  # nothing written, the probe is spent
         gone = os.path.join(self.tmp, "nope")
-        self._patch("load_settings", lambda: {"outdir": gone, "min_free_gb": "5"})
+        self._patch("paths.load_settings", lambda: {"outdir": gone, "min_free_gb": "5"})
         self.assertEqual(rr.checkup_writable(),
                          ("FIX", "%s doesn't exist (Settings > General)" % gone))
 
     def test_the_drive_check_says_room_plainly(self):
-        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "999999"})
+        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "999999"})
         self.assertEqual(rr.checkup_disk()[0], "FIX")
         self.assertIn("minimum", rr.checkup_disk()[1])
-        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": ""})
+        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": ""})
         self.assertEqual(rr.checkup_disk()[0], "OK")
         self._patch("disk_free_gb", lambda path: None)
         self.assertEqual(rr.checkup_disk(),
@@ -7145,8 +7191,10 @@ class WatchAirTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _patch(self, name, value):
-        self.addCleanup(setattr, rr, name, getattr(rr, name))
-        setattr(rr, name, value)
+        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
+        obj = getattr(ripper, mod) if mod else rr
+        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
+        setattr(obj, attr, value)
 
     def _app(self, watch):
         logs = []

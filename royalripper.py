@@ -9,6 +9,10 @@ Everything lives next to this file (or the built app):
     bin/yt-dlp-plugins/   extractor plugins installed from the Plugins tab
     bin/engines/    your own custom yt-dlp builds, used for the sites you assign (engines.json)
 """
+import sys
+# the ripper modules may do "from royalripper import ..." (the protected-stream
+# helpers): make that reuse this running module instead of loading the file twice
+sys.modules.setdefault("royalripper", sys.modules[__name__])
 import glob
 import html
 import json
@@ -26,7 +30,6 @@ import ssl
 import struct
 import subprocess
 import stat
-import sys
 import tarfile
 import tempfile
 import threading
@@ -44,154 +47,24 @@ try:
 except ImportError:  # lets the core logic be imported/tested without a display
     tk = None
 
-APP_NAME = "Royal Ripper"
-APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
+import ripper
+import ripper.paths
+ripper.MODULES.append(ripper.paths)
+from ripper.paths import (APP_NAME, APP_ID, IS_WIN, IS_MAC, OS_NAME, EXE,
+                          NO_WINDOW, BASE_DIR, BIN_DIR, SETTINGS_FILE, ARCHIVE_FILE,
+                          LOG_DIR, PLUGIN_DIR, BUNDLED_PLUGIN_SOURCE, ENGINE_DIR,
+                          ENGINES_FILE, ENGINE_HINTS, FRAGMENTS, GITHUB_API, PLUGIN_CACHE,
+                          PLUGIN_QUERIES, PLUGIN_SKIP, CACHE_MAX_AGE, FFMPEG_SOURCES,
+                          ytdlp_url, ARIA2_WIN_FALLBACK, NM3U8_ASSET, SYSTEM_INSTALL,
+                          PROG_TAG, PROG_TEMPLATE, QUALITIES, CONTAINERS, AUDIO_FORMATS,
+                          BROWSERS, PLEX, TEMPLATES, AUTO_RETRY_WAIT,
+                          WEATHER_STEADY, WEATHER_CAP, WEATHER_SPIN_CAP, HISTORY_FILE,
+                          WATCH_FILE, LAST_WATCH_FILE, STREAMLINK_DIR, LAST_UPDATE_FILE,
+                          AUTO_UPDATE_EVERY, load_settings)
+# The literal VERSION line stays in this file: released 1.3.2 installs read it from
+# the zip's royalripper.py with a ^VERSION = " regex, and RoyalRipper.bat findstr's
+# it. ripper/paths.py carries the same value; a test fails if the two ever differ.
 VERSION = "1.4.0"
-IS_WIN = os.name == "nt"
-IS_MAC = sys.platform == "darwin"
-OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
-ARM = platform.machine().lower() in ("arm64", "aarch64", "armv8l")
-EXE = ".exe" if IS_WIN else ""
-NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: no console flashing up on Windows
-
-
-def _base_dir():
-    if not getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.abspath(__file__))
-    d = os.path.dirname(os.path.abspath(sys.executable))
-    marker = ".app" + os.sep + "Contents" + os.sep + "MacOS"
-    if IS_MAC and marker in d:  # inside RoyalRipper.app: use the folder the app sits in
-        d = os.path.dirname(d[:d.index(marker) + 4])
-    return d
-
-
-BASE_DIR = _base_dir()
-BIN_DIR = os.path.join(BASE_DIR, "bin")
-SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
-ARCHIVE_FILE = os.path.join(BASE_DIR, "archive.txt")
-LOG_DIR = os.path.join(BASE_DIR, "logs")  # one file per day, emails/tokens/usernames removed
-# The standalone yt-dlp auto-loads <its folder>/yt-dlp-plugins/<package>/yt_dlp_plugins/...
-PLUGIN_DIR = os.path.join(BIN_DIR, "yt-dlp-plugins")
-# How a plugin that arrived with the app is labelled on the Plugins tab. Its source.json
-# says "bundled": true, so the updater leaves it to the app updates instead of GitHub.
-BUNDLED_PLUGIN_SOURCE = "Royal Ripper (built in)"
-ENGINE_DIR = os.path.join(BIN_DIR, "engines")
-ENGINES_FILE = os.path.join(BASE_DIR, "engines.json")
-# Suggested site for a custom build, from a word in its file name.
-ENGINE_HINTS = (("9now", "9now.com.au"), ("iview", "abc.net.au"), ("abc", "abc.net.au"),
-                ("modified", "10.com.au"),  # the Rip Pack's yt-dlp-modified.exe was its 10 Play build
-                ("7plus", "7plus.com.au"), ("10play", "10.com.au"), ("tenplay", "10.com.au"),
-                ("sbs", "sbs.com.au"), ("tubi", "tubitv.com"))
-FRAGMENTS = ["1", "4", "8", "16", "32"]
-GITHUB_API = "https://api.github.com"
-PLUGIN_CACHE = os.path.join(BASE_DIR, "plugins_cache.json")
-PLUGIN_QUERIES = ("topic:yt-dlp-plugins", "topic:yt-dlp-plugin", "topic:ytdlp-plugin",
-                  "yt-dlp plugin in:name", "ytdlp plugin in:name")
-# The catalogue leaves out decryption tooling.
-PLUGIN_SKIP = ("drm", "decrypt", "widevine", "playready", "cdm")
-CACHE_MAX_AGE = 24 * 3600
-
-_GH = "https://github.com/yt-dlp/"
-if IS_WIN:
-    YTDLP_URL = _GH + "yt-dlp/releases/latest/download/" + ("yt-dlp_arm64.exe" if ARM else "yt-dlp.exe")
-    if ARM:  # gyan.dev publishes no arm64 builds
-        FFMPEG_URLS = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip"]
-        FFMPEG_BACKUP = []
-        FFMPEG_SOURCES = (("GitHub", FFMPEG_URLS),)
-    else:
-        # The essentials build is less than half the download and has every codec the app
-        # uses (stream copy, mov_text/srt subtitles, x264 encode, thumbnails). BtbN's full
-        # build stays as the fallback for when gyan.dev can't be reached.
-        FFMPEG_URLS = ["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"]
-        FFMPEG_BACKUP = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"]
-        FFMPEG_SOURCES = (("gyan.dev (essentials)", FFMPEG_URLS), ("GitHub (full build)", FFMPEG_BACKUP))
-elif IS_MAC:
-    YTDLP_URL = _GH + "yt-dlp/releases/latest/download/yt-dlp_macos"
-    _MR = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release/" % ("arm64" if ARM else "amd64")
-    FFMPEG_URLS = [_MR + "ffmpeg.zip", _MR + "ffprobe.zip"]
-    FFMPEG_BACKUP = []
-    FFMPEG_SOURCES = (("ffmpeg.martin-riedl.de", FFMPEG_URLS),)
-else:
-    YTDLP_URL = _GH + "yt-dlp/releases/latest/download/" + ("yt-dlp_linux_aarch64" if ARM else "yt-dlp_linux")
-    FFMPEG_URLS = [_GH + "FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-%s-gpl.tar.xz"
-                   % ("linuxarm64" if ARM else "linux64")]
-    FFMPEG_BACKUP = []
-    FFMPEG_SOURCES = (("GitHub", FFMPEG_URLS),)
-# yt-dlp's official nightly builds get site fixes days or weeks before a stable release (default).
-USE_NIGHTLY = True
-
-
-def ytdlp_url():
-    if USE_NIGHTLY:
-        return YTDLP_URL.replace("/yt-dlp/yt-dlp/releases/", "/yt-dlp/yt-dlp-nightly-builds/releases/")
-    return YTDLP_URL
-ARIA2_WIN_FALLBACK = ("https://github.com/aria2/aria2/releases/download/release-1.37.0/"
-                      "aria2-1.37.0-win-64bit-build1.zip")
-NM3U8_ASSET = ("win-arm64" if ARM else "win-x64") if IS_WIN else \
-              ("osx-arm64" if ARM else "osx-x64") if IS_MAC else ("linux-arm64" if ARM else "linux-x64")
-# How to get a tool that has no official download for this OS.
-SYSTEM_INSTALL = {
-    "aria2c": "brew install aria2" if IS_MAC else "sudo apt install aria2  (or your distro's package manager)",
-    "ffmpeg": "brew install ffmpeg" if IS_MAC else "sudo apt install ffmpeg",
-}
-
-PROG_TAG = "MRPROG"
-PROG_TEMPLATE = ("download:" + PROG_TAG + "|%(progress._percent_str)s|%(progress._speed_str)s"
-                 "|%(progress._eta_str)s|%(info.resolution)s|%(info.title)s")
-
-QUALITIES = ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p"]
-CONTAINERS = ["mp4", "mkv", "webm"]
-AUDIO_FORMATS = ["mp3", "m4a", "opus", "flac", "wav"]
-BROWSERS = ["None", "firefox", "chrome", "chromium", "edge", "brave", "opera", "vivaldi"] + \
-    (["safari"] if IS_MAC else [])
-
-_SHOW = "%(series,playlist_title,uploader|Unknown)s"
-PLEX = "Plex / Jellyfin  (TV Shows + Movies folders)"
-TEMPLATES = {
-    "Title": "%(title)s [%(id)s].%(ext)s",
-    PLEX: "%(title)s [%(id)s].%(ext)s",  # downloaded like this, then moved into the Plex layout
-    "Channel / Title": "%(uploader|Unknown)s/%(title)s [%(id)s].%(ext)s",
-    "Playlist / 01 - Title": "%(playlist_title|Singles)s/%(playlist_index|00)02d - %(title)s.%(ext)s",
-    "TV: Show / Season 01 / Show - S01E01 - Title": (
-        _SHOW + "/Season %(season_number|01)02d/" + _SHOW +
-        " - S%(season_number|01)02dE%(episode_number,playlist_index|00)02d - %(episode,title)s.%(ext)s"),
-}
-
-DEFAULTS = {
-    "outdir": os.path.join(BASE_DIR, "downloads"),
-    "mode": "Video", "quality": "1080p", "container": "mp4", "audio_fmt": "mp3",
-    "template": "Title", "compat": True, "subs": True, "sidesubs": False, "meta": True, "thumb": False,
-    "playlist": True, "archive": False, "cookies": "None", "signin_browser": "Auto (Firefox first)",
-    "rate": "", "extra": "", "frags": "4",
-    "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
-    "advanced": False, "autoupdate": True, "recipes_off": "",
-    "ten_season": False,  # on 10, a pasted episode link queues its whole season (opt-in)
-    "onlynew": True,  # queueing a show page queues only the episodes the history doesn't have
-    "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
-    "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
-    "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
-    "autoretry": False, "weatherretry": True, "receipts": False, "decodeverify": False,
-    "audiodesc": False,
-    "allaudio": False,  # keep every audio track the site offers (main + described), not one
-    "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
-    "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
-    "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
-    "app_updates": True, "skip_version": "",
-    "beta_updates": False,  # also offer GitHub pre-releases when checking for a new app version
-    "running_beta": False,  # this install came from a pre-release (set when it's installed, cleared on a stable)
-    "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
-    "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
-}
-AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
-WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)
-WEATHER_CAP = 10 * 60   # the auto-retry gate gives up waiting and tries anyway after this
-WEATHER_SPIN_CAP = 180  # the mid-download gates' shorter cap (their own retries run 30s apart)
-HISTORY_FILE = os.path.join(BASE_DIR, "history.jsonl")
-WATCH_FILE = os.path.join(BASE_DIR, "watchlist.json")
-LAST_WATCH_FILE = os.path.join(BASE_DIR, "bin", ".last-watch-check")
-STREAMLINK_DIR = os.path.join(BIN_DIR, "streamlink")
-LAST_UPDATE_FILE = os.path.join(BASE_DIR, "bin", ".last-ytdlp-update")
-AUTO_UPDATE_EVERY = 24 * 3600
 
 
 # ----------------------------------------------------------------- core logic
@@ -8553,7 +8426,7 @@ def migrate_old_install(log=print):
 
 def headless_update(full=False, log=print):
     """Update.bat: fetch missing tools, update yt-dlp, and (full) reinstall every helper tool."""
-    global USE_NIGHTLY, USE_SYSTEM_CERTS
+    global USE_SYSTEM_CERTS
     os.makedirs(BIN_DIR, exist_ok=True)
     remove_retired_tools(log)
     migrate_old_install(log)
@@ -8564,7 +8437,8 @@ def headless_update(full=False, log=print):
         except Exception as e:
             log("The install check couldn't finish: %s" % e)
     s = load_settings()
-    USE_NIGHTLY, USE_SYSTEM_CERTS = bool(s.get("nightly")), bool(s.get("syscerts"))
+    ripper.paths.set_use_nightly(s.get("nightly"))
+    USE_SYSTEM_CERTS = bool(s.get("syscerts"))
     for label, name, fn in SETUP_TOOLS:
         if name == "yt-dlp" or (tool_path(name) and not full):
             continue
@@ -8581,8 +8455,8 @@ def headless_update(full=False, log=print):
         if not exe:
             install_ytdlp(log)
         else:
-            log("Updating yt-dlp (%s) ..." % ("nightly" if USE_NIGHTLY else "stable"))
-            cmd = [exe, "--update-to", "nightly" if USE_NIGHTLY else "stable"]
+            log("Updating yt-dlp (%s) ..." % ("nightly" if ripper.paths.USE_NIGHTLY else "stable"))
+            cmd = [exe, "--update-to", "nightly" if ripper.paths.USE_NIGHTLY else "stable"]
             r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace")
             text = (r.stdout + r.stderr).strip()
             if r.returncode != 0 and "CERTIFICATE_VERIFY_FAILED" in text and not USE_SYSTEM_CERTS:
@@ -9241,7 +9115,7 @@ def install_ytdlp(log):
     fetch(url, dest, log)
     verify_download(dest, url.rsplit("/", 1)[0] + "/SHA2-256SUMS", os.path.basename(url), log, "yt-dlp")
     make_executable(dest)
-    log("yt-dlp installed to bin%s" % (" (nightly build)" if USE_NIGHTLY else ""))
+    log("yt-dlp installed to bin%s" % (" (nightly build)" if ripper.paths.USE_NIGHTLY else ""))
 
 
 def ensure_engines(log, engines_dir=None):
@@ -9888,49 +9762,6 @@ def stale_exe_note():
     return None
 
 
-SWITCH_TO_NIGHTLY = False  # set when old settings are moved to the nightly default
-
-
-def load_settings():
-    s = dict(DEFAULTS)
-    s["cfg_ver"] = ""  # unknown until read from the file
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            saved = json.load(f)
-        for k, v in (saved.items() if isinstance(saved, dict) else ()):
-            if k not in DEFAULTS:
-                continue
-            if isinstance(DEFAULTS[k], bool):
-                if isinstance(v, bool):
-                    s[k] = v
-            elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
-                s[k] = str(v)
-    except (OSError, ValueError):
-        pass
-    if not os.path.isfile(SETTINGS_FILE):
-        s["cfg_ver"] = DEFAULTS["cfg_ver"]
-    for k, choices in (("mode", ("Video", "Audio")), ("quality", QUALITIES), ("container", CONTAINERS),
-                       ("audio_fmt", AUDIO_FORMATS), ("template", list(TEMPLATES)), ("frags", FRAGMENTS),
-                       ("cookies", BROWSERS), ("signin_browser", SIGNIN_BROWSER_CHOICES),
-                       ("enc_codec", ENC_CODECS), ("enc_quality", ENC_QUALITY),
-                       ("enc_speed", ENC_SPEED), ("enc_resize", ENC_RESIZE), ("enc_audio", ENC_AUDIO),
-                       ("enc_vendor", [""] + GPU_VENDORS), ("nfo", NFO_STYLES), ("min_quality", MIN_QUALITIES),
-                       ("parallel", PARALLEL)):
-        if s[k] not in choices:
-            s[k] = DEFAULTS[k]
-    if not str(s["outdir"]).strip():
-        s["outdir"] = DEFAULTS["outdir"]
-    if s.get("cfg_ver") != DEFAULTS["cfg_ver"]:  # first start on 1.0.1: nightly becomes the default
-        global SWITCH_TO_NIGHTLY
-        SWITCH_TO_NIGHTLY = not s["nightly"] or SWITCH_TO_NIGHTLY
-        s["nightly"] = True
-        s["cfg_ver"] = DEFAULTS["cfg_ver"]
-    # A USB stick gets a different drive letter on each PC: don't trust a dead path.
-    if not os.path.isdir(os.path.splitdrive(s["outdir"])[0] + os.sep):
-        s["outdir"] = DEFAULTS["outdir"]
-    return s
-
-
 # ---- display scaling --------------------------------------------------------
 # The interface is designed at 1100x820 "design pixels" for a 1080-line screen. These
 # helpers work out how large those should be on the screen the window is really on:
@@ -10256,10 +10087,10 @@ class App:
                   for k, val in s.items()}
         set_proxies(s.get("proxies", ""))
         set_nz_proxy(s.get("nz_proxy", ""))
-        global USE_SYSTEM_CERTS, USE_NIGHTLY
+        global USE_SYSTEM_CERTS
         USE_SYSTEM_CERTS = bool(s.get("syscerts"))
-        USE_NIGHTLY = bool(s.get("nightly"))
-        if SWITCH_TO_NIGHTLY:
+        ripper.paths.set_use_nightly(s.get("nightly"))
+        if ripper.paths.SWITCH_TO_NIGHTLY:
             self.save_settings()
         self._build()
         self._mode_changed()
@@ -13146,7 +12977,7 @@ class App:
             self.bg(lambda: install_extras(lambda t: self.q.put(("log", t))))
         if not missing:
             self.log("Ready. yt-dlp: " + tool_path("yt-dlp"))
-            if SWITCH_TO_NIGHTLY and tool_path("yt-dlp") == os.path.join(BIN_DIR, "yt-dlp" + EXE):
+            if ripper.paths.SWITCH_TO_NIGHTLY and tool_path("yt-dlp") == os.path.join(BIN_DIR, "yt-dlp" + EXE):
                 self.log("yt-dlp now uses the nightly builds by default (newest site fixes) - switching ...")
                 self.update_ytdlp(quiet=True)
             else:
@@ -13198,10 +13029,9 @@ class App:
         self.bg(work)
 
     def _nightly_changed(self):
-        global USE_NIGHTLY
-        USE_NIGHTLY = bool(self.v["nightly"].get())
+        ripper.paths.set_use_nightly(self.v["nightly"].get())
         self.save_settings()
-        self.log("yt-dlp channel: %s. Switching now ..." % ("nightly" if USE_NIGHTLY else "stable"))
+        self.log("yt-dlp channel: %s. Switching now ..." % ("nightly" if ripper.paths.USE_NIGHTLY else "stable"))
         self.update_ytdlp()
 
     def _syscerts_changed(self):
@@ -13375,7 +13205,7 @@ class App:
                 self.busy_note()
             return
         self.busy_tools = True
-        channel = "nightly" if USE_NIGHTLY else "stable"
+        channel = "nightly" if ripper.paths.USE_NIGHTLY else "stable"
 
         def work():
             try:
@@ -14753,6 +14583,13 @@ def main():
     App(root)
     root.mainloop()
     hard_exit()  # on_close already hard-exits; this covers any other mainloop exit
+
+
+# ---- the shared ripper namespace (docs/PROPOSAL-module-split.md) ------------
+# Every ripper module sees every top-level name, so the moved code keeps calling
+# helpers that live in other modules with their bare names; patching any module
+# (royalripper.X = fake or ripper.<mod>.X = fake) rebinds it everywhere.
+ripper.share(sys.modules[__name__])
 
 
 if __name__ == "__main__":
