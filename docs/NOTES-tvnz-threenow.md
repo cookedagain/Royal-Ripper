@@ -1296,3 +1296,58 @@ Gates: suite 524 OK, pyflakes clean (main + tests + 7 files), kwarg sweep 230 (m
 26 (nz), GUI smoke == all good.
 Next: step 7 ripper/jobs.py (the download job engine) - likely also takes the weather/
 receipts/decode-verify/site-status families left in main this step.
+
+
+## 12-14 (cont.): split step 7 - ripper/jobs.py green (commits 8c25dd2, 2810209)
+
+Owner check on the protected block before step 7: diffed against pre-split main
+(fc58dfd). Contiguous block (banner "Protected (Widevine) streams" -> banner
+"already-downloaded archive") was IDENTICAL except tvnz_authorize's _NZ_STREAM_HOSTS
+writer, which step 6 had made module-qualified. Reverted to the original text; main
+now binds the same list object with a module-level "from ripper.nz import
+_NZ_STREAM_HOSTS" (it is only ever mutated in place, so the original line works
+unchanged). All other protected functions (mpd_pssh_and_heights, _tvnz_licence_headers,
+tvnz_resolve, threenow_resolve, nz_resolve, nz_prot_pssh, clean_cdm_temp,
+seven_renditions) verified verbatim. New SplitGuards.test_protected_block_is_verbatim
+hashes the block (start banner to next section banner) against the recorded pre-split
+SHA-256 d7cd4ce4b85435c11a3a3844fb05b397abfffd7777dc5ca7f7453ea6f1ac4a67 - any edit to
+that region now fails the suite. Suite 525 after the new test.
+
+split step 7 (2810209): ripper/jobs.py (~1870 lines) - the download job engine:
+command-line building (build_args/aria2_args/seven_title_args/split_extra), runners
+(run_capture/run_nm3u8/run_nm3u8_captured) + progress (SmoothProgress, phase words
+PHASES/explain_row_text/nm_row_text/nm_phase), steady-speed (scheduled_rate),
+re-encoding family + hardware detect, mkvmerge muxing + SubtitleEdit conversion,
+remembered queue (QUEUE_FILE/save_queue/load_queue), subtitle check, daytime speed,
+weather-aware retries (weather_target/weather_probe/site_calm/wait_site_calm),
+download receipts, site status, decode-verify, site-changed detector (fingerprints),
+live recording, disk guard + notifications - plus the settings/engine constants the
+GUI reuses (ENC_*, GPU_VENDORS, NFO_STYLES, MIN_QUALITIES, PARALLEL, VIDEO_EXTS,
+AUDIO_WORK, SAVED_FIELDS, FILELOCK_TEXT, NET_RETRY_TEXT, SBS_REGISTERED_TEXT).
+
+Carve lesson (same family as step 4's): the weather -> live-recording span in main
+also held tvnz_authorize/_tvnz_licence_headers/tvnz_resolve/threenow_resolve/nz_resolve/
+nz_prot_pssh and _load_json/_save_json (they sit between the mkvmerge and live-recording
+banners). All moved back into main same-session: NZ keeps with the protected block,
+_load_json/_save_json beside the history section; slice crawler + DASH subs also came
+back so the hashed protected block stays verbatim (test enforces it).
+
+Lazy imports (stragglers): jobs -> mpd_pssh_and_heights, origin_of, pick_audio_track,
+probe_media, plugin_args, seven_renditions, thumb_supported, _boxes, _child, _dash_url,
+_fetch_bytes, _init_track, _keys_cache_file, _main_video_track, _mpd_tracks,
+_segment_retry_wait, _track_key_id (protected block + plugins); jobs' save_queue/
+load_queue -> _load_json/_save_json. net.proxy_for lazy read already ripper.nz (step 6).
+
+Patch retargets: 197 rr.* -> ripper.jobs.*; _patch quoted: subp x2, site_status,
+disk_free_gb x3 (dotted via the census run). SplitGuards homes tuple now includes
+ripper.nz and ripper.jobs. pick_audio_track tests kept on rr. (lives in main).
+In-test kwarg sweep threshold lowered 200 -> 100 (main now ~150 module functions;
+jobs.py swept separately by the command-line gate).
+
+Gates: suite 525 OK, pyflakes clean (main + tests + 8 ripper files), kwarg sweep
+149 (main) + 81 (jobs), GUI smoke == all good, fresh-import of ripper.jobs alone OK.
+
+Share-injection census: paths 0 (+__file__), logs 0, net 0, tools 0 (+__file__),
+sites 0, nz 0, jobs 0, royalripper 0.
+
+Next: step 8 ripper/library.py (archive, history, watch list, naming, export/import).
