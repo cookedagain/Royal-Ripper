@@ -16,7 +16,6 @@ sys.modules.setdefault("royalripper", sys.modules[__name__])
 import glob
 import json
 import os
-import platform
 import queue
 import re
 import shutil
@@ -29,7 +28,6 @@ import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 
 try:
     import tkinter as tk
@@ -46,6 +44,8 @@ import ripper.sites
 import ripper.nz
 import ripper.jobs
 import ripper.library
+import ripper.update
+import ripper.checkup
 import ripper.plugins
 ripper.MODULES.append(ripper.paths)
 ripper.MODULES.append(ripper.logs)
@@ -56,6 +56,8 @@ ripper.MODULES.append(ripper.nz)
 ripper.MODULES.append(ripper.jobs)
 ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
+ripper.MODULES.append(ripper.update)
+ripper.MODULES.append(ripper.checkup)
 from ripper.paths import (APP_NAME, IS_WIN, EXE, NO_WINDOW, BASE_DIR, BIN_DIR,
                           SETTINGS_FILE, ARCHIVE_FILE, LOG_DIR, PLUGIN_DIR,
                           BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, FRAGMENTS, GITHUB_API,
@@ -71,19 +73,18 @@ from ripper.logs import is_noisy_warning, friendly_error, mask_args, scrub
 from ripper.net import (
                           canonical_site, host_matches, url_host,
                         set_proxies, proxy_for, open_site,
-                        cert_hint, tls_args, fetch)
+                        cert_hint, tls_args)
 from ripper.tools import (tool_path, make_executable, open_path, open_url, load_engines,
                           save_engines, engine_for, suggest_site, auto_assign_engines,
-                          BAD_ENGINES, DEFAULT_ENGINES, install_extras, EXTRA_TOOLS,
+                          BAD_ENGINES, install_extras, EXTRA_TOOLS,
                           EXTRA_RETRY_FILE, install_ytdlp, install_aria2c, SETUP_TOOLS,
-                          TOOL_UPDATE_FILE, update_all_tools, remove_retired_tools,
-                          vanished_tools, is_virus_block, clean_mac_junk, sha256_of,
-                          checksum_from_sumfile, _sha_check, zip_member_parts,
-                          ensure_engines, build_exe, kill_tree, popen, APP_FILE, TK_HINT,
-                          stale_exe_note, tool_version)
+                          update_all_tools, remove_retired_tools,
+                          vanished_tools, is_virus_block, clean_mac_junk,
+                          stale_exe_note, tool_version, kill_tree, popen,
+                          APP_FILE, build_exe, TK_HINT)
 from ripper.sites import (RECIPES, recipe_for, ten_show_slug, ten_show_seasons,
                           ten_repair_episode, ten_season_episodes, ten_season_of,
-                          login_args, drop_login_configs, _sweep_login_configs,
+                          drop_login_configs, _sweep_login_configs,
                           SIGNIN_SITES, firefox_exe, chromium_exe, saved_login_usable, save_login,
                           forget_login, login_site, check_ten_login, _api_json,
                           signin_state, is_audio_page, find_feed, IVIEW_LIST,
@@ -106,6 +107,16 @@ from ripper.nz import (TVNZ_CDN, TVNZ_EV, TVNZ_EDGE, TVNZ_QUERY, TVNZ_API_USER,
 from ripper.plugins import (gh_json, plugin_args, _repo_row, fetch_catalog,
                             load_catalog_cache, parse_repo, plugin_folder,
                             extract_plugin, install_plugin, installed_plugins)
+from ripper.update import (APP_REPO, APP_REPO_URL, APP_UPDATE_DIR, INSTALL_CHECK_FILE,
+                           LAST_APP_CHECK_FILE, SHIPPED_FILES, check_app_update,
+                           prepare_app_update, migrate_old_install, headless_update,
+                           _install_check_due, install_selfcheck, export_setup,
+                           import_setup)
+if False:  # lint only: rr.<name> aliases the tests patch
+    _unused2 = (APP_REPO, INSTALL_CHECK_FILE, SHIPPED_FILES)
+from ripper.checkup import (app_checkup, checkup_report_text, issue_url,
+                            make_problem_report, show_in_folder, diagnose,
+                            needs_account_hint)
 if False:  # lint only: these are reached as rr.<name> by the tests, never by name here
     _unused = (_repo_row, plugin_folder, extract_plugin)
 
@@ -2702,52 +2713,6 @@ def fetch_dash_subs(mpd_url, mpd_text, work, log, referer, stop=None):
 # per-site engine table decides which downloader each site defaults to.
 
 # ------------------------------------------------------------ problem report
-def make_problem_report(queue_lines=(), item=None):
-    """One zip with recent logs, the latest diagnostic and system details, in the Royal Ripper
-    folder. Emails, tokens and the Windows user name are removed. Returns the zip's path.
-    item: a failed queue item - its own full log goes in first, as failed-item.txt."""
-    path = os.path.join(BASE_DIR, "RoyalRipper-problem-report-%s%s.zip" % (
-        "item-" if item else "", time.strftime("%Y%m%d-%H%M%S")))
-    info = ["%s v%s problem report - %s" % (APP_NAME, VERSION, time.strftime("%Y-%m-%d %H:%M")),
-            "System: %s" % platform.platform(),
-            "Python: %s%s" % (platform.python_version(), " (built exe)" if getattr(sys, "frozen", False) else ""),
-            "Folder: %s" % scrub(BASE_DIR), "", "Tools:"]
-    for name in ("yt-dlp", "ffmpeg", "N_m3u8DL-RE", "aria2c", "streamlink", "mkvmerge", "SubtitleEdit",
-                 "7zr"):
-        info.append("  %-12s %s" % (name, tool_version(name)))
-    settings = load_settings()
-    info += ["", "Settings:"] + ["  %s = %s" % (k, scrub(str(v))) for k, v in sorted(settings.items())]
-    info += ["", "Site engines: %s" % (load_engines() or "none"),
-             "Plugins: %s" % ([n for n, _, _ in installed_plugins()] or "none"),
-             "", "Queue:"] + ["  " + scrub(l) for l in queue_lines]
-    logs = sorted(glob.glob(os.path.join(LOG_DIR, "royalripper-*.txt")), key=os.path.getmtime)[-3:]
-    diags = sorted(glob.glob(os.path.join(LOG_DIR, "diagnostic-*.txt")), key=os.path.getmtime)[-1:]
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        if item:
-            o = {k: v for k, v in (item.get("opts") or {}).items() if k not in ("extra",)}
-            head = ["Failed item - %s v%s" % (APP_NAME, VERSION), "URL: %s" % item.get("url"),
-                    "Status: %s" % item.get("shown", item.get("status")), "Title: %s" % item.get("title", ""),
-                    "Options: %s" % json.dumps(o, sort_keys=True), "", "Everything logged for this item:", ""]
-            z.writestr("failed-item.txt", scrub("\n".join(head + list(item.get("log") or ["(nothing logged)"])) + "\n"))
-        z.writestr("system.txt", "\n".join(info) + "\n")
-        for f in logs + diags:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                z.writestr(os.path.basename(f), scrub(fh.read()))
-    return path
-
-
-def show_in_folder(path):
-    """Open the folder holding a file, with the file selected (Windows), else just the folder."""
-    if IS_WIN and os.path.exists(path):
-        try:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-            return True
-        except OSError:
-            pass
-    return open_path(os.path.dirname(path) if os.path.isfile(path) else path)
-
-
-# ------------------------------------------------------------ .nfo files and thumbnails
 def srt_sidecar_target(path, lang):
     """Where a subtitle track's .srt sidecar lives: "Show [id].en.srt" next to the file.
     An unknown/unspecified language gets the plain name - players pick "Show.srt" up too."""
@@ -2795,41 +2760,6 @@ def write_srt_sidecars(path, log=lambda t: None):
             log("Couldn't write %s%s" % (os.path.basename(target),
                                          ": " + detail[-1] if detail else " - ffmpeg wrote nothing"))
     return written
-
-
-# ------------------------------------------------------------ 1.0.8: export / import setup
-EXPORT_FILES = ("settings.json", "watchlist.json", "history.jsonl", "engines.json", "archive.txt", "queue.json")
-
-
-def export_setup(dest):
-    """Settings, watch list, history, engines and archive in one zip. Passwords (logins.dat) never."""
-    n = 0
-    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in EXPORT_FILES:
-            src = os.path.join(BASE_DIR, f)
-            if os.path.isfile(src):
-                z.write(src, f)
-                n += 1
-        z.writestr("royalripper-setup.txt", "%s v%s setup export - %s\n" % (APP_NAME, VERSION, time.strftime("%Y-%m-%d %H:%M")))
-    return n
-
-
-def import_setup(src):
-    """Restore an export_setup() zip (only the known files; the current ones are kept as .bak). -> names"""
-    done = []
-    with zipfile.ZipFile(src) as z:
-        names = {os.path.basename(n): n for n in z.namelist()}
-        if not any(f in names for f in EXPORT_FILES):
-            raise RuntimeError("that isn't a %s setup file" % APP_NAME)
-        for f in EXPORT_FILES:
-            if f in names:
-                target = os.path.join(BASE_DIR, f)
-                if os.path.exists(target):
-                    shutil.copy2(target, target + ".bak")
-                with z.open(names[f]) as r, open(target, "wb") as w:
-                    shutil.copyfileobj(r, w)
-                done.append(f)
-    return done
 
 
 def tvnz_authorize(content_id, log=lambda t: None):
@@ -3115,694 +3045,6 @@ def nz_prot_pssh(prot, url, resolve, log=lambda t: None, stop=None, sleep=time.s
             break
         (pssh, heights, text), _src = read(prot)
     return pssh, heights, text, prot
-
-
-# ------------------------------------------------------------ 1.0.8: Royal Ripper updates and bug reports on GitHub
-APP_REPO = "cookedagain/Royal-Ripper"
-APP_REPO_URL = "https://github.com/" + APP_REPO
-APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to each release
-LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
-APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
-
-
-def version_tuple(v):
-    """'v1.0.10' -> (1, 0, 10); anything that isn't a version -> ()."""
-    m = re.match(r"^\s*[vV]?(\d+(?:\.\d+)*)", v or "")
-    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
-
-
-# A checksum that ships with the same release only catches CORRUPTION (a broken upload,
-# a bad mirror): whoever can replace the release zip on GitHub could replace the checksum
-# file too. It is still worth checking - a silent bit-flip would otherwise install broken
-# code - but it isn't proof of authenticity.
-# TODO: sign releases with minisign (ship a public key constant in the app, check a
-# .minisig file next to the zip). Not implemented yet.
-def check_app_update():
-    """Ask GitHub for the newest Royal Ripper release. With 'Get beta updates' on, betas
-    (GitHub pre-releases, tagged with the plain next version number - no -beta suffix) count
-    too and the highest one wins; drafts never do. OFF, only /releases/latest is asked.
-    -> {"version", "zip", "page", "notes", "prerelease"} if it's newer than this one, else None."""
-    want_beta = bool((load_settings() or {}).get("beta_updates"))
-    if want_beta:
-        rel, best = None, ()
-        for r in gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases?per_page=20") or []:
-            if r.get("draft"):
-                continue  # a draft is the owner's staging copy; nobody else can download it
-            t = version_tuple(r.get("tag_name") or "")
-            if not t:
-                continue
-            if t > best or (t == best and rel is not None and rel.get("prerelease")
-                            and not r.get("prerelease")):  # equal version: the stable wins
-                rel, best = r, t
-        if rel is None:
-            return None
-    else:
-        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/latest")
-        if rel.get("draft") or rel.get("prerelease"):  # a proper stable is the only thing OFF offers
-            return None
-    tag = rel.get("tag_name") or ""
-    if not version_tuple(tag) or version_tuple(tag) <= version_tuple(VERSION):
-        return None
-    asset = next((a for a in rel.get("assets") or [] if re.match(APP_ASSET, a.get("name") or "", re.I)), None)
-    return {"version": tag.lstrip("vV"), "zip": asset.get("browser_download_url") if asset else None,
-            "page": rel.get("html_url") or APP_REPO_URL + "/releases/latest", "notes": rel.get("body") or "",
-            "prerelease": bool(rel.get("prerelease"))}
-
-
-# ---- app checkup: the mechanic's report, read-only ----------------------------------
-# One button that looks the whole machine over and says what it saw: the tools,
-# the sign-ins, the sites, the NZ connection, the drive, the settings file and the
-# update state. Every line carries an OK / NOTE / FIX verdict in plain words, and
-# the only write it ever makes is the one-byte probe that proves the download
-# folder takes writes. 'Check the installation' is the one that mends; this one
-# only looks. Complements 'Test all channels' (that tests the channels; this tests
-# the environment around them).
-
-CORE_CHECKUP_TOOLS = (("yt-dlp", "--version"), ("ffmpeg", "-version"),
-                      ("N_m3u8DL-RE", "--version"), ("ffprobe", "-version"))
-EXTRA_CHECKUP_TOOLS = ("aria2c", "streamlink", "mkvmerge", "SubtitleEdit", "7zr")
-
-
-def _probe_runnable(name, flag):
-    """(first line of the tool's version ask, '') when the tool is there and runs,
-    ('', 'not installed') when it isn't, ('', why) when it wouldn't run."""
-    path = tool_path(name)
-    if not path:
-        return "", "not installed"
-    try:
-        out = subprocess.run([path, flag], capture_output=True, text=True, timeout=30,
-                             encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
-        first = ((out.stdout or out.stderr or "").strip().splitlines() or [""])[0]
-        return (scrub(first[:80]), "") if first else ("", "no answer")
-    except (OSError, subprocess.SubprocessError) as e:
-        return "", str(e)
-
-
-def checkup_core_tools():
-    """yt-dlp, ffmpeg, N_m3u8DL-RE and ffprobe: present and actually runnable."""
-    missing, broken, good = [], [], []
-    for name, flag in CORE_CHECKUP_TOOLS:
-        first, err = _probe_runnable(name, flag)
-        if err == "not installed":
-            missing.append(name)
-        elif err:
-            broken.append("%s (%s)" % (name, err))
-        else:
-            good.append("%s %s" % (name, first))
-    if missing or broken:
-        parts = (["missing: %s" % ", ".join(missing)] if missing else []) + \
-                (["won't run: %s" % ", ".join(broken)] if broken else [])
-        return "FIX", "%s - Tools > 'Check the installation' mends the tools" % "; ".join(parts)
-    return "OK", "all four run: %s" % "; ".join(good)
-
-
-def checkup_extra_tools():
-    """aria2c, streamlink, mkvmerge, SubtitleEdit, 7zr: nice to have, not vital."""
-    missing, good = [], []
-    for name in EXTRA_CHECKUP_TOOLS:
-        if not tool_path(name):
-            missing.append(name)
-        else:
-            good.append("%s: %s" % (name, tool_version(name)))
-    if missing:
-        return "NOTE", "here: %s. missing: %s (their jobs fall back to the built-ins where one exists)" % (
-            "; ".join(good) or "nothing", ", ".join(missing))
-    return "OK", "all five are here: %s" % "; ".join(good)
-
-
-def checkup_signins():
-    """The sign-in sites, with the one checker the sign-in dialogs all share."""
-    pref = (load_settings() or {}).get("signin_browser") or None
-    states, good = [], 0
-    for name, _url, domain in SIGNIN_SITES:
-        if domain == "10.com.au":  # email + password, not browser cookies
-            if saved_login_usable(domain):
-                good += 1
-                states.append("10: email + password saved on this PC")
-            else:
-                states.append("10: no saved sign-in (a session one may still work)")
-            continue
-        browser, state = signin_state(domain, pref)
-        if state == "ready":
-            good += 1
-            words = "saved tokens" if browser == "tvnz" else BROWSER_LABEL.get(browser, browser)
-            if browser == "tvnz":
-                left = tvnz_signin_expires_text()
-                if left:
-                    words += ", runs out in %s" % left
-                    if "day" not in left:
-                        words += " - sign in again to refresh it"
-            states.append("%s: signed in (%s)" % (name, words))
-        elif name == "9Now" and state in ("visited", "no", "noprofile"):
-            good += 1
-            states.append("9Now: downloads work without signing in")
-        else:
-            states.append("%s: not signed in" % name)
-    verdict = "OK" if good == len(SIGNIN_SITES) else "NOTE"
-    return verdict, "%d of %d signed in - %s" % (good, len(SIGNIN_SITES), "; ".join(states))
-
-
-def checkup_sites():
-    """The services' own servers, by the same polite probes the site status uses."""
-    words, rough = [], []
-    for target in STATUS_TARGETS:
-        verdict, detail = site_status(target)
-        words.append("%s: %s" % (target[0], detail))
-        if verdict != "fine":
-            rough.append(target[0])
-    if rough:
-        return "NOTE", "%s - nothing to fix on your side, wait it out. %s" % (
-            " and ".join(rough), "; ".join(words))
-    return "OK", "all %d answering fine" % len(STATUS_TARGETS)
-
-
-def checkup_nz():
-    """The NZ connection, by the plain-English verdict the NZ recipes use."""
-    words = nz_connection_test()
-    if "works:" in words:
-        return "OK", words
-    if "didn't work" in words:
-        return "FIX", words
-    return "NOTE", words  # none set, or answering from the wrong country
-
-
-def checkup_disk():
-    """Room on the drive the downloads land on, against the free-space minimum."""
-    o = load_settings() or {}
-    outdir = o.get("outdir") or ""
-    free = disk_free_gb(outdir)
-    if free is None:
-        return "NOTE", "couldn't measure the drive under %s" % (outdir or "the download folder")
-    minimum = float(o.get("min_free_gb") or 0)
-    if minimum and free < minimum:
-        return ("FIX", "%.1f GB free, under the %g GB minimum (Settings > General) - downloads "
-                       "wait until there's room" % (free, minimum))
-    if minimum and free < 2 * minimum:
-        return "NOTE", "%.1f GB free - getting close to the %g GB minimum" % (free, minimum)
-    return "OK", "%.1f GB free under %s" % (free, outdir or "the download folder")
-
-
-def checkup_writable():
-    """The download folder actually takes a file (and tidies its own probe away)."""
-    outdir = (load_settings() or {}).get("outdir") or ""
-    if outdir and not os.path.isdir(outdir):
-        return "FIX", "%s doesn't exist (Settings > General)" % outdir
-    probe = os.path.join(outdir or ".", ".rr-checkup-%d.tmp" % os.getpid())
-    try:
-        with open(probe, "w") as f:
-            f.write("x")
-        os.remove(probe)
-    except OSError as e:
-        return "FIX", "writes didn't land (%s) - check the folder's permissions" % e
-    return "OK", "takes writes"
-
-
-def checkup_settings_file():
-    """The settings file still reads (the app runs on defaults when it doesn't)."""
-    if not os.path.isfile(SETTINGS_FILE):
-        return "OK", "no settings file yet - the defaults are in use"
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            json.load(f)
-    except (OSError, ValueError) as e:
-        return ("FIX", "settings.json didn't read (%s) - the app is running on its defaults; "
-                       "fix or rename the file to keep your settings" % e)
-    return "OK", "it reads"
-
-
-def checkup_updates():
-    """The app's own version against GitHub, and the tools' update check age."""
-    words, verdict = [], "OK"
-    try:
-        upd = check_app_update()
-        if upd:
-            verdict = "NOTE"
-            words.append("Royal Ripper v%s is out - Tools > 'Check for a %s update'"
-                         % (upd["version"], APP_NAME))
-        else:
-            words.append("the app is up to date (v%s)" % VERSION)
-    except Exception as e:
-        verdict = "NOTE"
-        words.append("couldn't ask GitHub about app updates (%s)" % e)
-    if (load_settings() or {}).get("running_beta"):
-        words.append("you're running a beta (v%s)" % VERSION)
-    days = stamp_age(TOOL_UPDATE_FILE)
-    if days == float("inf"):
-        words.append("the tools have never been update-checked yet")
-    elif days > 60 * 86400:
-        verdict = "NOTE"
-        words.append("the tools haven't been update-checked in %d days (Tools > 'Update all the "
-                     "other tools now')" % int(days // 86400))
-    return verdict, "; ".join(words)
-
-
-def default_checkup_checks():
-    """The mechanic's list: (title, check) pairs, each an existing function the app
-    already trusts. The order here is the report's order."""
-    return (
-        ("The download tools", checkup_core_tools),
-        ("The optional tools", checkup_extra_tools),
-        ("The sign-ins", checkup_signins),
-        ("The sites", checkup_sites),
-        ("The NZ connection", checkup_nz),
-        ("Room on the drive", checkup_disk),
-        ("The download folder", checkup_writable),
-        ("The settings file", checkup_settings_file),
-        ("Updates", checkup_updates),
-    )
-
-
-def app_checkup(checks=None):
-    """Run the checks, read-only. -> [(verdict, title, words)] with verdict one of
-    OK / NOTE / FIX. A check that raises answers FIX with the error named rather
-    than letting one bad probe sink the report."""
-    out = []
-    for title, fn in (checks if checks is not None else default_checkup_checks()):
-        try:
-            verdict, words = fn()
-        except Exception as e:
-            verdict, words = "FIX", "the check itself didn't run (%s)" % e
-        out.append((verdict, title, words))
-    return out
-
-
-def checkup_report_text(lines):
-    """The checkup as copyable text, scrubbed like a problem report - no emails,
-    tokens or the Windows user name ever ride along."""
-    return "\n".join(scrub("%-4s  %s: %s" % (v, t, w)) for v, t, w in lines)
-
-
-def _bat_path(p):
-    return p.replace("%", "%%")  # a % in a folder name would otherwise be read as a variable
-
-
-def prepare_app_update(info, log=print):
-    """Download and unpack a release, then write the script that installs it once this window
-    has closed: it waits for Royal Ripper to exit, copies the new files over the app folder
-    (settings, archive, downloads and tools aren't in the zip, so they're kept) and runs
-    "Update RoyalRipper.bat", which tidies old files, rebuilds the exe if used and restarts.
-    Windows only. -> path of the script to start."""
-    if not info.get("zip"):
-        raise RuntimeError("this release has no Royal Ripper zip attached")
-    shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)
-    os.makedirs(APP_UPDATE_DIR)
-    zpath = os.path.join(APP_UPDATE_DIR, "release.zip")
-    log("Downloading Royal Ripper v%s ..." % info["version"])
-    fetch(info["zip"], zpath, log)
-    want = checksum_from_sumfile(info["zip"].rsplit("/", 1)[0] + "/SHA256SUMS.txt",
-                                 os.path.basename(info["zip"]))
-    if not want:
-        raise RuntimeError("This release has no checksum, so it wasn't installed. Download it "
-                           "by hand from %s if you trust it." % (APP_REPO_URL + "/releases/latest"))
-    _sha_check(sha256_of(zpath), want, "the update zip")
-    log("  The update zip is SHA-256 verified against the release's checksum file.")
-    unpacked = os.path.join(APP_UPDATE_DIR, "new")
-    with zipfile.ZipFile(zpath) as z:
-        for n in z.namelist():
-            if zip_member_parts(n) is None:  # never write outside the folder
-                raise RuntimeError("the release zip has an unsafe path in it: %s" % n)
-        z.extractall(unpacked)
-    found = glob.glob(os.path.join(unpacked, "royalripper.py")) + glob.glob(os.path.join(unpacked, "*", "royalripper.py"))
-    if not found:
-        raise RuntimeError("royalripper.py isn't in the release zip")
-    src = os.path.dirname(found[0])
-    with open(found[0], encoding="utf-8") as f:
-        m = re.search(r'^VERSION = "([\d.]+)"', f.read(), re.M)
-    if not m or version_tuple(m.group(1)) <= version_tuple(VERSION):
-        raise RuntimeError("the downloaded zip isn't newer than this version")
-    pids = {os.getpid()}
-    if getattr(sys, "frozen", False):
-        pids.add(os.getppid())  # a one-file exe runs as two processes; the outer one holds the exe open
-    wait = "".join(':wait%d\r\ntasklist /fi "PID eq %d" 2>nul | find " %d " >nul\r\n'
-                   'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait%d)\r\n' % (p, p, p, p) for p in pids)
-    script = os.path.join(APP_UPDATE_DIR, "install-update.bat")
-    with open(script, "w", newline="") as f:
-        f.write("@echo off\r\ntitle %s update to v%s\r\necho Installing %s v%s - waiting for %s to close ...\r\n"
-                % (APP_NAME, info["version"], APP_NAME, info["version"], APP_NAME) + wait +
-                'robocopy "%s" "%s" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul\r\n'
-                "if errorlevel 8 goto failed\r\n"
-                'cd /d "%s"\r\n'
-                'start "" cmd /c call "%s"\r\n'
-                "exit /b 0\r\n"
-                ":failed\r\n"
-                "echo.\r\necho Couldn't copy the new files into the %s folder (is a file open somewhere?).\r\n"
-                "echo Your settings and downloads are untouched. Get the zip from the releases page instead:\r\n"
-                "echo %s/releases/latest\r\npause\r\nexit /b 1\r\n"
-                % (_bat_path(src), _bat_path(BASE_DIR), _bat_path(BASE_DIR),
-                   _bat_path(os.path.join(BASE_DIR, "Update RoyalRipper.bat")), APP_NAME, APP_REPO_URL))
-    return script
-
-
-def issue_url(report_path, item=None):
-    """A new-issue page on GitHub with the basics filled in; the report zip is attached by hand."""
-    if item:
-        title = "Download failed: %s" % scrub(str(item.get("title") or item.get("url") or ""))[:90]
-        what = ["**Link:** %s" % scrub(str(item.get("url") or "")),
-                "**Status:** %s" % scrub(str(item.get("shown") or item.get("status") or ""))]
-    else:
-        title = "Problem: (describe it in a few words)"
-        what = []
-    body = "\n".join(
-        ["**What happened:**", "", "(what you did, what you expected, what you got instead)", ""] + what +
-        ["", "**Version:** %s v%s%s" % (APP_NAME, VERSION, " (exe)" if getattr(sys, "frozen", False) else ""),
-         "**System:** %s" % platform.platform(), "",
-         "**Report:** drag `%s` from the folder that just opened into this box." % os.path.basename(report_path)])
-    return APP_REPO_URL + "/issues/new?" + urllib.parse.urlencode({"title": title, "body": body[:6000]})
-
-
-# ------------------------------------------------------------ app updates and migration
-OLD_NAMES = ("the Rip Pack", "MediaRipper")
-
-
-def migrate_old_install(log=print):
-    """First start: copy settings, archive, engines and tools from an old the Rip Pack or MediaRipper folder
-    next to this one, so nothing has to be set up or downloaded again. -> list of what was copied"""
-    if os.path.isfile(SETTINGS_FILE):
-        return []
-    parent = os.path.dirname(BASE_DIR)
-    try:
-        candidates = [os.path.join(parent, d) for d in os.listdir(parent)
-                      if d.lower().startswith(tuple(n.lower() for n in OLD_NAMES))]
-    except OSError:
-        return []
-    candidates = [c for c in candidates if os.path.isfile(os.path.join(c, "settings.json"))
-                  and os.path.abspath(c) != os.path.abspath(BASE_DIR)]
-    if not candidates:
-        return []
-    old = max(candidates, key=lambda c: os.path.getmtime(os.path.join(c, "settings.json")))
-    copied = []
-    for name in ("settings.json", "archive.txt", "engines.json", "history.jsonl", "watchlist.json",
-                 "queue.json", "logins.dat"):
-        src = os.path.join(old, name)
-        if os.path.isfile(src) and not os.path.exists(os.path.join(BASE_DIR, name)):
-            shutil.copy2(src, os.path.join(BASE_DIR, name))
-            copied.append(name)
-    os.makedirs(BIN_DIR, exist_ok=True)
-    for tool in ("yt-dlp", "ffmpeg", "ffprobe", "N_m3u8DL-RE", "aria2c"):
-        src = os.path.join(old, "bin", tool + EXE)
-        if os.path.isfile(src) and not os.path.exists(os.path.join(BIN_DIR, tool + EXE)):
-            shutil.copy2(src, os.path.join(BIN_DIR, tool + EXE))
-            copied.append(tool)
-    for folder in ("engines", "streamlink"):
-        src = os.path.join(old, "bin", folder)
-        if os.path.isdir(src) and not os.path.exists(os.path.join(BIN_DIR, folder)):
-            shutil.copytree(src, os.path.join(BIN_DIR, folder))
-            copied.append(folder)
-    if copied:
-        log("Brought across from %s: %s" % (os.path.basename(old), ", ".join(copied)))
-    return copied
-
-
-def headless_update(full=False, log=print):
-    """Update.bat: fetch missing tools, update yt-dlp, and (full) reinstall every helper tool."""
-    os.makedirs(BIN_DIR, exist_ok=True)
-    remove_retired_tools(log)
-    migrate_old_install(log)
-    if _install_check_due():
-        log("Checking the installation (first run of v%s) ..." % VERSION)
-        try:
-            install_selfcheck(log)
-        except Exception as e:
-            log("The install check couldn't finish: %s" % e)
-    s = load_settings()
-    ripper.paths.set_use_nightly(s.get("nightly"))
-    ripper.net.set_use_system_certs(s.get("syscerts"))
-    for label, name, fn in SETUP_TOOLS:
-        if name == "yt-dlp" or (tool_path(name) and not full):
-            continue
-        try:
-            getattr(ripper.tools, fn)(log)
-        except Exception as e:
-            log("Couldn't get %s: %s" % (label, e))
-    try:
-        ensure_engines(log)
-    except Exception as e:
-        log("Couldn't get the site engines: %s" % e)
-    exe = tool_path("yt-dlp")
-    try:
-        if not exe:
-            install_ytdlp(log)
-        else:
-            log("Updating yt-dlp (%s) ..." % ("nightly" if ripper.paths.USE_NIGHTLY else "stable"))
-            cmd = [exe, "--update-to", "nightly" if ripper.paths.USE_NIGHTLY else "stable"]
-            r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace")
-            text = (r.stdout + r.stderr).strip()
-            if r.returncode != 0 and "CERTIFICATE_VERIFY_FAILED" in text and not ripper.net.USE_SYSTEM_CERTS:
-                log("Security check blocked (antivirus HTTPS scanning?) - retrying with Windows' certificate checks ...")
-                ripper.net.set_use_system_certs(True)
-                r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace")
-                text = (r.stdout + r.stderr).strip()
-            for line in text.splitlines()[-3:]:
-                log("  " + line)
-        write_stamp(LAST_UPDATE_FILE)
-    except Exception as e:
-        log("Couldn't update yt-dlp: %s" % e)
-    install_extras(log, force=True) if not full else None
-    if full and IS_WIN:
-        for label, name, fn in EXTRA_TOOLS:
-            try:
-                getattr(ripper.tools, fn)(log)
-            except Exception as e:
-                log("Couldn't get %s: %s" % (label, e))
-    for label, name, _ in SETUP_TOOLS + EXTRA_TOOLS:
-        log("  %-12s %s" % (label, "ok" if tool_path(name) else "MISSING"))
-
-
-# ------------------------------------------------------------ 1.1.7: install self-check
-# A botched unzip, an over-eager antivirus or a launcher left over from an older version can
-# leave an install that starts but misbehaves. On the first start of every new version (and
-# any time from Tools > Check the installation) the app looks the install over and repairs
-# what it can, so an update that went sideways fixes itself instead of misbehaving.
-
-INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
-BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
-APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
-# Files the release zip puts on disk; a missing or empty one means the install is broken.
-# (The AV-fix script ships beside the zip as a release asset: its Defender commands tripped
-# one antivirus's own heuristic when it rode inside the archive.)
-SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat",
-                 "bin/yt-dlp-plugins/sbsfix2026/source.json",
-                 "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
-def _install_check_due():
-    return _load_json(INSTALL_CHECK_FILE, {}).get("last") != VERSION
-
-
-def _restore_bat(name, log, base):
-    """Replace a launcher that's older than the app (or gone) with this version's own,
-    downloaded from this release's tag. -> True if the launcher is now current."""
-    url = "https://raw.githubusercontent.com/%s/v%s/%s" % (APP_REPO, VERSION,
-                                                           name.replace(" ", "%20"))
-    tmp = os.path.join(base, name + ".new")
-    try:
-        fetch(url, tmp, log)
-        with open(tmp, encoding="utf-8", errors="replace") as f:
-            m = BAT_MARKER_RE.search(f.read())
-        if not m or version_tuple(m.group(1)) != version_tuple(VERSION):
-            raise RuntimeError("it isn't the v%s launcher" % VERSION)
-        try:
-            os.replace(os.path.join(base, name), os.path.join(base, name + ".bak"))
-            log("  %s was from an older version - replaced it (the old one is %s)."
-                % (name, name + ".bak"))
-        except OSError:
-            log("  %s was missing - restored it from the release." % name)
-        os.replace(tmp, os.path.join(base, name))
-        return True
-    except Exception as e:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        log("  couldn't replace %s: %s" % (name, e))
-        return False
-
-
-def _restore_shipped(missing, log, base):
-    """Re-fetch files that ship in the release zip (the SBS plugin, launchers)
-    from this version's own release, SHA-verified the same way an update is."""
-    try:
-        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/tags/v" + VERSION)
-        assets = {a.get("name") or "": a.get("browser_download_url") or ""
-                  for a in rel.get("assets") or []}
-        zip_url = next((u for n, u in assets.items() if re.match(APP_ASSET, n, re.I)), "")
-    except Exception as e:
-        log("  couldn't reach the v%s release to restore them: %s" % (VERSION, e))
-        return
-    if not zip_url:
-        log("  the v%s release has no zip attached, so they can't be restored automatically."
-            % VERSION)
-        return
-    work = os.path.join(APP_UPDATE_DIR, "selfcheck")
-    shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(work)
-    zpath = os.path.join(work, "release.zip")
-    try:
-        log("  fetching the v%s release zip to restore them ..." % VERSION)
-        fetch(zip_url, zpath, log)
-        want = checksum_from_sumfile(assets.get("SHA256SUMS.txt", ""), os.path.basename(zip_url))
-        if want:
-            _sha_check(sha256_of(zpath), want, "the release zip")
-        with zipfile.ZipFile(zpath) as z:
-            names = z.namelist()
-            for rel_path in missing:
-                member = "RoyalRipper/" + rel_path
-                if member not in names:
-                    cand = [n for n in names if n.replace("\\", "/").endswith("/" + rel_path)]
-                    if not cand:
-                        log("  %s isn't in the release zip - skipping it." % rel_path)
-                        continue
-                    member = cand[0]
-                dest = os.path.join(base, *rel_path.split("/"))
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with z.open(member) as src, open(dest, "wb") as out:
-                    shutil.copyfileobj(src, out)
-                log("  restored %s from the release zip." % rel_path)
-    except Exception as e:
-        log("  couldn't restore the missing files: %s" % e)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-
-
-def install_selfcheck(log=lambda t: None, base=None):
-    """Look the installation over and fix what a botched unzip, an antivirus or an old
-    launcher leaves behind. -> the list of things it found and did."""
-    base = base or BASE_DIR
-    found = []
-
-    def note(t):
-        found.append(t)
-        log(t)
-
-    if not IS_WIN:
-        return found
-
-    # state files a half-finished save left unparseable: keep the old bytes, start fresh
-    for fname, label in (("settings.json", "Settings"), ("queue.json", "The queue"),
-                         ("engines.json", "The engine list")):
-        path = os.path.join(base, fname)
-        try:
-            # utf-8-sig like _load_json: a BOM from an outside editor or PowerShell
-            # must not make a perfectly good file look broken
-            with open(path, encoding="utf-8-sig") as f:
-                json.load(f)
-            continue
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            pass
-        try:
-            os.replace(path, path + ".broken")
-            note("%s didn't parse any more - kept it as %s and starting a fresh one."
-                 % (label, fname + ".broken"))
-        except OSError:
-            note("%s didn't parse any more, but the file couldn't be moved aside." % label)
-
-    # 0-byte tool stubs: an empty file makes every later check believe the tool is there
-    for _label, name, _fn in SETUP_TOOLS + EXTRA_TOOLS:
-        stub = os.path.join(base, "bin", name + EXE)
-        try:
-            if os.path.isfile(stub) and os.path.getsize(stub) == 0:
-                os.remove(stub)
-                note("%s was a 0-byte stub - deleted, so it gets downloaded again." % name)
-        except OSError:
-            pass
-
-    def shipped_ok(rel):
-        p = os.path.join(base, *rel.split("/"))
-        try:
-            return os.path.isfile(p) and os.path.getsize(p) > 0
-        except OSError:
-            return False
-
-    stale, missing = [], []
-    for bat in APP_BATS:
-        if not shipped_ok(bat):
-            missing.append(bat)
-            continue
-        with open(os.path.join(base, bat), encoding="utf-8", errors="replace") as f:
-            m = BAT_MARKER_RE.search(f.read())
-        v = m.group(1) if m else ""
-        if not v or version_tuple(v) < version_tuple(VERSION):
-            stale.append(bat)
-    missing += [f for f in SHIPPED_FILES if f not in APP_BATS and not shipped_ok(f)]
-
-    if stale or missing:
-        note("The installation needed attention:")
-        for bat in sorted(set(stale) | {b for b in missing if b in APP_BATS}):
-            if _restore_bat(bat, log, base):
-                missing = [f for f in missing if f != bat]
-        if missing:
-            _restore_shipped(missing, log, base)
-        still = [f for f in SHIPPED_FILES if not shipped_ok(f)]
-        if still:
-            note("  still missing: %s - unzip the release zip over the folder to replace them."
-                 % ", ".join(still))
-    if not found:
-        log("The installation looks complete (v%s)." % VERSION)
-
-    # the engine list is gone (fresh install or just reset): put the default site->engine
-    # mapping back. The map is just names - whether each engine file actually exists is
-    # checked when it's used, so this must happen even when nothing is downloaded yet
-    # (a later download or a hand-supplied exe then gets picked up).
-    if not os.path.isfile(os.path.join(base, "engines.json")):
-        try:
-            with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
-                json.dump(DEFAULT_ENGINES, f, indent=2, sort_keys=True)
-            if DEFAULT_ENGINES:
-                log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
-        except OSError:
-            pass
-
-    try:
-        ensure_engines(log, engines_dir=os.path.join(base, "bin", "engines"))
-    except Exception as e:
-        note("  the site engines couldn't be set up: %s" % e)
-
-    _save_json(INSTALL_CHECK_FILE, {"last": VERSION})
-    return found
-
-def diagnose(ytdlp, url, o, login, log):
-    """List what a URL offers (formats, protection flags, subtitles) without downloading. Saves a report."""
-    eng = engine_for(url)
-    if eng:
-        ytdlp = eng[1]
-        log("Using engine %s for %s" % (os.path.basename(eng[1]), eng[0]))
-    a = [ytdlp, "--ignore-config", "--no-colors", "--encoding", "utf-8", "-v", "-F", "--list-subs"] + tls_args() + plugin_args(ytdlp) + [
-         "--yes-playlist" if o["playlist"] else "--no-playlist", "--playlist-items", "1"]
-    if o["cookies"] != "None":
-        a += ["--cookies-from-browser", o["cookies"]]
-    if login and login[0]:
-        a += login_args(login[0], login[1])
-    a += ["--", url]
-    lines = ["%s v%s diagnostic   %s" % (APP_NAME, VERSION, time.strftime("%Y-%m-%d %H:%M")),
-             "URL: " + url,
-             "Engine: " + (os.path.basename(eng[1]) if eng else "standard yt-dlp"),
-             "Options: mode=%s quality=%s container=%s compat=%s subs=%s cookies=%s login=%s" % (
-                 o["mode"], o["quality"], o["container"], o["compat"], o["subs"], o["cookies"],
-                 "yes" if login and login[0] else "no"), ""]
-    p = popen(a)
-    for raw in p.stdout:
-        line = scrub(raw.rstrip())
-        lines.append(line)
-        log(line)
-    lines.append("\nexit code %s" % p.wait())
-    os.makedirs(LOG_DIR, exist_ok=True)
-    path = os.path.join(LOG_DIR, "diagnostic-%s.txt" % time.strftime("%Y%m%d-%H%M%S"))
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    return path
-
-
-def needs_account_hint(url, o, login):
-    """A hint for sites that only work signed in, when no sign-in method is selected."""
-    if "sbs.com.au" in url.lower() and o["cookies"] == "None" and not (login and login[0]):
-        return ("Note: SBS On Demand needs a signed-in account. Sign in to SBS in your browser and pick "
-                "that browser under 'Browser cookies' (Firefox is the most reliable), or use "
-                "Tools > Site login. After one successful run the session is remembered on this PC.")
-    if "tvnz.co.nz" in url.lower() and tvnz_signin_state() != "ready":
-        return ("Note: TVNZ+ needs a one-time sign-in. Use 'Sign in to a site' > TVNZ+: open the site "
-                "in Firefox, Edge or Chrome, sign in with the code TVNZ emails you, close the browser, "
-                "press Check. It also needs your own NZ connection (Tools > 'Per-site proxies ...').")
-    return None
 
 
 def parse_progress(line):

@@ -637,7 +637,8 @@ class SplitGuards(unittest.TestCase):
             if callable(val) and not isinstance(val, type):
                 homes = ("royalripper", "__main__") + tuple(
                     "ripper." + m for m in ("paths", "logs", "net", "tools", "sites", "nz",
-                                            "jobs", "library", "plugins"))
+                                            "jobs", "library", "plugins",
+                                            "update", "checkup"))
                 self.assertIn(getattr(val, "__module__", ""), homes,
                               "rr.%s is a re-export now - patch ripper.<module>.%s" % (name, name))
 

@@ -1,0 +1,465 @@
+"""Royal Ripper's self-update and install care: the release check (with the
+beta channel), the download/verify/prepare step and the restart script, the
+old-install migration, the headless Update.bat path, the install self-check,
+and the setup export/import."""
+import os
+import re
+import shutil
+import subprocess
+import glob
+import json
+import sys
+import time
+import zipfile
+
+import ripper.net
+import ripper.paths
+from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, EXE, GITHUB_API, IS_WIN,
+                          LAST_UPDATE_FILE, SETTINGS_FILE, VERSION, _load_json,
+                          _save_json, load_settings)
+from ripper.net import fetch, tls_args
+from ripper.plugins import gh_json
+from ripper.library import write_stamp
+from ripper.tools import (DEFAULT_ENGINES, EXTRA_TOOLS, SETUP_TOOLS, _sha_check,
+                          checksum_from_sumfile, ensure_engines, install_extras,
+                          install_ytdlp, remove_retired_tools, sha256_of,
+                          tool_path, zip_member_parts)
+
+
+# ------------------------------------------------------------ 1.0.8: export / import setup
+EXPORT_FILES = ("settings.json", "watchlist.json", "history.jsonl", "engines.json", "archive.txt", "queue.json")
+
+
+def export_setup(dest):
+    """Settings, watch list, history, engines and archive in one zip. Passwords (logins.dat) never."""
+    n = 0
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in EXPORT_FILES:
+            src = os.path.join(BASE_DIR, f)
+            if os.path.isfile(src):
+                z.write(src, f)
+                n += 1
+        z.writestr("royalripper-setup.txt", "%s v%s setup export - %s\n" % (APP_NAME, VERSION, time.strftime("%Y-%m-%d %H:%M")))
+    return n
+
+
+def import_setup(src):
+    """Restore an export_setup() zip (only the known files; the current ones are kept as .bak). -> names"""
+    done = []
+    with zipfile.ZipFile(src) as z:
+        names = {os.path.basename(n): n for n in z.namelist()}
+        if not any(f in names for f in EXPORT_FILES):
+            raise RuntimeError("that isn't a %s setup file" % APP_NAME)
+        for f in EXPORT_FILES:
+            if f in names:
+                target = os.path.join(BASE_DIR, f)
+                if os.path.exists(target):
+                    shutil.copy2(target, target + ".bak")
+                with z.open(names[f]) as r, open(target, "wb") as w:
+                    shutil.copyfileobj(r, w)
+                done.append(f)
+    return done
+
+
+# ------------------------------------------------------------ 1.0.8: Royal Ripper updates and bug reports on GitHub
+APP_REPO = "cookedagain/Royal-Ripper"
+APP_REPO_URL = "https://github.com/" + APP_REPO
+APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to each release
+LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
+APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
+
+
+def version_tuple(v):
+    """'v1.0.10' -> (1, 0, 10); anything that isn't a version -> ()."""
+    m = re.match(r"^\s*[vV]?(\d+(?:\.\d+)*)", v or "")
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+# A checksum that ships with the same release only catches CORRUPTION (a broken upload,
+# a bad mirror): whoever can replace the release zip on GitHub could replace the checksum
+# file too. It is still worth checking - a silent bit-flip would otherwise install broken
+# code - but it isn't proof of authenticity.
+# TODO: sign releases with minisign (ship a public key constant in the app, check a
+# .minisig file next to the zip). Not implemented yet.
+def check_app_update():
+    """Ask GitHub for the newest Royal Ripper release. With 'Get beta updates' on, betas
+    (GitHub pre-releases, tagged with the plain next version number - no -beta suffix) count
+    too and the highest one wins; drafts never do. OFF, only /releases/latest is asked.
+    -> {"version", "zip", "page", "notes", "prerelease"} if it's newer than this one, else None."""
+    want_beta = bool((load_settings() or {}).get("beta_updates"))
+    if want_beta:
+        rel, best = None, ()
+        for r in gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases?per_page=20") or []:
+            if r.get("draft"):
+                continue  # a draft is the owner's staging copy; nobody else can download it
+            t = version_tuple(r.get("tag_name") or "")
+            if not t:
+                continue
+            if t > best or (t == best and rel is not None and rel.get("prerelease")
+                            and not r.get("prerelease")):  # equal version: the stable wins
+                rel, best = r, t
+        if rel is None:
+            return None
+    else:
+        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/latest")
+        if rel.get("draft") or rel.get("prerelease"):  # a proper stable is the only thing OFF offers
+            return None
+    tag = rel.get("tag_name") or ""
+    if not version_tuple(tag) or version_tuple(tag) <= version_tuple(VERSION):
+        return None
+    asset = next((a for a in rel.get("assets") or [] if re.match(APP_ASSET, a.get("name") or "", re.I)), None)
+    return {"version": tag.lstrip("vV"), "zip": asset.get("browser_download_url") if asset else None,
+            "page": rel.get("html_url") or APP_REPO_URL + "/releases/latest", "notes": rel.get("body") or "",
+            "prerelease": bool(rel.get("prerelease"))}
+
+
+def _bat_path(p):
+    return p.replace("%", "%%")  # a % in a folder name would otherwise be read as a variable
+
+
+def prepare_app_update(info, log=print):
+    """Download and unpack a release, then write the script that installs it once this window
+    has closed: it waits for Royal Ripper to exit, copies the new files over the app folder
+    (settings, archive, downloads and tools aren't in the zip, so they're kept) and runs
+    "Update RoyalRipper.bat", which tidies old files, rebuilds the exe if used and restarts.
+    Windows only. -> path of the script to start."""
+    if not info.get("zip"):
+        raise RuntimeError("this release has no Royal Ripper zip attached")
+    shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)
+    os.makedirs(APP_UPDATE_DIR)
+    zpath = os.path.join(APP_UPDATE_DIR, "release.zip")
+    log("Downloading Royal Ripper v%s ..." % info["version"])
+    fetch(info["zip"], zpath, log)
+    want = checksum_from_sumfile(info["zip"].rsplit("/", 1)[0] + "/SHA256SUMS.txt",
+                                 os.path.basename(info["zip"]))
+    if not want:
+        raise RuntimeError("This release has no checksum, so it wasn't installed. Download it "
+                           "by hand from %s if you trust it." % (APP_REPO_URL + "/releases/latest"))
+    _sha_check(sha256_of(zpath), want, "the update zip")
+    log("  The update zip is SHA-256 verified against the release's checksum file.")
+    unpacked = os.path.join(APP_UPDATE_DIR, "new")
+    with zipfile.ZipFile(zpath) as z:
+        for n in z.namelist():
+            if zip_member_parts(n) is None:  # never write outside the folder
+                raise RuntimeError("the release zip has an unsafe path in it: %s" % n)
+        z.extractall(unpacked)
+    found = glob.glob(os.path.join(unpacked, "royalripper.py")) + glob.glob(os.path.join(unpacked, "*", "royalripper.py"))
+    if not found:
+        raise RuntimeError("royalripper.py isn't in the release zip")
+    src = os.path.dirname(found[0])
+    with open(found[0], encoding="utf-8") as f:
+        m = re.search(r'^VERSION = "([\d.]+)"', f.read(), re.M)
+    if not m or version_tuple(m.group(1)) <= version_tuple(VERSION):
+        raise RuntimeError("the downloaded zip isn't newer than this version")
+    pids = {os.getpid()}
+    if getattr(sys, "frozen", False):
+        pids.add(os.getppid())  # a one-file exe runs as two processes; the outer one holds the exe open
+    wait = "".join(':wait%d\r\ntasklist /fi "PID eq %d" 2>nul | find " %d " >nul\r\n'
+                   'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait%d)\r\n' % (p, p, p, p) for p in pids)
+    script = os.path.join(APP_UPDATE_DIR, "install-update.bat")
+    with open(script, "w", newline="") as f:
+        f.write("@echo off\r\ntitle %s update to v%s\r\necho Installing %s v%s - waiting for %s to close ...\r\n"
+                % (APP_NAME, info["version"], APP_NAME, info["version"], APP_NAME) + wait +
+                'robocopy "%s" "%s" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul\r\n'
+                "if errorlevel 8 goto failed\r\n"
+                'cd /d "%s"\r\n'
+                'start "" cmd /c call "%s"\r\n'
+                "exit /b 0\r\n"
+                ":failed\r\n"
+                "echo.\r\necho Couldn't copy the new files into the %s folder (is a file open somewhere?).\r\n"
+                "echo Your settings and downloads are untouched. Get the zip from the releases page instead:\r\n"
+                "echo %s/releases/latest\r\npause\r\nexit /b 1\r\n"
+                % (_bat_path(src), _bat_path(BASE_DIR), _bat_path(BASE_DIR),
+                   _bat_path(os.path.join(BASE_DIR, "Update RoyalRipper.bat")), APP_NAME, APP_REPO_URL))
+    return script
+
+
+# ------------------------------------------------------------ app updates and migration
+OLD_NAMES = ("the Rip Pack", "MediaRipper")
+
+
+def migrate_old_install(log=print):
+    """First start: copy settings, archive, engines and tools from an old the Rip Pack or MediaRipper folder
+    next to this one, so nothing has to be set up or downloaded again. -> list of what was copied"""
+    if os.path.isfile(SETTINGS_FILE):
+        return []
+    parent = os.path.dirname(BASE_DIR)
+    try:
+        candidates = [os.path.join(parent, d) for d in os.listdir(parent)
+                      if d.lower().startswith(tuple(n.lower() for n in OLD_NAMES))]
+    except OSError:
+        return []
+    candidates = [c for c in candidates if os.path.isfile(os.path.join(c, "settings.json"))
+                  and os.path.abspath(c) != os.path.abspath(BASE_DIR)]
+    if not candidates:
+        return []
+    old = max(candidates, key=lambda c: os.path.getmtime(os.path.join(c, "settings.json")))
+    copied = []
+    for name in ("settings.json", "archive.txt", "engines.json", "history.jsonl", "watchlist.json",
+                 "queue.json", "logins.dat"):
+        src = os.path.join(old, name)
+        if os.path.isfile(src) and not os.path.exists(os.path.join(BASE_DIR, name)):
+            shutil.copy2(src, os.path.join(BASE_DIR, name))
+            copied.append(name)
+    os.makedirs(BIN_DIR, exist_ok=True)
+    for tool in ("yt-dlp", "ffmpeg", "ffprobe", "N_m3u8DL-RE", "aria2c"):
+        src = os.path.join(old, "bin", tool + EXE)
+        if os.path.isfile(src) and not os.path.exists(os.path.join(BIN_DIR, tool + EXE)):
+            shutil.copy2(src, os.path.join(BIN_DIR, tool + EXE))
+            copied.append(tool)
+    for folder in ("engines", "streamlink"):
+        src = os.path.join(old, "bin", folder)
+        if os.path.isdir(src) and not os.path.exists(os.path.join(BIN_DIR, folder)):
+            shutil.copytree(src, os.path.join(BIN_DIR, folder))
+            copied.append(folder)
+    if copied:
+        log("Brought across from %s: %s" % (os.path.basename(old), ", ".join(copied)))
+    return copied
+
+
+def headless_update(full=False, log=print):
+    """Update.bat: fetch missing tools, update yt-dlp, and (full) reinstall every helper tool."""
+    os.makedirs(BIN_DIR, exist_ok=True)
+    remove_retired_tools(log)
+    migrate_old_install(log)
+    if _install_check_due():
+        log("Checking the installation (first run of v%s) ..." % VERSION)
+        try:
+            install_selfcheck(log)
+        except Exception as e:
+            log("The install check couldn't finish: %s" % e)
+    s = load_settings()
+    ripper.paths.set_use_nightly(s.get("nightly"))
+    ripper.net.set_use_system_certs(s.get("syscerts"))
+    for label, name, fn in SETUP_TOOLS:
+        if name == "yt-dlp" or (tool_path(name) and not full):
+            continue
+        try:
+            getattr(ripper.tools, fn)(log)
+        except Exception as e:
+            log("Couldn't get %s: %s" % (label, e))
+    try:
+        ensure_engines(log)
+    except Exception as e:
+        log("Couldn't get the site engines: %s" % e)
+    exe = tool_path("yt-dlp")
+    try:
+        if not exe:
+            install_ytdlp(log)
+        else:
+            log("Updating yt-dlp (%s) ..." % ("nightly" if ripper.paths.USE_NIGHTLY else "stable"))
+            cmd = [exe, "--update-to", "nightly" if ripper.paths.USE_NIGHTLY else "stable"]
+            r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+            text = (r.stdout + r.stderr).strip()
+            if r.returncode != 0 and "CERTIFICATE_VERIFY_FAILED" in text and not ripper.net.USE_SYSTEM_CERTS:
+                log("Security check blocked (antivirus HTTPS scanning?) - retrying with Windows' certificate checks ...")
+                ripper.net.set_use_system_certs(True)
+                r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+                text = (r.stdout + r.stderr).strip()
+            for line in text.splitlines()[-3:]:
+                log("  " + line)
+        write_stamp(LAST_UPDATE_FILE)
+    except Exception as e:
+        log("Couldn't update yt-dlp: %s" % e)
+    install_extras(log, force=True) if not full else None
+    if full and IS_WIN:
+        for label, name, fn in EXTRA_TOOLS:
+            try:
+                getattr(ripper.tools, fn)(log)
+            except Exception as e:
+                log("Couldn't get %s: %s" % (label, e))
+    for label, name, _ in SETUP_TOOLS + EXTRA_TOOLS:
+        log("  %-12s %s" % (label, "ok" if tool_path(name) else "MISSING"))
+
+
+# ------------------------------------------------------------ 1.1.7: install self-check
+# A botched unzip, an over-eager antivirus or a launcher left over from an older version can
+# leave an install that starts but misbehaves. On the first start of every new version (and
+# any time from Tools > Check the installation) the app looks the install over and repairs
+# what it can, so an update that went sideways fixes itself instead of misbehaving.
+
+INSTALL_CHECK_FILE = os.path.join(BIN_DIR, ".install-check.json")
+BAT_MARKER_RE = re.compile(r"RoyalRipper-bat-version:\s*([\d.]+)")
+APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
+# Files the release zip puts on disk; a missing or empty one means the install is broken.
+# (The AV-fix script ships beside the zip as a release asset: its Defender commands tripped
+# one antivirus's own heuristic when it rode inside the archive.)
+SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat",
+                 "bin/yt-dlp-plugins/sbsfix2026/source.json",
+                 "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
+def _install_check_due():
+    return _load_json(INSTALL_CHECK_FILE, {}).get("last") != VERSION
+
+
+def _restore_bat(name, log, base):
+    """Replace a launcher that's older than the app (or gone) with this version's own,
+    downloaded from this release's tag. -> True if the launcher is now current."""
+    url = "https://raw.githubusercontent.com/%s/v%s/%s" % (APP_REPO, VERSION,
+                                                           name.replace(" ", "%20"))
+    tmp = os.path.join(base, name + ".new")
+    try:
+        fetch(url, tmp, log)
+        with open(tmp, encoding="utf-8", errors="replace") as f:
+            m = BAT_MARKER_RE.search(f.read())
+        if not m or version_tuple(m.group(1)) != version_tuple(VERSION):
+            raise RuntimeError("it isn't the v%s launcher" % VERSION)
+        try:
+            os.replace(os.path.join(base, name), os.path.join(base, name + ".bak"))
+            log("  %s was from an older version - replaced it (the old one is %s)."
+                % (name, name + ".bak"))
+        except OSError:
+            log("  %s was missing - restored it from the release." % name)
+        os.replace(tmp, os.path.join(base, name))
+        return True
+    except Exception as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        log("  couldn't replace %s: %s" % (name, e))
+        return False
+
+
+def _restore_shipped(missing, log, base):
+    """Re-fetch files that ship in the release zip (the SBS plugin, launchers)
+    from this version's own release, SHA-verified the same way an update is."""
+    try:
+        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/tags/v" + VERSION)
+        assets = {a.get("name") or "": a.get("browser_download_url") or ""
+                  for a in rel.get("assets") or []}
+        zip_url = next((u for n, u in assets.items() if re.match(APP_ASSET, n, re.I)), "")
+    except Exception as e:
+        log("  couldn't reach the v%s release to restore them: %s" % (VERSION, e))
+        return
+    if not zip_url:
+        log("  the v%s release has no zip attached, so they can't be restored automatically."
+            % VERSION)
+        return
+    work = os.path.join(APP_UPDATE_DIR, "selfcheck")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    zpath = os.path.join(work, "release.zip")
+    try:
+        log("  fetching the v%s release zip to restore them ..." % VERSION)
+        fetch(zip_url, zpath, log)
+        want = checksum_from_sumfile(assets.get("SHA256SUMS.txt", ""), os.path.basename(zip_url))
+        if want:
+            _sha_check(sha256_of(zpath), want, "the release zip")
+        with zipfile.ZipFile(zpath) as z:
+            names = z.namelist()
+            for rel_path in missing:
+                member = "RoyalRipper/" + rel_path
+                if member not in names:
+                    cand = [n for n in names if n.replace("\\", "/").endswith("/" + rel_path)]
+                    if not cand:
+                        log("  %s isn't in the release zip - skipping it." % rel_path)
+                        continue
+                    member = cand[0]
+                dest = os.path.join(base, *rel_path.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(member) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                log("  restored %s from the release zip." % rel_path)
+    except Exception as e:
+        log("  couldn't restore the missing files: %s" % e)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def install_selfcheck(log=lambda t: None, base=None):
+    """Look the installation over and fix what a botched unzip, an antivirus or an old
+    launcher leaves behind. -> the list of things it found and did."""
+    base = base or BASE_DIR
+    found = []
+
+    def note(t):
+        found.append(t)
+        log(t)
+
+    if not IS_WIN:
+        return found
+
+    # state files a half-finished save left unparseable: keep the old bytes, start fresh
+    for fname, label in (("settings.json", "Settings"), ("queue.json", "The queue"),
+                         ("engines.json", "The engine list")):
+        path = os.path.join(base, fname)
+        try:
+            # utf-8-sig like _load_json: a BOM from an outside editor or PowerShell
+            # must not make a perfectly good file look broken
+            with open(path, encoding="utf-8-sig") as f:
+                json.load(f)
+            continue
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            pass
+        try:
+            os.replace(path, path + ".broken")
+            note("%s didn't parse any more - kept it as %s and starting a fresh one."
+                 % (label, fname + ".broken"))
+        except OSError:
+            note("%s didn't parse any more, but the file couldn't be moved aside." % label)
+
+    # 0-byte tool stubs: an empty file makes every later check believe the tool is there
+    for _label, name, _fn in SETUP_TOOLS + EXTRA_TOOLS:
+        stub = os.path.join(base, "bin", name + EXE)
+        try:
+            if os.path.isfile(stub) and os.path.getsize(stub) == 0:
+                os.remove(stub)
+                note("%s was a 0-byte stub - deleted, so it gets downloaded again." % name)
+        except OSError:
+            pass
+
+    def shipped_ok(rel):
+        p = os.path.join(base, *rel.split("/"))
+        try:
+            return os.path.isfile(p) and os.path.getsize(p) > 0
+        except OSError:
+            return False
+
+    stale, missing = [], []
+    for bat in APP_BATS:
+        if not shipped_ok(bat):
+            missing.append(bat)
+            continue
+        with open(os.path.join(base, bat), encoding="utf-8", errors="replace") as f:
+            m = BAT_MARKER_RE.search(f.read())
+        v = m.group(1) if m else ""
+        if not v or version_tuple(v) < version_tuple(VERSION):
+            stale.append(bat)
+    missing += [f for f in SHIPPED_FILES if f not in APP_BATS and not shipped_ok(f)]
+
+    if stale or missing:
+        note("The installation needed attention:")
+        for bat in sorted(set(stale) | {b for b in missing if b in APP_BATS}):
+            if _restore_bat(bat, log, base):
+                missing = [f for f in missing if f != bat]
+        if missing:
+            _restore_shipped(missing, log, base)
+        still = [f for f in SHIPPED_FILES if not shipped_ok(f)]
+        if still:
+            note("  still missing: %s - unzip the release zip over the folder to replace them."
+                 % ", ".join(still))
+    if not found:
+        log("The installation looks complete (v%s)." % VERSION)
+
+    # the engine list is gone (fresh install or just reset): put the default site->engine
+    # mapping back. The map is just names - whether each engine file actually exists is
+    # checked when it's used, so this must happen even when nothing is downloaded yet
+    # (a later download or a hand-supplied exe then gets picked up).
+    if not os.path.isfile(os.path.join(base, "engines.json")):
+        try:
+            with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
+                json.dump(DEFAULT_ENGINES, f, indent=2, sort_keys=True)
+            if DEFAULT_ENGINES:
+                log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
+        except OSError:
+            pass
+
+    try:
+        ensure_engines(log, engines_dir=os.path.join(base, "bin", "engines"))
+    except Exception as e:
+        note("  the site engines couldn't be set up: %s" % e)
+
+    _save_json(INSTALL_CHECK_FILE, {"last": VERSION})
+    return found
