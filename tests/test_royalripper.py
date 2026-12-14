@@ -34,12 +34,15 @@ def _rr_src():
     """royalripper.py's source with the gui package's sources appended (in loader
     order): the App class lives in ripper/gui/*.py since the split, so wiring
     tests that scan the app's source must see the mixin modules too."""
-    parts = [open(os.path.join(BASE, "royalripper.py"), encoding="utf-8").read()]
+    parts = []
+    with open(os.path.join(BASE, "royalripper.py"), encoding="utf-8") as f:
+        parts.append(f.read())
     for name in ("window", "queue", "dialogs", "search", "pick", "plugins",
                  "library", "updates", "__init__"):
         p = os.path.join(BASE, "ripper", "gui", name + ".py")
         if os.path.isfile(p):
-            parts.append(open(p, encoding="utf-8").read())
+            with open(p, encoding="utf-8") as f:
+                parts.append(f.read())
     return "\n".join(parts)
 sys.path.insert(0, BASE)
 
@@ -3205,6 +3208,8 @@ class AlreadyDownloadedSidecarsTests(unittest.TestCase):
             stop_flag=False, q=SimpleNamespace(put=lambda *a: None),
             log=lambda t: None, proc=None, item_lines=[], _capture=fake_capture)
         app._run_recipe = rr.App._run_recipe.__get__(app)
+        for _name in ("_recipe_prepare", "_recipe_run", "_recipe_verify", "_recipe_finish"):
+            setattr(app, _name, getattr(rr.App, _name).__get__(app, rr.App))
         app.ui = rr.App.ui.__get__(app)
         patcher = mock.patch.object(rr, "recipe_for",
                                     lambda url: ("example.com", {"name": "FakeRecipe"}))
@@ -6351,8 +6356,8 @@ class SiteChangedTests(unittest.TestCase):
         self.assertIsNone(ripper.jobs.stored_fingerprint([], {"url": "u"}, "aid-x"))  # first download
         src = _rr_src()
         self.assertIn('item["site_compare"] = None', src)  # a season page loops through here
-        self.assertIn("None if o.get(\"watch\")", src)  # watch runs keep today's skip
-        self.assertIn("new_final = os.path.join(work, os.path.basename(final))", src)
+        self.assertIn("None if st.o.get(\"watch\")", src)  # watch runs keep today's skip
+        self.assertIn("new_final = os.path.join(st.work, os.path.basename(st.final))", src)
         self.assertIn('and not item.get("site_compare")', src)  # no duplicate archive line
 
 
@@ -6409,7 +6414,7 @@ class AudioDescriptionTests(unittest.TestCase):
 
     def test_the_preference_is_wired_through(self):
         src = _rr_src()
-        self.assertIn('"prefer_ad": bool(o.get("audiodesc"))', src)
+        self.assertIn('"prefer_ad": bool(st.o.get("audiodesc"))', src)
         self.assertIn('text="Prefer the audio-description track when a show has one"', src)
 
 
@@ -6460,7 +6465,7 @@ class AllAudioTests(unittest.TestCase):
 
     def test_all_audio_is_wired_through(self):
         src = _rr_src()
-        self.assertIn('"all_audio": bool(o.get("allaudio"))', src)
+        self.assertIn('"all_audio": bool(st.o.get("allaudio"))', src)
         self.assertIn('text="Keep every audio track the site offers (described + main)"', src)
 
 
@@ -7122,11 +7127,11 @@ class SliceCrawlTests(unittest.TestCase):
 
     def test_the_route_is_third_after_both_downloader_routes(self):
         src = _rr_src()
-        self.assertIn("got = _slice_crawl(protected_src or manifest, mpd_text, url, work, best=best", src)
+        self.assertIn("got = _slice_crawl(st.protected_src or st.manifest, st.mpd_text, st.url, st.work, best=best", src)
         self.assertIn('self._journal_note(item, route="slice crawler")', src)
         keep = src.index("keeping N_m3u8DL-RE's download")
         crawl = src.index("got = _slice_crawl(")
-        refused = src.index('if not media:\n            return "Failed", 1')
+        refused = src.index('if not st.media:\n            return "Failed", 1')
         self.assertTrue(keep < crawl < refused)  # after the fallback, before the refusal
 
     def test_the_crawler_needs_the_manifest_address_it_was_handed(self):
@@ -7651,7 +7656,9 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             q=SimpleNamespace(put=lambda *a: calls.append(("q",) + a)),
             log=lambda t: calls.append(("log", t)),
             _capture=capture, _run_ytdlp=fake_ytdlp)
-        for name in ("_run_recipe", "_journal_note", "_journal_phase",
+        for name in ("_run_recipe", "_recipe_prepare", "_recipe_run",
+                     "_recipe_verify", "_recipe_finish",
+                     "_journal_note", "_journal_phase",
                      "_clear_work_video", "_only_new", "_below_minimum",
                      "_site_changed_resolve"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
