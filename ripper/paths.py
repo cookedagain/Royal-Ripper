@@ -175,6 +175,13 @@ AUTO_UPDATE_EVERY = 24 * 3600
 SWITCH_TO_NIGHTLY = False  # set when old settings are moved to the nightly default
 
 
+def set_switch_to_nightly(v):
+    """The one way to flip the one-time nightly default at runtime
+    (read back as ripper.paths.SWITCH_TO_NIGHTLY, never a copied bare name)."""
+    global SWITCH_TO_NIGHTLY
+    SWITCH_TO_NIGHTLY = bool(v)
+
+
 def load_settings():
     s = dict(DEFAULTS)
     s["cfg_ver"] = ""  # unknown until read from the file
@@ -205,8 +212,7 @@ def load_settings():
     if not str(s["outdir"]).strip():
         s["outdir"] = DEFAULTS["outdir"]
     if s.get("cfg_ver") != DEFAULTS["cfg_ver"]:  # first start on 1.0.1: nightly becomes the default
-        global SWITCH_TO_NIGHTLY
-        SWITCH_TO_NIGHTLY = not s["nightly"] or SWITCH_TO_NIGHTLY
+        set_switch_to_nightly(not s["nightly"] or SWITCH_TO_NIGHTLY)
         s["nightly"] = True
         s["cfg_ver"] = DEFAULTS["cfg_ver"]
     # A USB stick gets a different drive letter on each PC: don't trust a dead path.

@@ -228,9 +228,9 @@ class SbsLdJsonTests(unittest.TestCase):
                   '</script></html>')
 
     def patch_open(self, fake):
-        saved = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", saved)
-        rr.open_site = fake
+        saved = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved)
+        ripper.net.open_site = fake
 
     def patch_api(self, fake):
         saved = rr._api_json
@@ -554,6 +554,30 @@ class SplitGuards(unittest.TestCase):
         import royalripper as again
         self.assertIs(again, rr)
 
+    def test_every_ripper_module_imports_alone(self):
+        # each module must import in a fresh interpreter with royalripper NOT loaded:
+        # no ImportError, and no NameError from relying on an injected name
+        import subprocess
+        import sys as _sys
+        pkg = os.path.join(BASE, "ripper")
+        mods = sorted(f[:-3] for f in os.listdir(pkg)
+                      if f.endswith(".py") and f != "__init__.py")
+        self.assertTrue(mods, "no ripper modules found")
+        for m in mods:
+            code = ("import sys; sys.path.insert(0, %r); "
+                    "assert 'royalripper' not in sys.modules; import ripper.%s" % (BASE, m))
+            p = subprocess.run([_sys.executable, "-c", code], capture_output=True,
+                               text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, "ripper.%s: %s" % (m, p.stderr))
+
+    def test_importing_royalripper_installs_the_doh_fallback(self):
+        # _install_doh_fallback runs at ripper.net's import (so at royalripper's
+        # import, before anything can fetch) - the same moment it always ran
+        import socket
+        self.assertTrue(ripper.net._doh_state["on"])
+        self.assertEqual(getattr(socket.getaddrinfo, "__module__", ""), "ripper.net")
+        self.assertIsNotNone(ripper.net._doh_state["orig"])
+
     def test_rr_patch_targets_exist(self):
         # Every rr.NAME the tests rebind must exist on the royalripper module and
         # still be owned by it - a name that only sits there as a re-export of a
@@ -566,10 +590,12 @@ class SplitGuards(unittest.TestCase):
             names |= set(re.findall(r'"(\w+)"', tup))
         self.assertTrue(names, "the scan found no patch targets")
         for name in sorted(names):
-            self.assertTrue(hasattr(rr, name), "patch target missing: rr.%s" % name)
-            obj = getattr(rr, name)
-            if callable(obj) and not isinstance(obj, type):
-                self.assertIn(getattr(obj, "__module__", ""), ("royalripper", "__main__"),
+            mod, _, attr = name.rpartition(".")
+            obj = getattr(ripper, mod) if mod else rr
+            self.assertTrue(hasattr(obj, attr), "patch target missing: rr.%s" % name)
+            val = getattr(obj, attr)
+            if callable(val) and not isinstance(val, type):
+                self.assertIn(getattr(val, "__module__", ""), ("royalripper", "__main__"),
                               "rr.%s is a re-export now - patch ripper.<module>.%s" % (name, name))
 
 
@@ -579,11 +605,12 @@ class EngineDownloadTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.ENGINE_DIR, rr.ENGINE_DOWNLOADS, rr.fetch, rr.sha256_of)
+        self.saved = (rr.ENGINE_DIR, rr.ENGINE_DOWNLOADS, ripper.net.fetch, rr.sha256_of)
         rr.ENGINE_DIR = self.tmp
         self.fetched = []
-        for name, val in zip(("ENGINE_DIR", "ENGINE_DOWNLOADS", "fetch", "sha256_of"), self.saved):
-            self.addCleanup(setattr, rr, name, val)
+        for name, val in zip(("ENGINE_DIR", "ENGINE_DOWNLOADS", "net.fetch", "sha256_of"), self.saved):
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
     def fake_fetch(self, data):
         def get(url, path, log):
@@ -595,7 +622,7 @@ class EngineDownloadTests(unittest.TestCase):
     def test_missing_engine_is_downloaded_and_verified(self):
         data = b"MZ engine bytes"
         rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", hashlib.sha256(data).hexdigest())}
-        rr.fetch, rr.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
+        ripper.net.fetch, rr.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
         got = rr.ensure_engines(lambda t: None)
         self.assertEqual(got, ["yt-dlp-modified.exe"])
         self.assertEqual(self.fetched, ["https://x/e.exe"])
@@ -605,7 +632,7 @@ class EngineDownloadTests(unittest.TestCase):
 
     def test_checksum_mismatch_deletes_the_file_and_fails(self):
         rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
-        rr.fetch, rr.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
+        ripper.net.fetch, rr.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
         with self.assertRaises(RuntimeError) as cm:
             rr.ensure_engines(lambda t: None)
         self.assertIn("doesn't match the pinned checksum", str(cm.exception))
@@ -717,8 +744,8 @@ class ShowListingTests(unittest.TestCase):
     """The show-page readers added so search results and channel tests can list episodes."""
 
     def setUp(self):
-        self._saved = (rr._api_json, rr.fetch_text)
-        for name, fn in zip(("_api_json", "fetch_text"), self._saved):
+        self._saved = (rr._api_json, ripper.net.fetch_text)
+        for name, fn in zip(("_api_json", "net.fetch_text"), self._saved):
             self.addCleanup(setattr, rr, name, fn)
 
     # -- routing ------------------------------------------------------------
@@ -829,7 +856,7 @@ class ShowListingTests(unittest.TestCase):
 
     # -- iView --------------------------------------------------------------
     def test_iview_show_episodes_scrape_video_ids_and_titles(self):
-        rr.fetch_text = lambda url, headers=None, timeout=30: (
+        ripper.net.fetch_text = lambda url, headers=None, timeout=30: (
             '<html><a href="/video/RA2505V016S00">1</a><a href="/video/RA2505V015S00">2</a>'
             '<a href="/video/RA2505V014S00">3</a>'
             '<script>{\\"items\\":[{\\"id\\":\\"RA2505V016S00\\",\\"key\\":\\"item-x\\",'
@@ -843,7 +870,7 @@ class ShowListingTests(unittest.TestCase):
                                ("Episode 14", "https://iview.abc.net.au/video/RA2505V014S00")])
 
     def test_iview_show_deduplicates_video_ids(self):
-        rr.fetch_text = lambda url, headers=None, timeout=30: (
+        ripper.net.fetch_text = lambda url, headers=None, timeout=30: (
             '<a href="/video/RA1">a</a><a href="/video/RA1">b</a><a href="/video/RA2">c</a>')
         eps = rr.iview_show_episodes("x", lambda t: None)
         self.assertEqual([e[1] for e in eps],
@@ -1478,9 +1505,9 @@ class FetchResilienceTests(unittest.TestCase):
             return self._chunks.pop(0) if self._chunks else b""
 
     def patch_open(self, fake):
-        saved = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", saved)
-        rr.open_site = fake
+        saved = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved)
+        ripper.net.open_site = fake
 
     def test_fetch_bytes_resumes_a_truncated_body_with_range(self):
         calls = []
@@ -2283,8 +2310,8 @@ class InstallSelfCheckTests(unittest.TestCase):
             with open(dest, "w", encoding="utf-8", newline="") as f:
                 f.write("@echo off\r\nrem RoyalRipper-bat-version: %s\r\n" % rr.VERSION)
 
-        self.addCleanup(setattr, rr, "fetch", rr.fetch)
-        rr.fetch = fake_fetch
+        self.addCleanup(setattr, rr, "fetch", ripper.net.fetch)
+        ripper.net.fetch = fake_fetch
         notes = []
         rr.install_selfcheck(notes.append, base=self.base)
         self.assertEqual(len(fetched), 1)
@@ -2302,12 +2329,13 @@ class InstallSelfCheckTests(unittest.TestCase):
             with open(dest, "wb") as f:
                 f.write(data)
 
-        saved = (rr.ENGINE_DOWNLOADS, rr.fetch)
-        for name, val in zip(("ENGINE_DOWNLOADS", "fetch"), saved):
-            self.addCleanup(setattr, rr, name, val)
+        saved = (rr.ENGINE_DOWNLOADS, ripper.net.fetch)
+        for name, val in zip(("ENGINE_DOWNLOADS", "net.fetch"), saved):
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
         rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://example/modified.exe",
                                                        hashlib.sha256(data).hexdigest())}
-        rr.fetch = fake_fetch
+        ripper.net.fetch = fake_fetch
         notes = []
         rr.install_selfcheck(notes.append, base=self.base)
         with open(self.path("bin/engines/yt-dlp-modified.exe"), "rb") as f:
@@ -2316,16 +2344,17 @@ class InstallSelfCheckTests(unittest.TestCase):
 
     def test_missing_engine_without_a_url_only_gets_a_note(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
-        saved = (rr.ENGINE_DOWNLOADS, rr.fetch)
-        for name, val in zip(("ENGINE_DOWNLOADS", "fetch"), saved):
-            self.addCleanup(setattr, rr, name, val)
+        saved = (rr.ENGINE_DOWNLOADS, ripper.net.fetch)
+        for name, val in zip(("ENGINE_DOWNLOADS", "net.fetch"), saved):
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
         rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
         fetched = []
 
         def fake_fetch(url, dest, log):
             fetched.append(url)
 
-        rr.fetch = fake_fetch
+        ripper.net.fetch = fake_fetch
         notes = []
         rr.install_selfcheck(notes.append, base=self.base)  # this engine's URL is empty
         self.assertEqual(fetched, [])  # no URL -> no download attempt
@@ -2339,10 +2368,11 @@ class PluginSafetyTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.PLUGIN_DIR, rr.gh_json, rr.fetch)
+        self.saved = (rr.PLUGIN_DIR, rr.gh_json, ripper.net.fetch)
         rr.PLUGIN_DIR = self.tmp
-        for name, val in zip(("PLUGIN_DIR", "gh_json", "fetch"), self.saved):
-            self.addCleanup(setattr, rr, name, val)
+        for name, val in zip(("PLUGIN_DIR", "gh_json", "net.fetch"), self.saved):
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
     def _zip(self, path, members):
         with zipfile.ZipFile(path, "w") as z:
@@ -2362,7 +2392,7 @@ class PluginSafetyTests(unittest.TestCase):
             urls.append(url)
             self._zip(dest, [("repo-a" + "a" * 7 + "/yt_dlp_plugins/extractor/x.py", "x = 1")])
 
-        rr.gh_json, rr.fetch = gh_json, fetch
+        rr.gh_json, ripper.net.fetch = gh_json, fetch
         notes = []
         rr.install_plugin("owner/repo", "main", notes.append)
         self.assertIn("%s/repos/owner/repo/commits/main" % rr.GITHUB_API, commits)
@@ -2386,7 +2416,7 @@ class PluginSafetyTests(unittest.TestCase):
             urls.append(url)
             self._zip(dest, [("r/yt_dlp_plugins/a.py", "x = 1")])
 
-        rr.fetch = fetch
+        ripper.net.fetch = fetch
         notes = []
         rr.install_plugin("owner/repo", None, notes.append)
         self.assertEqual(urls, ["https://github.com/owner/repo/archive/refs/heads/main.zip"])
@@ -2484,10 +2514,11 @@ class UpdateChecksumTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.APP_UPDATE_DIR, rr.fetch, rr.checksum_from_sumfile)
+        self.saved = (rr.APP_UPDATE_DIR, ripper.net.fetch, rr.checksum_from_sumfile)
         rr.APP_UPDATE_DIR = self.tmp
-        for name, val in zip(("APP_UPDATE_DIR", "fetch", "checksum_from_sumfile"), self.saved):
-            self.addCleanup(setattr, rr, name, val)
+        for name, val in zip(("APP_UPDATE_DIR", "net.fetch", "checksum_from_sumfile"), self.saved):
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
     @staticmethod
     def _zip(path, version="9.9.9"):
@@ -2498,7 +2529,7 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        rr.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.net.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
             rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
                                   lambda t: None)
@@ -2509,7 +2540,7 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        rr.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.net.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
             rr.prepare_app_update({"zip": "https://example/RoyalRipper-v9.9.9.zip", "version": "9.9.9",
                                    "prerelease": True}, lambda t: None)
@@ -2519,7 +2550,7 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        rr.fetch = fetch
+        ripper.net.fetch = fetch
         rr.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
             open(os.path.join(self.tmp, "release.zip"), "rb").read()).hexdigest()
         notes = []
@@ -2704,7 +2735,8 @@ class SavedLoginTests(unittest.TestCase):
         self.saved = (rr.LOGINS_FILE, rr.IS_WIN, rr._dpapi)
         rr.LOGINS_FILE = os.path.join(self.tmp, "logins.dat")
         for name, val in zip(("LOGINS_FILE", "IS_WIN", "_dpapi"), self.saved):
-            self.addCleanup(setattr, rr, name, val)
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
         rr.IS_WIN = True
         rr._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
 
@@ -2801,8 +2833,8 @@ class WebSearchTitleTests(unittest.TestCase):
     """web_search's title cleanup splits on the real dash/pipe separators."""
 
     def setUp(self):
-        self._saved = rr.fetch_text
-        rr.fetch_text = lambda url, headers=None, timeout=15: (
+        self._saved = ripper.net.fetch_text
+        ripper.net.fetch_text = lambda url, headers=None, timeout=15: (
             "<item><title>Bluey \u2014 Watch Full Episodes</title>"
             "<link>https://iview.abc.net.au/show/bluey</link></item>"
             "<item><title>Grill&#8217;d &#8211; the story</title>"
@@ -2829,7 +2861,8 @@ class NotifyInjectionTests(unittest.TestCase):
         rr.IS_WIN = True
         rr.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
         for name, val in zip(("IS_WIN", "subprocess"), saved):
-            self.addCleanup(setattr, rr, name, val)
+            mod, _, attr = name.rpartition(".")
+            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
         title = "Don't ; rm $(x) `a ‘ ’ ‚ ‛ \" | &"
         message = "a 'quote' and a `backtick` and $(i) too"
         rr.notify(title, message, sound=False)
@@ -3151,14 +3184,14 @@ class MpdFetchRetryTests(unittest.TestCase):
             def read(self): return self.body
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
         def flaky(req, timeout, *a, **kw):
             calls.append(1)
             if len(calls) < 3:
                 raise http.client.IncompleteRead(b"ab", 10)
             return FakeReply(self.mpd)
-        rr.open_site = flaky
+        ripper.net.open_site = flaky
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 3)
@@ -3169,12 +3202,12 @@ class MpdFetchRetryTests(unittest.TestCase):
     def test_a_4xx_is_not_retried(self):
         import urllib.error
         calls = []
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
         def gone(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
-        rr.open_site = gone
+        ripper.net.open_site = gone
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 1)
@@ -3448,50 +3481,50 @@ class DohTests(unittest.TestCase):
 
     def test_doh_resolve_uses_the_second_resolver_when_the_first_dies(self):
         calls = []
-        rr._doh_query = lambda template, host: calls.append(template) or (
+        ripper.net._doh_query = lambda template, host: calls.append(template) or (
             [] if "1.1.1.1" in template else ["1.2.3.4", "5.6.7.8"])
-        self.assertEqual(rr.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
-        self.assertEqual(rr.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
+        self.assertEqual(ripper.net.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
+        self.assertEqual(ripper.net.doh_resolve("blocked.example"), ["1.2.3.4", "5.6.7.8"])
         self.assertEqual(len(calls), 2)  # the second ask came from the cache
 
     def test_nxdomain_is_cached_so_the_resolvers_arent_hammered(self):
         calls = []
-        rr._doh_query = lambda template, host: calls.append(1) or []
-        self.assertEqual(rr.doh_resolve("gone.example"), [])
-        self.assertEqual(rr.doh_resolve("gone.example"), [])
+        ripper.net._doh_query = lambda template, host: calls.append(1) or []
+        self.assertEqual(ripper.net.doh_resolve("gone.example"), [])
+        self.assertEqual(ripper.net.doh_resolve("gone.example"), [])
         self.assertEqual(len(calls), 2)
 
     def test_blank_or_busy_lookups_answer_nothing(self):
-        self.assertEqual(rr.doh_resolve(""), [])
-        self.assertEqual(rr.doh_resolve(None), [])
+        self.assertEqual(ripper.net.doh_resolve(""), [])
+        self.assertEqual(ripper.net.doh_resolve(None), [])
         rr._doh_state["busy"] = True
         try:
-            self.assertEqual(rr.doh_resolve("x.example"), [])
+            self.assertEqual(ripper.net.doh_resolve("x.example"), [])
         finally:
             rr._doh_state["busy"] = False
 
     def test_a_failed_lookup_falls_back_to_doh(self):
         import socket as socket_mod
-        real_orig, real_resolve = rr._doh_state["orig"], rr.doh_resolve
+        real_orig, real_resolve = rr._doh_state["orig"], ripper.net.doh_resolve
         self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
         self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
         def refused(host, port, *a, **kw):
             raise socket_mod.gaierror(11001, "lookup failed")
         rr._doh_state["orig"] = refused
-        rr.doh_resolve = lambda host: ["203.0.113.9"]
+        ripper.net.doh_resolve = lambda host: ["203.0.113.9"]
         answer = socket_mod.getaddrinfo("blocked.example", 443)
         self.assertEqual(answer[0][4][0], "203.0.113.9")
         self.assertEqual(answer[0][4][1], 443)
 
     def test_a_dohless_failure_still_raises(self):
         import socket as socket_mod
-        real_orig, real_resolve = rr._doh_state["orig"], rr.doh_resolve
+        real_orig, real_resolve = rr._doh_state["orig"], ripper.net.doh_resolve
         self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
         self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
         def refused(host, port, *a, **kw):
             raise socket_mod.gaierror(11001, "lookup failed")
         rr._doh_state["orig"] = refused
-        rr.doh_resolve = lambda host: []
+        ripper.net.doh_resolve = lambda host: []
         with self.assertRaises(socket_mod.gaierror):
             socket_mod.getaddrinfo("still-broken.example", 443)
 
@@ -3699,9 +3732,9 @@ class NZSiteTests(unittest.TestCase):
                              "kind": "captions"}]}
 
     def test_threenow_resolve_builds_the_protected_route(self):
-        saved_api, saved_open = rr._api_json, rr.open_site
+        saved_api, saved_open = rr._api_json, ripper.net.open_site
         self.addCleanup(setattr, rr, "_api_json", saved_api)
-        self.addCleanup(setattr, rr, "open_site", saved_open)
+        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         calls = []
 
         def fake_api(url, headers=None, timeout=15):
@@ -3727,7 +3760,7 @@ class NZSiteTests(unittest.TestCase):
                '<cenc:pssh>AAAA</cenc:pssh>'
                ' bc:licenseAcquisitionUrl="http://manifest.prod.boltdns.net/fresh?token=2&amp;x=1"/>'
                '</MPD>')
-        rr.open_site = lambda req, timeout, *a, **kw: FakeRead(mpd.encode())
+        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeRead(mpd.encode())
         out = rr.threenow_resolve(
             "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
         self.assertEqual(len(calls), 2)
@@ -3744,9 +3777,9 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["text_tracks"][0]["src"], "https://manifest.prod.boltdns.net/en.vtt")
 
     def test_threenow_resolve_takes_m_style_video_ids(self):
-        saved_api, saved_open = rr._api_json, rr.open_site
+        saved_api, saved_open = rr._api_json, ripper.net.open_site
         self.addCleanup(setattr, rr, "_api_json", saved_api)
-        self.addCleanup(setattr, rr, "open_site", saved_open)
+        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         catalogue = {"name": "7 Days", "seasons": [{"seasonNumber": 19, "episodes": [
             {"videoId": "M112814-671", "externalMediaId": "6407856819999", "name": "Episode 19",
              "episode": 19, "showTitle": "7 Days", "expiryDate": "2029-01-01T00:00:00Z"}]}]}
@@ -3765,7 +3798,7 @@ class NZSiteTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        rr.open_site = lambda req, timeout, *a, **kw: FakeRead(b"<MPD/>")
+        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeRead(b"<MPD/>")
         out = rr.threenow_resolve(
             "https://www.threenow.co.nz/shows/7-days/episode-19/mac_sh_61183/M112814-671")
         self.assertEqual(out["info"]["id"], "M112814-671")
@@ -3786,10 +3819,10 @@ class NZSiteTests(unittest.TestCase):
     # -- the TVNZ+ play chain -------------------------------------------------
     def fake_tvnz_chain(self, authorize_body=None):
         """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
-        saved_post, saved_open, saved_api = rr._tvnz_post, rr.open_site, rr._api_json
+        saved_post, saved_open, saved_api = rr._tvnz_post, ripper.net.open_site, rr._api_json
         saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
-        self.addCleanup(setattr, rr, "open_site", saved_open)
+        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
@@ -3816,7 +3849,7 @@ class NZSiteTests(unittest.TestCase):
                     "subtitle": ["https://subs.tvnz-cdn.example/en.vtt"]}}
             raise AssertionError(url)
         rr._tvnz_post = fake_post
-        rr.open_site = lambda req, timeout, *a, **kw: FakeJsonRead(json.dumps(
+        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeJsonRead(json.dumps(
             {"access_token": "edge-token"}).encode())
         rr._api_json = lambda url, headers=None, timeout=15: {"data": {}}
         return state
@@ -3985,10 +4018,10 @@ class NZSiteTests(unittest.TestCase):
         self.assertIsNone(rr._tvnz_licence_headers({}))
 
     def test_tvnz_authorize_hands_the_edge_token_to_the_recipe(self):
-        saved = (rr._tvnz_post, rr.open_site, rr._load_json, rr._save_json, rr._tvnz_device_jwt,
+        saved = (rr._tvnz_post, ripper.net.open_site, rr._load_json, rr._save_json, rr._tvnz_device_jwt,
                  rr._tvnz_tokens, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
         self.addCleanup(setattr, rr, "_tvnz_post", saved[0])
-        self.addCleanup(setattr, rr, "open_site", saved[1])
+        self.addCleanup(setattr, ripper.net, "open_site", saved[1])
         self.addCleanup(setattr, rr, "_load_json", saved[2])
         self.addCleanup(setattr, rr, "_save_json", saved[3])
         self.addCleanup(setattr, rr, "_tvnz_device_jwt", saved[4])
@@ -4018,7 +4051,7 @@ class NZSiteTests(unittest.TestCase):
             def read(self): return self.body
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        rr.open_site = lambda req, timeout, *a, **kw: FakeTokenReply(
+        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeTokenReply(
             json.dumps({"access_token": "EDGE"}).encode())
         play = rr.tvnz_authorize("taskmaster-nz-1")
         self.assertEqual(play["edgeToken"], "EDGE")
@@ -4081,14 +4114,14 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
             def read(self): return self.body
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
         def flaky(req, timeout, *a, **kw):
             calls.append(1)
             if len(calls) < 3:
                 raise http.client.IncompleteRead(b"ab", 10)
             return FakeReply(self.mpd)
-        rr.open_site = flaky
+        ripper.net.open_site = flaky
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 3)
@@ -4099,12 +4132,12 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
     def test_a_4xx_is_not_retried(self):
         import urllib.error
         calls = []
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
         def gone(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
-        rr.open_site = gone
+        ripper.net.open_site = gone
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 1)
@@ -4224,8 +4257,8 @@ class TvnzPostRetryTests(unittest.TestCase):
     def test_a_dropped_connection_is_retried(self):
         import urllib.error
         calls = []
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
 
         class FakeReply:
             def read(self):
@@ -4243,7 +4276,7 @@ class TvnzPostRetryTests(unittest.TestCase):
                 raise urllib.error.URLError("ssl: unexpected eof")
             return FakeReply()
 
-        rr.open_site = flaky
+        ripper.net.open_site = flaky
         self.assertEqual(rr._tvnz_post("https://x", {"a": 1}), {"ok": True})
         self.assertEqual(len(calls), 3)
 
@@ -4251,14 +4284,14 @@ class TvnzPostRetryTests(unittest.TestCase):
         import io
         import urllib.error
         calls = []
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
 
         def denied(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b""))
 
-        rr.open_site = denied
+        ripper.net.open_site = denied
         with self.assertRaises(rr.NZError):
             rr._tvnz_post("https://x", {"a": 1})
         self.assertEqual(len(calls), 1)
@@ -4354,9 +4387,9 @@ class MpdManifestPatienceTests(unittest.TestCase):
         rr.time.sleep = lambda s: None
 
     def _run_with(self, opener):
-        real_open_site = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open_site)
-        rr.open_site = opener
+        real_open_site = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        ripper.net.open_site = opener
         return rr.mpd_pssh_and_heights(
             "https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
             "https://www.tvnz.co.nz/player/x", None)
@@ -5089,7 +5122,7 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             calls, posts = [], []
-            with mock.patch.object(rr, "open_site", self._ctx(1, calls)), \
+            with mock.patch.object(ripper.net, "open_site", self._ctx(1, calls)), \
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
                     mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
@@ -5106,7 +5139,7 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             calls, posts = [], []
-            with mock.patch.object(rr, "open_site", self._ctx(3, calls)), \
+            with mock.patch.object(ripper.net, "open_site", self._ctx(3, calls)), \
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
                     mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
@@ -5510,33 +5543,33 @@ class WeatherRetryTests(unittest.TestCase):
                          (None, "unknown"))
 
     def test_what_counts_as_calm(self):
-        saved = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", saved)
+        saved = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved)
         for code, kind, calm in ((200, "cdn", True), (404, "cdn", True), (502, "licence", False),
                                  (403, "cdn", False), (403, "licence", True), (500, "site", False)):
-            rr.open_site = self._open(code)
+            ripper.net.open_site = self._open(code)
             self.assertEqual(rr.weather_probe("https://host/x", kind), (calm, "HTTP %d" % code),
                              "code %s as %s" % (code, kind))
             self.assertEqual([r.get_header("Range") for r in self.requests],
                              ["bytes=0-65535"] * (len(self.requests)))  # cheap, ranged probes
 
     def test_connection_trouble_is_never_calm(self):
-        saved = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", saved)
+        saved = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved)
 
         def dead(req, timeout, *a, **kw):
             raise urllib.error.URLError("connection refused")
-        rr.open_site = dead
+        ripper.net.open_site = dead
         self.assertFalse(rr.weather_probe("https://host/x", "cdn")[0])
 
     def test_site_calm_reports_the_verdict(self):
         self._nzd("socks5://10.2.0.2:1")
-        saved = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", saved)
-        rr.open_site = self._open(200)
+        saved = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved)
+        ripper.net.open_site = self._open(200)
         self.assertEqual(rr.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
                          ("calm", "HTTP 200"))
-        rr.open_site = self._open(503)
+        ripper.net.open_site = self._open(503)
         self.assertEqual(rr.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
                          ("stormy", "HTTP 503"))
         rr._NZ_PROXY[0] = ""
@@ -6618,13 +6651,13 @@ class ThreenowHopTests(unittest.TestCase):
                                                  {"license_url": LICENCE}}}],
                     "text_tracks": []}
 
-        real_api, real_site = rr._api_json, rr.open_site
-        rr._api_json, rr.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
+        real_api, real_site = rr._api_json, ripper.net.open_site
+        rr._api_json, ripper.net.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
         try:
             out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                       "mac_sh_61183/v16", log=lambda t: None)
         finally:
-            rr._api_json, rr.open_site = real_api, real_site
+            rr._api_json, ripper.net.open_site = real_api, real_site
         self.assertIn("[v5]", out["fname"])
         self.assertEqual(out["info"]["episode_number"], 5)
         self.assertTrue(played.get("mid5"))
@@ -6715,9 +6748,9 @@ class ThreeNowHopGateTests(unittest.TestCase):
                                                  {"license_url": LICENCE}}}],
                     "text_tracks": []}
         self._route(fake_api)
-        real_open = rr.open_site
-        self.addCleanup(setattr, rr, "open_site", real_open)
-        rr.open_site = lambda *a, **k: (_ for _ in ()).throw(OSError("no"))
+        real_open = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", real_open)
+        ripper.net.open_site = lambda *a, **k: (_ for _ in ()).throw(OSError("no"))
         out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                   "mac_sh_61183/v16", log=lambda t: None)
         self.assertIn("[v15]", out["fname"])
@@ -6887,7 +6920,7 @@ class SliceCrawlTests(unittest.TestCase):
             return SliceResp(206, {"Content-Range": "bytes %d-%d/%d"
                                    % (a, a + len(piece) - 1, len(body))}, piece)
         site.served = served
-        self._patch("open_site", site)
+        self._patch("net.open_site", site)
         self._patch("_segment_retry_wait", lambda e: 0)
         return site
 
@@ -7004,7 +7037,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._server()
         self._keys_file([KID.hex()])
         self._ffmpeg()
-        self._patch("open_site", dying)
+        self._patch("net.open_site", dying)
         logs = []
         got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=logs.append)
