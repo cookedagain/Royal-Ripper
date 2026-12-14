@@ -177,6 +177,8 @@ DEFAULTS = {
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
     "sched_on": False, "sched_rate": "2M", "sched_from": "07:00", "sched_to": "23:00",
     "app_updates": True, "skip_version": "",
+    "beta_updates": False,  # also offer GitHub pre-releases when checking for a new app version
+    "running_beta": False,  # this install came from a pre-release (set when it's installed, cleared on a stable)
     "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
 }
@@ -8174,15 +8176,35 @@ def version_tuple(v):
 # TODO: sign releases with minisign (ship a public key constant in the app, check a
 # .minisig file next to the zip). Not implemented yet.
 def check_app_update():
-    """Ask GitHub for the latest Royal Ripper release.
-    -> {"version", "zip", "page", "notes"} if it's newer than this one, else None."""
-    rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/latest")
+    """Ask GitHub for the newest Royal Ripper release. With 'Get beta updates' on, betas
+    (GitHub pre-releases, tagged with the plain next version number - no -beta suffix) count
+    too and the highest one wins; drafts never do. OFF, only /releases/latest is asked.
+    -> {"version", "zip", "page", "notes", "prerelease"} if it's newer than this one, else None."""
+    want_beta = bool((load_settings() or {}).get("beta_updates"))
+    if want_beta:
+        rel, best = None, ()
+        for r in gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases?per_page=20") or []:
+            if r.get("draft"):
+                continue  # a draft is the owner's staging copy; nobody else can download it
+            t = version_tuple(r.get("tag_name") or "")
+            if not t:
+                continue
+            if t > best or (t == best and rel is not None and rel.get("prerelease")
+                            and not r.get("prerelease")):  # equal version: the stable wins
+                rel, best = r, t
+        if rel is None:
+            return None
+    else:
+        rel = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases/latest")
+        if rel.get("draft") or rel.get("prerelease"):  # a proper stable is the only thing OFF offers
+            return None
     tag = rel.get("tag_name") or ""
     if not version_tuple(tag) or version_tuple(tag) <= version_tuple(VERSION):
         return None
     asset = next((a for a in rel.get("assets") or [] if re.match(APP_ASSET, a.get("name") or "", re.I)), None)
     return {"version": tag.lstrip("vV"), "zip": asset.get("browser_download_url") if asset else None,
-            "page": rel.get("html_url") or APP_REPO_URL + "/releases/latest", "notes": rel.get("body") or ""}
+            "page": rel.get("html_url") or APP_REPO_URL + "/releases/latest", "notes": rel.get("body") or "",
+            "prerelease": bool(rel.get("prerelease"))}
 
 
 # ---- app checkup: the mechanic's report, read-only ----------------------------------
@@ -8360,6 +8382,8 @@ def checkup_updates():
     except Exception as e:
         verdict = "NOTE"
         words.append("couldn't ask GitHub about app updates (%s)" % e)
+    if (load_settings() or {}).get("running_beta"):
+        words.append("you're running a beta (v%s)" % VERSION)
     days = stamp_age(TOOL_UPDATE_FILE)
     if days == float("inf"):
         words.append("the tools have never been update-checked yet")
@@ -12042,6 +12066,10 @@ class App:
                         variable=self.v["watch_daily"]).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Check GitHub for a new %s version once a day" % APP_NAME,
                         variable=self.v["app_updates"]).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Get beta updates", variable=self.v["beta_updates"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "Try new features early. Betas may have bugs - you can switch this off any time "
+            "and you'll go back to the normal releases at the next stable release.")).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Use Windows certificate checks (for antivirus HTTPS scanning / filtered networks)",
                         variable=self.v["syscerts"], command=self._syscerts_changed).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="On 10, a pasted episode link queues its whole season (not just that episode)",
@@ -12568,10 +12596,12 @@ class App:
             self.status.set("%s v%s is out - Tools > Check for a %s update to install it"
                             % (APP_NAME, info["version"], APP_NAME))
             return
+        beta = bool(info.get("prerelease"))
         win = tk.Toplevel(self.root)
-        win.title("%s v%s" % (APP_NAME, info["version"]))
+        win.title("Beta" if beta else "%s v%s" % (APP_NAME, info["version"]))
         win.transient(self.root)
-        ttk.Label(win, text="%s v%s is out - you have v%s." % (APP_NAME, info["version"], VERSION),
+        ttk.Label(win, text="%s v%s is out%s - you have v%s."
+                  % (APP_NAME, info["version"], " (a beta)" if beta else "", VERSION),
                   font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=14, pady=(14, 6))
         notes = tk.Text(win, width=80, height=14, wrap="word", relief="flat")
         notes.insert("1.0", info["notes"].replace("\r\n", "\n").strip() or "(no notes)")
@@ -12617,6 +12647,8 @@ class App:
                                      close_fds=True)
                 except OSError as e:
                     return messagebox.showerror(APP_NAME, "Couldn't start the update: %s" % e)
+                self.v["running_beta"].set(bool(info.get("prerelease")))  # what this install came from
+                self.save_settings()
                 self.log("Closing to install the update ...")
                 self.on_close()
             self.ui(go)

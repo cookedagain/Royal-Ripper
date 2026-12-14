@@ -2463,6 +2463,16 @@ class UpdateChecksumTests(unittest.TestCase):
         self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
         self.assertIn("Download it by hand", str(cm.exception))
 
+    def test_a_beta_without_a_checksum_refuses_to_install_too(self):
+        def fetch(url, dest, log):
+            self._zip(dest)
+
+        rr.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        with self.assertRaises(RuntimeError) as cm:
+            rr.prepare_app_update({"zip": "https://example/RoyalRipper-v9.9.9.zip", "version": "9.9.9",
+                                   "prerelease": True}, lambda t: None)
+        self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
+
     def test_update_with_a_good_checksum_installs(self):
         def fetch(url, dest, log):
             self._zip(dest)
@@ -2492,6 +2502,66 @@ class UpdateChecksumTests(unittest.TestCase):
             f.write(b"tool")
         with self.assertRaises(RuntimeError):
             rr.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", lambda t: None, "yt-dlp")
+
+
+class BetaUpdateTests(unittest.TestCase):
+    """'Get beta updates' on offers GitHub pre-releases (highest wins, a stable beats an
+    equal-version prerelease), off offers only stable releases, drafts never count.
+    All mocked - nothing here touches the network."""
+
+    def setUp(self):
+        self.saved = (rr.gh_json, rr.load_settings)
+        self.addCleanup(setattr, rr, "gh_json", self.saved[0])
+        self.addCleanup(setattr, rr, "load_settings", self.saved[1])
+        self.urls = []
+        self.settings = {}
+        self.releases = []  # what /releases?per_page=20 returns (a list)
+        self.latest = {}    # what /releases/latest returns (an object)
+        rr.gh_json = self._gh
+        rr.load_settings = lambda: dict(self.settings)
+
+    def _gh(self, url):
+        self.urls.append(url)
+        return self.releases if "per_page" in url else self.latest
+
+    @staticmethod
+    def _rel(tag, prerelease=False, draft=False):
+        name = "RoyalRipper-%s.zip" % tag
+        return {"tag_name": tag, "prerelease": prerelease, "draft": draft,
+                "html_url": "https://github.com/cookedagain/Royal-Ripper/releases/tag/" + tag,
+                "assets": [{"name": name, "browser_download_url": "https://example/" + name}],
+                "body": "notes for %s" % tag}
+
+    def test_off_ignores_a_newer_prerelease(self):
+        self.settings = {"beta_updates": False}
+        self.latest = self._rel("v1.4.0", prerelease=True)
+        self.assertIsNone(rr.check_app_update())
+        self.assertEqual(self.urls, [rr.GITHUB_API + "/repos/" + rr.APP_REPO + "/releases/latest"])
+
+    def test_on_offers_a_newer_prerelease(self):
+        self.settings = {"beta_updates": True}
+        self.releases = [self._rel("v1.3.2"), self._rel("v1.4.0", prerelease=True)]
+        info = rr.check_app_update()
+        self.assertEqual(info["version"], "1.4.0")
+        self.assertTrue(info["prerelease"])
+        self.assertEqual(info["zip"], "https://example/RoyalRipper-v1.4.0.zip")
+        self.assertIn("/releases?per_page=20", self.urls[0])
+        self.assertEqual(info["notes"], "notes for v1.4.0")
+
+    def test_on_prefers_a_newer_stable_over_the_prerelease(self):
+        self.settings = {"beta_updates": True}
+        self.releases = [self._rel("v1.4.0", prerelease=True), self._rel("v1.4.1")]
+        info = rr.check_app_update()
+        self.assertEqual(info["version"], "1.4.1")
+        self.assertFalse(info["prerelease"])
+
+    def test_drafts_are_never_offered(self):
+        self.settings = {"beta_updates": True}
+        self.releases = [self._rel("v1.9.9", draft=True), self._rel("v1.4.0", prerelease=True)]
+        self.assertEqual(rr.check_app_update()["version"], "1.4.0")
+        self.settings = {"beta_updates": False}
+        self.latest = self._rel("v1.9.9", draft=True)
+        self.assertIsNone(rr.check_app_update())
 
 
 class LauncherPinTests(unittest.TestCase):

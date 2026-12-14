@@ -36,6 +36,7 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [New in 1.0.8](#new-in-108) ·
 [First run](#first-run) ·
 [Updating](#updating-to-a-new-version) ·
+[Beta updates](#beta-updates) ·
 [Search shows](#search-shows) ·
 [Downloading](#downloading) ·
 [The options](#the-options) ·
@@ -606,6 +607,14 @@ Royal Ripper checks GitHub once a day and offers to update itself (see New in 1.
    rebuilds RoyalRipper.exe if you use one, then starts Royal Ripper.
 
 `Update RoyalRipper.bat full` also re-downloads ffmpeg, N_m3u8DL-RE, aria2c and Streamlink.
+
+## Beta updates
+
+Settings > General > "Get beta updates" (off by default) offers the betas too: each beta is a
+GitHub pre-release tagged with the plain next version number, and the prompt (titled Beta) shows
+its release notes. A beta installs exactly like a stable - same zip, same SHA-256SUMS.txt check -
+and the app remembers it's running a beta (App checkup says so). Turn the tick off any time:
+you'll go back to the normal releases at the next stable release.
 
 ## Search shows
 
