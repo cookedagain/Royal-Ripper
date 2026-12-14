@@ -15,8 +15,9 @@ everyone outside this module reads it as ripper.paths.USE_NIGHTLY.
 import json
 import os
 import platform
+import re
+import shlex
 import sys
-import time
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
@@ -265,19 +266,27 @@ def _save_json(path, data):
 
 
 
-def stamp_age(path):
-    try:
-        return time.time() - float(open(path).read().strip())
-    except (OSError, ValueError):
-        return float("inf")
 
 
+# ---- plain-text helpers every module needs
 
-def write_stamp(path):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(str(time.time()))
-    except OSError:
-        pass
 
+def nice_name(text, limit=120):
+    """A readable file name: keeps spaces and punctuation, drops only what Windows refuses.
+    An ASCII ':' is illegal in a Windows name, but instead of spacing it away the title's
+    "Episode 5: Name" shape keeps a colon via the full-width one, which Windows allows
+    (7plus writes its titles that way too)."""
+    t = str(text).replace(":", "\uff1a")
+    t = re.sub(r'[<>"\\/|?*\x00-\x1f]+', " ", t).replace("\u2019", "'")
+    t = re.sub(r"\s+", " ", t).strip().rstrip(". ")[:limit].rstrip(". ")
+    return "_" + t if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", t) else t
+
+
+def split_extra(text):
+    """Split a free-text argument string, keeping Windows backslashes intact."""
+    out = []
+    for tok in shlex.split(text, posix=False):
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "\"'":
+            tok = tok[1:-1]
+        out.append(tok)
+    return out

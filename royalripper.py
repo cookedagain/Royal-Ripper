@@ -56,19 +56,20 @@ ripper.MODULES.append(ripper.nz)
 ripper.MODULES.append(ripper.jobs)
 ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
-from ripper.paths import (APP_NAME, APP_ID, IS_WIN, EXE, NO_WINDOW, BASE_DIR, BIN_DIR,
+from ripper.paths import (APP_NAME, IS_WIN, EXE, NO_WINDOW, BASE_DIR, BIN_DIR,
                           SETTINGS_FILE, ARCHIVE_FILE, LOG_DIR, PLUGIN_DIR,
                           BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, FRAGMENTS, GITHUB_API, PLUGIN_CACHE,
                           PLUGIN_QUERIES, PLUGIN_SKIP, CACHE_MAX_AGE, SYSTEM_INSTALL, PROG_TAG,
                           PROG_TEMPLATE, QUALITIES, CONTAINERS, AUDIO_FORMATS, BROWSERS, PLEX,
                           TEMPLATES, AUTO_RETRY_WAIT, WEATHER_CAP, WEATHER_SPIN_CAP,
-                          HISTORY_FILE, WATCH_FILE, LAST_WATCH_FILE, LAST_UPDATE_FILE,
-                          AUTO_UPDATE_EVERY, load_settings, LANG_NAMES, LANG2, LANG3, MEDIA_EXTS,
-                          AUDIO_EXTS, _load_json, _save_json, stamp_age, write_stamp)
+                          HISTORY_FILE, LAST_WATCH_FILE, LAST_UPDATE_FILE,
+                          AUTO_UPDATE_EVERY, load_settings, LANG2, MEDIA_EXTS,
+                          AUDIO_EXTS, _load_json, _save_json, nice_name, split_extra)
+
 
 from ripper.logs import is_noisy_warning, friendly_error, mask_args, scrub
 from ripper.net import (
-                          _url_keys,canonical_site, host_matches, url_host,
+                          canonical_site, host_matches, url_host,
                         set_proxies, proxy_for, open_site,
                         cert_hint, tls_args, fetch)
 from ripper.tools import (tool_path, make_executable, open_path, open_url, load_engines,
@@ -85,11 +86,9 @@ from ripper.sites import (RECIPES, recipe_for, ten_show_slug, ten_show_seasons,
                           login_args, drop_login_configs, _sweep_login_configs,
                           SIGNIN_SITES, firefox_exe, chromium_exe, saved_login_usable, save_login,
                           forget_login, login_site, check_ten_login, _api_json,
+                          signin_state, is_audio_page, find_feed, IVIEW_LIST,
                           search_channel, firefox_site, signin_order, signin_browser,
-                          signin_state, is_audio_page, find_feed, IVIEW_LIST, iview_shows,
-                          SEVENPLUS_SHOW, NINENOW_SHOW, SBS_SHOW, IVIEW_SHOW,
-                          sevenplus_episodes, ninenow_episodes, sbs_episodes,
-                          iview_show_episodes, BROWSER_UA, SEARCH_CHANNELS,
+                          BROWSER_UA, SEARCH_CHANNELS,
                           BROWSER_LABEL, FIREFOX_SITES, PASSWORD_SITES, RecipeFallback,
                           _FF_CACHE, WORK_DIR, SIGNIN_BROWSER_CHOICES)
 from ripper.nz import (TVNZ_CDN, TVNZ_EV, TVNZ_EDGE, TVNZ_QUERY, TVNZ_API_USER,
@@ -104,8 +103,12 @@ from ripper.nz import (TVNZ_CDN, TVNZ_EV, TVNZ_EDGE, TVNZ_QUERY, TVNZ_API_USER,
                        threenow_show_episodes, _pretty_day, threenow_air_dates,
                        hold_future_episodes, expect_air_note, air_due,
                        _threenow_playback, _threenow_hop, _NZ_STREAM_HOSTS)
-from ripper.plugins import gh_json
-from ripper.library import _HIST_CACHE, load_history
+from ripper.plugins import gh_json, plugin_args
+from ripper.library import (archive_id, in_archive, probe_media, write_nfo,
+                            load_history,
+                            save_thumbnail, expiry_of, plex_rel, plex_move,
+                            add_history, unseen_episodes, load_watch, save_watch,
+                            list_entries, stamp_age, write_stamp)
 from ripper.jobs import (srt_cues, save_queue, load_queue, sub_info, media_duration,
                          subtitle_problems, record_live, detect_hardware, recommend_encoder,
                          encoder_name, encode_file, explain_row_text, keeps_item_line,
@@ -115,14 +118,13 @@ from ripper.jobs import (srt_cues, save_queue, load_queue, sub_info, media_durat
                          SmoothProgress, FILELOCK_TEXT, NET_RETRY_TEXT, SBS_REGISTERED_TEXT,
                          VIDEO_EXTS, AUDIO_WORK, SAVED_FIELDS, ENC_CODECS, ENC_QUALITY, ENC_SPEED,
                          ENC_RESIZE, ENC_AUDIO, GPU_VENDORS, NFO_STYLES, MIN_QUALITIES, PARALLEL,
-                         set_titlebar_dark, split_extra, seven_title_args, build_args, nice_name,
-                         run_capture, run_nm3u8, run_nm3u8_captured, move_finished, aria2_args,
-                         mux_mkvmerge, convert_subs_subtitleedit, scheduled_rate, wait_site_calm,
+                         set_titlebar_dark, seven_title_args, build_args, run_capture, run_nm3u8,
+                         run_nm3u8_captured, move_finished, aria2_args, mux_mkvmerge,
+                         convert_subs_subtitleedit, scheduled_rate, wait_site_calm,
                          STATUS_TARGETS, site_status, decode_verified, media_fingerprint,
                          ohash_from_streamhash, fingerprints_match, fingerprint_why,
                          site_tagged_path, stored_fingerprint, _receipts_file, _sha256_file,
-                         disk_free_gb, disk_minimum_gb, notify, phase_of, probe_media,
-                         plugin_args, thumb_supported)
+                         disk_free_gb, disk_minimum_gb, notify, phase_of, thumb_supported)
 
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from
 # the zip's royalripper.py with a ^VERSION = " regex, and RoyalRipper.bat findstr's
@@ -2694,19 +2696,6 @@ def fetch_dash_subs(mpd_url, mpd_text, work, log, referer, stop=None):
 # An episode's stable id decides whether it's already in the archive; the
 # per-site engine table decides which downloader each site defaults to.
 
-def archive_id(info):
-    ek, vid = info.get("extractor_key") or info.get("extractor"), info.get("id")
-    return ("%s %s" % (ek.lower(), vid)) if ek and vid else None
-
-
-def in_archive(aid):
-    try:
-        with open(ARCHIVE_FILE, encoding="utf-8") as f:
-            return aid in {l.strip() for l in f}
-    except OSError:
-        return False
-
-
 # ------------------------------------------------------------ problem report
 def make_problem_report(queue_lines=(), item=None):
     """One zip with recent logs, the latest diagnostic and system details, in the Royal Ripper
@@ -2754,10 +2743,6 @@ def show_in_folder(path):
 
 
 # ------------------------------------------------------------ .nfo files and thumbnails
-SOURCE_TAGS = {"abc.net.au": ("ABC iView", "iVIEW"), "10.com.au": ("10", "TEN"), "sbs.com.au": ("SBS On Demand", "SBS"),
-               "7plus.com.au": ("7plus", "7PLUS"), "9now.com.au": ("9Now", "9NOW"), "tubitv.com": ("Tubi", "TUBI"),
-               "youtube.com": ("YouTube", "YT"), "youtu.be": ("YouTube", "YT")}
-
 def srt_sidecar_target(path, lang):
     """Where a subtitle track's .srt sidecar lives: "Show [id].en.srt" next to the file.
     An unknown/unspecified language gets the plain name - players pick "Show.srt" up too."""
@@ -2807,246 +2792,6 @@ def write_srt_sidecars(path, log=lambda t: None):
     return written
 
 
-def _source_of(info):
-    host = canonical_site(url_host(info.get("webpage_url") or ""))
-    for site, names in SOURCE_TAGS.items():
-        if host_matches(host, site):
-            return names
-    ek = info.get("extractor_key") or ""
-    return (ek or "Web"), re.sub(r"[^A-Za-z0-9]", "", ek).upper()[:8] or "WEB"
-
-
-def _codec_name(c):
-    return {"h264": "H.264", "hevc": "H.265", "av1": "AV1", "vp9": "VP9", "mpeg2video": "MPEG-2", "aac": "AAC",
-            "ac3": "DD", "eac3": "DDP", "opus": "Opus", "mp3": "MP3", "flac": "FLAC", "subrip": "SRT",
-            "webvtt": "WebVTT", "mov_text": "TX3G", "ass": "ASS"}.get(c or "", (c or "?").upper())
-
-
-def _channels(n):
-    return {1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"}.get(n or 0, "%sch" % n if n else "")
-
-
-def _lang(st):
-    code = (st.get("tags") or {}).get("language", "")
-    for two, three in LANG3.items():
-        if code in (two, three):
-            return LANG_NAMES.get(two, code)
-    return {"eng": "English", "und": ""}.get(code, code)
-
-
-def release_name(info, probe, audio=False):
-    """Scene-style name, e.g. Bluey.S03E07.Pass.the.Parcel.1080p.iVIEW.WEB-DL.AAC2.0.H.264-RoyalRipper"""
-    dot = lambda t: re.sub(r"\.+", ".", re.sub(r"[^A-Za-z0-9]+", ".", str(t))).strip(".")
-    v = next((x for x in probe.get("streams", []) if x.get("codec_type") == "video"
-              and not (x.get("disposition") or {}).get("attached_pic")), None)
-    a = next((x for x in probe.get("streams", []) if x.get("codec_type") == "audio"), None)
-    parts = []
-    show, sn, en = info.get("series"), info.get("season_number"), info.get("episode_number")
-    if show:
-        parts.append(dot(show))
-        if str(sn).isdigit() and str(en).isdigit():
-            parts.append("S%02dE%02d" % (int(sn), int(en)))
-        else:
-            d = str(info.get("release_date") or info.get("upload_date") or "")
-            if len(d) == 8:
-                parts.append("%s.%s.%s" % (d[:4], d[4:6], d[6:]))
-        ep = info.get("episode") or info.get("title")
-        if ep and dot(ep).lower() != dot(show).lower():
-            parts.append(dot(ep))
-    else:
-        parts.append(dot(info.get("title") or info.get("id") or "Untitled"))
-        if info.get("release_year"):
-            parts.append(str(info["release_year"]))
-    src = _source_of(info)[1]
-    if v and not audio:
-        h = int(v.get("height") or 0)
-        parts.append("%dp" % (2160 if h > 1440 else 1440 if h > 1080 else 1080 if h > 720 else 720 if h > 576 else 576 if h > 480 else h)
-                     if h else "")
-    parts += [src, "WEB-DL" if not audio else "WEB"]
-    if a:
-        parts.append(_codec_name(a.get("codec_name")) + (_channels(a.get("channels")) if not audio else ""))
-    if v and not audio:
-        parts.append(_codec_name(v.get("codec_name")))
-    return ".".join(p for p in parts if p) + "-" + APP_ID
-
-
-NFO_LOGO = r"""
-        _____          ____  _
-       |_   _|_ _  ___|  _ \(_)_ __
-         | |/ _` |/ __| |_) | | '_ \
-         | | (_| |\__ \  _ <| | |_) |
-         |_|\__,_||___/_| \_\_| .__/
-                              |_|
-"""
-
-
-def scene_nfo(path, info, probe, audio=False):
-    w = 66
-    line = lambda label, val: "  %-14s: %s" % (label, val) if val not in (None, "", []) else None
-    rule = lambda title="": ("  -[ %s ]" % title).ljust(w, "-") if title else "  " + "-" * (w - 2)
-    fmt = probe.get("format", {})
-    out = [NFO_LOGO.rstrip("\n"), "", rule(), "  " + release_name(info, probe, audio), rule(), ""]
-    show, sn, en = info.get("series"), info.get("season_number"), info.get("episode_number")
-    d = str(info.get("release_date") or info.get("upload_date") or "")
-    aired = "%s-%s-%s" % (d[:4], d[4:6], d[6:]) if len(d) == 8 else ""
-    out += [x for x in (line("Title", info.get("episode") or info.get("title")), line("Show", show),
-                        line("Season", sn if str(sn).isdigit() else None), line("Episode", en if str(en).isdigit() else None),
-                        line("Aired", aired), line("Genre", ", ".join(info.get("genres") or info.get("categories") or [])),
-                        line("Rating", ("M" if info.get("age_limit") == 15 else "MA15+" if info.get("age_limit") == 16 else
-                                        "R18+" if (info.get("age_limit") or 0) >= 18 else None)),
-                        line("Source", "%s (%s)" % (_source_of(info)[0], "WEB" if audio else "WEB-DL")),
-                        line("Link", info.get("webpage_url"))) if x]
-    secs = float(fmt.get("duration") or info.get("duration") or 0)
-    size = os.path.getsize(path) if os.path.isfile(path) else 0
-    out += ["", rule("FILE"), line("Name", os.path.basename(path)),
-            line("Size", "%.2f GB (%s bytes)" % (size / 1024 ** 3, format(size, ",")) if size > 1024 ** 3 else
-                 "%.1f MB (%s bytes)" % (size / 1024 ** 2, format(size, ","))),
-            line("Runtime", "%dh %02dm %02ds" % (secs // 3600, secs % 3600 // 60, secs % 60) if secs >= 3600 else
-                 "%dm %02ds" % (secs // 60, secs % 60) if secs else None),
-            line("Container", (fmt.get("format_long_name") or "").split(" / ")[0] or os.path.splitext(path)[1][1:].upper()),
-            line("Bitrate", "%d kb/s" % (int(fmt["bit_rate"]) // 1000) if str(fmt.get("bit_rate", "")).isdigit() else None)]
-    vids = [x for x in probe.get("streams", []) if x.get("codec_type") == "video"
-            and not (x.get("disposition") or {}).get("attached_pic")]
-    for v in vids[:1]:
-        fps = v.get("avg_frame_rate") or v.get("r_frame_rate") or "0/1"
-        try:
-            num, den = (int(x) for x in fps.split("/"))
-            fps = ("%.3f" % (num / den)).rstrip("0").rstrip(".") if den else ""
-        except ValueError:
-            fps = ""
-        br = v.get("bit_rate") or (v.get("tags") or {}).get("BPS")
-        out += ["", rule("VIDEO"), line("Format", _codec_name(v.get("codec_name")) + (" (%s)" % v["profile"] if v.get("profile") else "")),
-                line("Resolution", "%sx%s" % (v.get("width"), v.get("height"))),
-                line("Frame rate", "%s fps" % fps if fps else None),
-                line("Bitrate", "%d kb/s" % (int(br) // 1000) if str(br or "").isdigit() else None),
-                line("Aspect", v.get("display_aspect_ratio"))]
-    auds = [x for x in probe.get("streams", []) if x.get("codec_type") == "audio"]
-    if auds:
-        out += ["", rule("AUDIO")]
-        for n, a in enumerate(auds, 1):
-            br = a.get("bit_rate") or (a.get("tags") or {}).get("BPS")
-            out.append(line("#%d" % n, " ".join(x for x in (_codec_name(a.get("codec_name")), _channels(a.get("channels")),
-                                                            "%d kb/s" % (int(br) // 1000) if str(br or "").isdigit() else "",
-                                                            "%s Hz" % a["sample_rate"] if a.get("sample_rate") else "",
-                                                            _lang(a)) if x)))
-    subs = [x for x in probe.get("streams", []) if x.get("codec_type") == "subtitle"]
-    side = sorted(f for f in os.listdir(os.path.dirname(path) or ".")
-                  if f.startswith(os.path.splitext(os.path.basename(path))[0] + ".") and f.lower().endswith((".srt", ".vtt", ".ass")))
-    if subs or side:
-        out += ["", rule("SUBTITLES")]
-        for n, st in enumerate(subs, 1):
-            forced = (st.get("disposition") or {}).get("forced")
-            out.append(line("#%d" % n, " ".join(x for x in (_lang(st) or "Unknown", "(%s)" % _codec_name(st.get("codec_name")),
-                                                            "[forced]" if forced else "") if x)))
-        for f in side:
-            out.append(line("External", f))
-    desc = (info.get("description") or "").strip()
-    if desc:
-        import textwrap
-        out += ["", rule("PLOT")] + ["  " + l for l in textwrap.wrap(re.sub(r"\s+", " ", desc), w - 4)]
-    out += ["", rule(), "  Ripped %s with %s v%s (yt-dlp + ffmpeg)" % (time.strftime("%Y-%m-%d"), APP_NAME, VERSION), rule(), ""]
-    return "\r\n".join(x for x in out if x is not None)
-
-
-def kodi_nfo(path, info, probe):
-    from xml.sax.saxutils import escape
-    e = lambda tag, val: "  <%s>%s</%s>" % (tag, escape(str(val)), tag) if val not in (None, "", []) else None
-    d = str(info.get("release_date") or info.get("upload_date") or "")
-    aired = "%s-%s-%s" % (d[:4], d[4:6], d[6:]) if len(d) == 8 else ""
-    secs = float((probe.get("format") or {}).get("duration") or info.get("duration") or 0)
-    episode = bool(info.get("series"))
-    root = "episodedetails" if episode else "movie"
-    rows = [e("title", info.get("episode") or info.get("title")),
-            e("showtitle", info.get("series")) if episode else None,
-            e("season", info.get("season_number")) if episode else None,
-            e("episode", info.get("episode_number")) if episode else None,
-            e("plot", (info.get("description") or "").strip()),
-            e("aired" if episode else "premiered", aired),
-            e("year", info.get("release_year") or (d[:4] if d else "")) if not episode else None,
-            e("runtime", int(round(secs / 60)) if secs else None),
-            e("studio", _source_of(info)[0]),
-            ('  <uniqueid type="%s" default="true">%s</uniqueid>' % (escape(_source_of(info)[1].lower()), escape(str(info["id"])))
-             if info.get("id") else None)]
-    rows += [e("genre", g) for g in (info.get("genres") or [])]
-    if os.path.isfile(os.path.splitext(path)[0] + ".jpg"):
-        rows.append(e("thumb", os.path.basename(os.path.splitext(path)[0] + ".jpg")))
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<%s>\n%s\n</%s>\n' % (
-        root, "\n".join(r for r in rows if r), root)
-
-
-def write_nfo(path, info, style, log=lambda t: None):
-    """Write <file>.nfo next to a finished download. style: one of NFO_STYLES."""
-    if style == "Off" or not os.path.isfile(path):
-        return None
-    audio = path.lower().endswith(AUDIO_EXTS + (".flac", ".wav"))
-    if style.startswith("Kodi") and audio:
-        return None
-    probe = probe_media(path)
-    text = kodi_nfo(path, info, probe) if style.startswith("Kodi") else scene_nfo(path, info, probe, audio)
-    out = os.path.splitext(path)[0] + ".nfo"
-    try:
-        with open(out, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        return out
-    except OSError as e:
-        log("Couldn't write %s: %s" % (os.path.basename(out), e))
-        return None
-
-
-def save_thumbnail(url, dest, log=lambda t: None):
-    """Download a thumbnail picture to dest (.jpg), converting it if the site sent another format."""
-    if not url or os.path.exists(dest):
-        return None
-    tmp = dest + ".download"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
-        with open_site(req, timeout=30) as r, open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f)
-        with open(tmp, "rb") as f:
-            is_jpeg = f.read(3) == b"\xff\xd8\xff"
-        if is_jpeg:
-            os.replace(tmp, dest)
-        else:
-            ffmpeg = tool_path("ffmpeg")
-            if not ffmpeg:
-                raise RuntimeError("needs ffmpeg to convert it")
-            subprocess.run([ffmpeg, "-y", "-v", "error", "-i", tmp, "-frames:v", "1", "-q:v", "2", dest],
-                           capture_output=True, creationflags=NO_WINDOW)
-            if not os.path.isfile(dest):
-                raise RuntimeError("couldn't convert it to JPEG")
-        return dest
-    except Exception as e:
-        log("Couldn't save the thumbnail: %s" % e)
-        return None
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-
-
-# ------------------------------------------------------------ 1.0.8: expiry dates (where a site gives one)
-_EXPIRY_KEY = re.compile(r"expir|available_?(until|to|end)|availability_?end|end_?date|offline_?date", re.I)
-
-
-def expiry_of(info):
-    """When an episode leaves the site, if the details yt-dlp returned say so (many sites don't).
-    -> epoch seconds or None"""
-    import datetime
-    for k, v in (info or {}).items():
-        if not _EXPIRY_KEY.search(str(k)) or v in (None, "", 0):
-            continue
-        try:
-            if isinstance(v, (int, float)) or str(v).isdigit():
-                n = float(v)
-                if len(str(int(n))) == 8:  # YYYYMMDD
-                    return datetime.datetime.strptime(str(int(n)), "%Y%m%d").timestamp()
-                return n / 1000.0 if n > 1e11 else n
-            text = str(v).replace("Z", "+00:00")
-            return datetime.datetime.fromisoformat(text[:25]).timestamp()
-        except (ValueError, OverflowError):
-            continue
-    return None
-
-
 # ------------------------------------------------------------ 1.0.8: export / import setup
 EXPORT_FILES = ("settings.json", "watchlist.json", "history.jsonl", "engines.json", "archive.txt", "queue.json")
 
@@ -3081,53 +2826,6 @@ def import_setup(src):
                 done.append(f)
     return done
 
-
-# ------------------------------------------------------------ Plex / Jellyfin naming
-def plex_rel(info, ext, audio=False):
-    """Where Plex/Jellyfin expect this file, relative to the save folder."""
-    t = lambda v: nice_name(v) if v not in (None, "") else ""
-    title = t(info.get("episode") or info.get("title")) or t(info.get("id")) or "Untitled"
-    if audio:
-        show = t(info.get("series") or info.get("playlist_title") or info.get("uploader")) or "Audio"
-        return os.path.join("Audio", show, title + ext)
-    show = t(info.get("series"))
-    sn, en = info.get("season_number"), info.get("episode_number")
-    if show or (sn is not None and en is not None):
-        show = show or t(info.get("playlist_title") or info.get("uploader")) or "Unknown show"
-        sn = int(sn) if str(sn).isdigit() else 1
-        if str(en).isdigit():
-            name = "%s - S%02dE%02d - %s" % (show, sn, int(en), title)
-        else:  # date-based shows (news, talk shows)
-            d = str(info.get("release_date") or info.get("upload_date") or "")
-            day = "%s-%s-%s" % (d[:4], d[4:6], d[6:8]) if len(d) == 8 else ""
-            name = "%s - %s - %s" % (show, day, title) if day else "%s - %s" % (show, title)
-        return os.path.join("TV Shows", show, "Season %02d" % sn, name + ext)
-    year = str(info.get("release_year") or (info.get("release_date") or info.get("upload_date") or "")[:4] or "")
-    movie = t(info.get("title")) or title
-    name = "%s (%s)" % (movie, year) if year.isdigit() else movie
-    return os.path.join("Movies", name, name + ext)
-
-
-def plex_move(path, info, outdir, audio=False, log=lambda t: None):
-    """Move a downloaded file and its subtitles/thumbnail into the Plex layout. -> new path."""
-    if not os.path.isfile(path):
-        return path
-    stem, ext = os.path.splitext(path)
-    target = os.path.join(outdir, plex_rel(info, ext, audio))
-    if os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(path)):
-        return path
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    tstem = os.path.splitext(target)[0]
-    folder, base = os.path.split(stem)
-    for f in os.listdir(folder or "."):  # sidecars: "Title [id].en.srt", "Title [id].jpg"
-        full = os.path.join(folder, f)
-        if f.startswith(base + ".") and os.path.isfile(full):
-            try:
-                os.replace(full, tstem + f[len(base):])
-            except OSError as e:
-                log("Couldn't move %s: %s" % (f, e))
-    log("Filed for Plex/Jellyfin: %s" % os.path.relpath(target, outdir))
-    return target
 
 def tvnz_authorize(content_id, log=lambda t: None):
     """The play data for one TVNZ+ episode: its DASH manifest, Widevine licence and
@@ -3412,110 +3110,6 @@ def nz_prot_pssh(prot, url, resolve, log=lambda t: None, stop=None, sleep=time.s
             break
         (pssh, heights, text), _src = read(prot)
     return pssh, heights, text, prot
-
-
-# ------------------------------------------------------------ history and watch list
-def add_history(entry):
-    try:
-        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
-    _HIST_CACHE["key"] = None  # the next read must see the new line, mtime granularity be damned
-
-def unseen_episodes(urls, history=None):
-    """The queue-only-new preference: which of a show's episode addresses the
-    history doesn't have yet. -> (kept, how many were skipped)."""
-    seen = set()
-    for e in (load_history() if history is None else history):
-        if isinstance(e, dict):
-            seen |= _url_keys(e.get("url"))
-    kept = [u for u in urls if not (_url_keys(u) & seen)]
-    return kept, len(urls) - len(kept)
-
-
-def load_watch():
-    try:
-        with open(WATCH_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return [w for w in d if isinstance(w, dict) and w.get("url")] if isinstance(d, list) else []
-    except (OSError, ValueError):
-        return []
-
-
-def save_watch(items):
-    try:
-        with open(WATCH_FILE, "w", encoding="utf-8") as f:
-            json.dump(items, f, indent=2, ensure_ascii=False)
-    except OSError:
-        pass
-
-def list_entries(exe, url, o, log=lambda t: None):
-    """Everything a season / series / playlist / feed / channel page holds, for the episode
-    picker. -> [{"title", "url", "season", "episode", "items"}]"""
-    show = ten_show_slug(url)
-    if show:
-        out = []
-        for season in ten_show_seasons(show, log):
-            out += list_entries(exe, season, o, log) if "/tpv" not in season else \
-                [{"title": season.rsplit("/", 1)[-1], "url": season}]
-        return out
-    host = url_host(url)
-    if host_matches(host, "10.com.au") or host_matches(host, "10play.com.au"):
-        eps = ten_season_episodes(url, log)
-        if eps:
-            return [{"title": t, "url": u, "season": "", "episode": re.sub(r"\D", "", t) or ""}
-                    for t, u in eps]
-    if IVIEW_LIST.search(url):
-        return [{"title": t, "url": u, "season": "", "episode": "show"} for t, u in iview_shows(url, log)]
-    m = SEVENPLUS_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sevenplus_episodes(m.group(1), log)]
-    m = NINENOW_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in ninenow_episodes(m.group(1), log)]
-    m = TVNZ_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": s, "episode": e}
-                for t, u, s, e in tvnz_show_episodes(m.group(1), log)]
-    m = THREENOW_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": s, "episode": e}
-                for t, u, s, e in threenow_show_episodes(m.group(2), m.group(1), log)]
-    m = SBS_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sbs_episodes(m.group(1), m.group(2), log)]
-    m = IVIEW_SHOW.search(url)
-    if m:
-        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in iview_show_episodes(m.group(1), log)]
-    target = url
-    if is_audio_page(url) or o.get("mode") == "Audio":
-        target = find_feed(url) or url
-    args = [exe, "--ignore-config", "--no-colors", "--encoding", "utf-8", "--flat-playlist", "--yes-playlist",
-            "--simulate", "--print", "%()j"] + tls_args() + plugin_args(exe)
-    if o.get("cookies", "None") != "None":
-        args += ["--cookies-from-browser", o["cookies"]]
-    r = subprocess.run(args + split_extra(o.get("extra", "")) + ["--", target], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=300, creationflags=NO_WINDOW)
-    out = []
-    for n, line in enumerate((l for l in r.stdout.splitlines() if l.startswith("{")), 1):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        u = e.get("url") if str(e.get("url", "")).startswith("http") else e.get("webpage_url")
-        entry = {"title": e.get("title") or e.get("episode") or e.get("id") or "item %d" % n,
-                 "season": e.get("season_number") or "", "episode": e.get("episode_number") or "",
-                 "date": e.get("release_date") or e.get("upload_date") or ""}
-        if str(u or "").startswith("http") and u != target and "__youtubedl_smuggle" not in u:
-            entry["url"] = u
-        else:  # no separate address: download it from the list by its position
-            entry.update(url=target, items=str(e.get("playlist_index") or n))
-        out.append(entry)
-    if not out and r.returncode != 0:
-        err = [l for l in r.stderr.splitlines() if l.startswith("ERROR")]
-        raise RuntimeError(err[-1][7:] if err else "couldn't read that page")
-    return out
 
 
 # ------------------------------------------------------------ 1.0.8: Royal Ripper updates and bug reports on GitHub

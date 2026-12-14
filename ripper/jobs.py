@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -20,8 +19,9 @@ import urllib.parse
 import urllib.request
 
 import ripper.nz
-from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, ENGINE_DIR, EXE,
-                          FRAGMENTS, IS_WIN, PLUGIN_DIR,
+from ripper.library import probe_media
+from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, EXE,
+                          FRAGMENTS, IS_WIN,
                           LANG3, LANG_NAMES, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE,
                           TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
 from ripper.net import host_matches, open_site, proxy_for, tls_args, url_host
@@ -32,16 +32,6 @@ from ripper.nz import (
 )
 
 # ----------------------------------------------------------------- core logic
-
-def split_extra(text):
-    """Split a free-text argument string, keeping Windows backslashes intact."""
-    out = []
-    for tok in shlex.split(text, posix=False):
-        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "\"'":
-            tok = tok[1:-1]
-        out.append(tok)
-    return out
-
 
 def seven_title_args(url):
     """7plus titles many episodes "Season 2 Episode 5" - not the "S2 E5" shape
@@ -261,17 +251,6 @@ def with_outdir(path, outdir):
     path - and the worker calls os.makedirs(os.path.dirname(final)), which raises
     [WinError 3] 'The system cannot find the path specified: '' on an empty dirname."""
     return path if os.path.dirname(path) else os.path.join(outdir, path)
-
-
-def nice_name(text, limit=120):
-    """A readable file name: keeps spaces and punctuation, drops only what Windows refuses.
-    An ASCII ':' is illegal in a Windows name, but instead of spacing it away the title's
-    "Episode 5: Name" shape keeps a colon via the full-width one, which Windows allows
-    (7plus writes its titles that way too)."""
-    t = str(text).replace(":", "\uff1a")
-    t = re.sub(r'[<>"\\/|?*\x00-\x1f]+', " ", t).replace("\u2019", "'")
-    t = re.sub(r"\s+", " ", t).strip().rstrip(". ")[:limit].rstrip(". ")
-    return "_" + t if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", t) else t
 
 
 def sub_info(path):
@@ -1829,19 +1808,6 @@ def set_titlebar_dark(win, dark):
         pass
 
 
-def probe_media(path):
-    ffprobe = tool_path("ffprobe")
-    if not ffprobe:
-        return {}
-    try:
-        r = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
-                           capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace",
-                           creationflags=NO_WINDOW)
-        return json.loads(r.stdout or "{}")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
-
-
 def thumb_supported(o):
     """yt-dlp errors out (failing the download) if asked to embed a thumbnail into WAV or WebM."""
     if o["mode"] == "Audio":
@@ -1851,14 +1817,6 @@ def thumb_supported(o):
 
 # What yt-dlp is doing, from the tag at the start of its output lines. Shown in the Status
 # column so the long quiet stretches (merging, embedding, retries) don't look like a hang.
-
-
-def plugin_args(exe):
-    """Load Royal Ripper's plugins (like the SBS fix) whichever yt-dlp is running - it otherwise
-    only finds them if it sits in the bin folder. Custom site engines are left as they are."""
-    if os.path.isdir(PLUGIN_DIR) and not os.path.abspath(exe).startswith(os.path.abspath(ENGINE_DIR)):
-        return ["--plugin-dirs", PLUGIN_DIR]
-    return []
 
 
 PHASES = {
@@ -1882,3 +1840,6 @@ def phase_of(line):
     if line.startswith("[info]") and "subtitles" in low and "writing" in low:
         return "Getting subs"
     return None
+
+from ripper.paths import split_extra
+from ripper.plugins import plugin_args
