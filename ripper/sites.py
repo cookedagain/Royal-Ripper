@@ -1048,7 +1048,7 @@ def signin_state(domain, pref=None, log=lambda t: None):
     browsers' local storage, so it harvests instead of looking for cookies and
     reports browser 'tvnz'."""
     if domain == "tvnz.co.nz":
-        from royalripper import tvnz_harvest_chromium, tvnz_harvest_firefox, tvnz_signin_state
+        from ripper.nz import tvnz_harvest_chromium, tvnz_harvest_firefox, tvnz_signin_state
         had = tvnz_signin_state() == "ready"
         got = tvnz_harvest_firefox(log) or tvnz_harvest_chromium(log)
         return "tvnz", "ready" if (got or had) else "no"

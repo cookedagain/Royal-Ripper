@@ -80,7 +80,7 @@ def set_proxies(text):
 def proxy_for(url):
     """The proxy to use for this URL's site, or None. Longest host suffix wins.
     Your NZ connection (one proxy for the whole TVNZ+ chain) wins over the table."""
-    from royalripper import nz_proxy_for  # lives in main for now (step 6 moves it to ripper.nz)
+    from ripper.nz import nz_proxy_for  # the NZ connection lives in ripper.nz
     nz = nz_proxy_for(url)
     if nz:
         return nz

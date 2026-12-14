@@ -3553,18 +3553,18 @@ class NZSiteTests(unittest.TestCase):
     """TVNZ+ and ThreeNow: URL routing, the NZ connection, and the play-data plumbing."""
 
     def setUp(self):
-        rr.set_nz_proxy("")
-        self.addCleanup(rr.set_nz_proxy, "")
-        rr._NZ_STREAM_HOSTS.clear()
-        self.addCleanup(rr._NZ_STREAM_HOSTS.clear)
+        ripper.nz.set_nz_proxy("")
+        self.addCleanup(ripper.nz.set_nz_proxy, "")
+        ripper.nz._NZ_STREAM_HOSTS.clear()
+        self.addCleanup(ripper.nz._NZ_STREAM_HOSTS.clear)
 
     # -- the NZ connection ----------------------------------------------------
     def test_no_nz_proxy_means_direct(self):
-        self.assertIsNone(rr.nz_proxy_for("https://www.tvnz.co.nz/player/tvepisode/x"))
+        self.assertIsNone(ripper.nz.nz_proxy_for("https://www.tvnz.co.nz/player/tvepisode/x"))
         self.assertIsNone(rr.proxy_for("https://www.tvnz.co.nz/x"))
 
     def test_nz_proxy_covers_the_whole_tvnz_chain(self):
-        rr.set_nz_proxy("socks5://nz:1080")
+        ripper.nz.set_nz_proxy("socks5://nz:1080")
         for url in ("https://www.tvnz.co.nz/player/tvepisode/x",
                     "https://edge-api.tvnz.co.nz/media/content/authorize",
                     "https://rest-prod-tvnz.evergentpd.com/tvnz/getEntitlements",
@@ -3572,65 +3572,65 @@ class NZSiteTests(unittest.TestCase):
             self.assertEqual(rr.proxy_for(url), "socks5://nz:1080", url)
 
     def test_nz_proxy_leaves_other_sites_alone(self):
-        rr.set_nz_proxy("socks5://nz:1080")
+        ripper.nz.set_nz_proxy("socks5://nz:1080")
         for url in ("https://www.threenow.co.nz/shows/x/mac_sh_1/mac_2",
                     "https://7plus.com.au/x", "https://evergent.example/x"):
             self.assertIsNone(rr.proxy_for(url), url)
 
     def test_nz_proxy_covers_stream_hosts_learned_from_authorize(self):
-        rr.set_nz_proxy("socks5://nz:1080")
-        rr._NZ_STREAM_HOSTS.append("vod.example-cdn.net")
+        ripper.nz.set_nz_proxy("socks5://nz:1080")
+        ripper.nz._NZ_STREAM_HOSTS.append("vod.example-cdn.net")
         self.assertEqual(rr.proxy_for("https://vod.example-cdn.net/a/b.mpd"), "socks5://nz:1080")
         self.assertIsNone(rr.proxy_for("https://other.example-cdn.net/a.mpd"))
 
     def test_nz_proxy_beats_the_per_site_table(self):
         rr.set_proxies("tvnz.co.nz http://table:1")
         self.addCleanup(rr.set_proxies, "")
-        rr.set_nz_proxy("http://nz:2")
+        ripper.nz.set_nz_proxy("http://nz:2")
         self.assertEqual(rr.proxy_for("https://www.tvnz.co.nz/x"), "http://nz:2")
         self.assertEqual(rr.proxy_for("https://threenow.co.nz/x"), None)
-        rr.set_nz_proxy("")
+        ripper.nz.set_nz_proxy("")
         self.assertEqual(rr.proxy_for("https://www.tvnz.co.nz/x"), "http://table:1")
 
     def test_nz_proxy_validation(self):
-        self.assertTrue(rr.set_nz_proxy("127.0.0.1:8080"))
-        self.assertFalse(rr.set_nz_proxy("socks5://127.0.0.1:1080"))
-        self.assertFalse(rr.set_nz_proxy(""))
-        self.assertEqual(rr._NZ_PROXY[0], "")
+        self.assertTrue(ripper.nz.set_nz_proxy("127.0.0.1:8080"))
+        self.assertFalse(ripper.nz.set_nz_proxy("socks5://127.0.0.1:1080"))
+        self.assertFalse(ripper.nz.set_nz_proxy(""))
+        self.assertEqual(ripper.nz._NZ_PROXY[0], "")
 
     def test_nz_connection_test_words_an_unset_connection(self):
-        self.assertIn("No NZ connection", rr.nz_connection_test(""))
-        self.assertIn("No NZ connection", rr.nz_connection_test(None))
+        self.assertIn("No NZ connection", ripper.nz.nz_connection_test(""))
+        self.assertIn("No NZ connection", ripper.nz.nz_connection_test(None))
 
     # -- URL routing ----------------------------------------------------------
     def test_tvnz_urls_route(self):
         for url in ("https://www.tvnz.co.nz/player/tvepisode/colin-from-accounts-s1-e1-flash",
                     "https://www.tvnz.co.nz/player/tvepisode/shortland-street-s2026-e49-shortland-street"):
-            self.assertRegex(url, rr.TVNZ_EPISODE, url)
+            self.assertRegex(url, ripper.nz.TVNZ_EPISODE, url)
         for url in ("https://www.tvnz.co.nz/tvseries/colin-from-accounts",
                     "https://www.tvnz.co.nz/tvseries/shortland-street/"):
-            self.assertRegex(url, rr.TVNZ_SHOW, url)
-        self.assertIsNone(rr.TVNZ_EPISODE.search("https://www.tvnz.co.nz/tvseries/colin-from-accounts"))
+            self.assertRegex(url, ripper.nz.TVNZ_SHOW, url)
+        self.assertIsNone(ripper.nz.TVNZ_EPISODE.search("https://www.tvnz.co.nz/tvseries/colin-from-accounts"))
 
     def test_threenow_urls_route(self):
         ep = "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314"
-        m = rr.THREENOW_EPISODE.search(ep)
+        m = ripper.nz.THREENOW_EPISODE.search(ep)
         self.assertEqual(m.groups(), ("the-blame", "179659", "mac_11890314"))
-        m = rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_9")
+        m = ripper.nz.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_9")
         self.assertEqual(m.groups(), ("the-blame", "179659", "mac_9"))
         # newer catalogue ids drop the mac_ prefix entirely (M<digits>-<digits>)
-        m = rr.THREENOW_EPISODE.search(
+        m = ripper.nz.THREENOW_EPISODE.search(
             "https://www.threenow.co.nz/shows/7-days/episode-19/mac_sh_61183/M112814-671")
         self.assertEqual(m.groups(), ("7-days", "61183", "M112814-671"))
-        show = rr.THREENOW_SHOW.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659")
+        show = ripper.nz.THREENOW_SHOW.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659")
         self.assertEqual(show.groups(), ("the-blame", "179659"))
-        self.assertIsNone(rr.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659"))
+        self.assertIsNone(ripper.nz.THREENOW_EPISODE.search("https://www.threenow.co.nz/shows/the-blame/mac_sh_179659"))
 
     def test_threenow_movies_say_so(self):
-        with self.assertRaises(rr.NZError) as ctx:
+        with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve("https://www.threenow.co.nz/movies/a-film/mac_123")
         self.assertIn("movies aren't in yet", str(ctx.exception))
-        with self.assertRaises(rr.NZError) as ctx:
+        with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve("https://www.threenow.co.nz/")
         self.assertIn("not a ThreeNow episode address", str(ctx.exception))
 
@@ -3639,7 +3639,7 @@ class NZSiteTests(unittest.TestCase):
         import base64
         import hmac
         secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # a made-up register reply
-        jwt = rr._tvnz_device_jwt("1a2b3c4d-5e6f-4a2b-8c9d-0e1f2a3b4c5d", secret)
+        jwt = ripper.nz._tvnz_device_jwt("1a2b3c4d-5e6f-4a2b-8c9d-0e1f2a3b4c5d", secret)
         head, body, sig = jwt.split(".")
         decode = lambda s: json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
         self.assertEqual(decode(head), {"alg": "HS256", "typ": "JWT"})
@@ -3657,32 +3657,32 @@ class NZSiteTests(unittest.TestCase):
     # -- caption shapes -------------------------------------------------------
     def test_text_tracks_from_every_shape(self):
         one = [{"src": "https://cdn/en.vtt", "srclang": "en", "label": "English", "kind": "captions"}]
-        self.assertEqual(rr._nz_text_tracks("https://cdn/sub.vtt"),
+        self.assertEqual(ripper.nz._nz_text_tracks("https://cdn/sub.vtt"),
                          [{"src": "https://cdn/sub.vtt", "srclang": "en", "label": "subtitles",
                            "kind": "captions"}])
-        self.assertEqual(rr._nz_text_tracks(["https://cdn/mi.vtt"]),
+        self.assertEqual(ripper.nz._nz_text_tracks(["https://cdn/mi.vtt"]),
                          [{"src": "https://cdn/mi.vtt", "srclang": "en", "label": "subtitles",
                            "kind": "captions"}])
-        self.assertEqual(rr._nz_text_tracks({"mi": "https://cdn/mi.vtt"}),
+        self.assertEqual(ripper.nz._nz_text_tracks({"mi": "https://cdn/mi.vtt"}),
                          [{"src": "https://cdn/mi.vtt", "srclang": "mi", "label": "mi",
                            "kind": "captions"}])
-        self.assertEqual(rr._nz_text_tracks([{"url": "https://cdn/en.vtt", "language": "en-NZ",
+        self.assertEqual(ripper.nz._nz_text_tracks([{"url": "https://cdn/en.vtt", "language": "en-NZ",
                                               "name": "English"}]), one)
-        self.assertEqual(rr._nz_text_tracks([{"src": "https://cdn/en.vtt", "srclang": "en-NZ",
+        self.assertEqual(ripper.nz._nz_text_tracks([{"src": "https://cdn/en.vtt", "srclang": "en-NZ",
                                               "label": "English"}]), one)
-        self.assertEqual(rr._nz_text_tracks(None), [])
-        self.assertEqual(rr._nz_text_tracks(["ftp://nope"]), [])
+        self.assertEqual(ripper.nz._nz_text_tracks(None), [])
+        self.assertEqual(ripper.nz._nz_text_tracks(["ftp://nope"]), [])
 
     # -- the sign-in state ----------------------------------------------------
     def test_signin_state_needs_an_unexpired_token(self):
         saved = rr._load_json
         self.addCleanup(setattr, rr, "_load_json", saved)
         rr._load_json = lambda path, default: {}
-        self.assertEqual(rr.tvnz_signin_state(), "no")
+        self.assertEqual(ripper.nz.tvnz_signin_state(), "no")
         rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() - 10}
-        self.assertEqual(rr.tvnz_signin_state(), "no")
+        self.assertEqual(ripper.nz.tvnz_signin_state(), "no")
         rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() + 3600}
-        self.assertEqual(rr.tvnz_signin_state(), "ready")
+        self.assertEqual(ripper.nz.tvnz_signin_state(), "ready")
 
     def test_harvest_reads_firefox_localstorage(self):
         import sqlite3
@@ -3708,8 +3708,8 @@ class NZSiteTests(unittest.TestCase):
             con.commit()
             con.close()
             ripper.sites.firefox_profiles = lambda root=None: [prof]
-            self.assertTrue(rr.tvnz_harvest_firefox())
-        path = written.get(rr.TVNZ_TOKEN_FILE) or {}
+            self.assertTrue(ripper.nz.tvnz_harvest_firefox())
+        path = written.get(ripper.nz.TVNZ_TOKEN_FILE) or {}
         self.assertEqual(path.get("accessToken"), at)
         self.assertEqual(path.get("contactID"), "contact-123")
         self.assertEqual(path.get("expiresAt"), 1797232548.0)
@@ -3721,7 +3721,7 @@ class NZSiteTests(unittest.TestCase):
             con.commit()
             con.close()
             ripper.sites.firefox_profiles = lambda root=None: [prof]
-            self.assertFalse(rr.tvnz_harvest_firefox())
+            self.assertFalse(ripper.nz.tvnz_harvest_firefox())
 
     # -- the ThreeNow play data ----------------------------------------------
     def fullscreen_fixture(self):
@@ -3817,7 +3817,7 @@ class NZSiteTests(unittest.TestCase):
         saved_api = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         ripper.sites._api_json = lambda url, headers=None, timeout=15: {"seasons": []}
-        with self.assertRaises(rr.NZError) as ctx:
+        with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve(
                 "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
         self.assertIn("left the service", str(ctx.exception))
@@ -3825,15 +3825,15 @@ class NZSiteTests(unittest.TestCase):
     # -- the TVNZ+ play chain -------------------------------------------------
     def fake_tvnz_chain(self, authorize_body=None):
         """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
-        saved_post, saved_open, saved_api = rr._tvnz_post, ripper.net.open_site, ripper.sites._api_json
-        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
+        saved_post, saved_open, saved_api = ripper.nz._tvnz_post, ripper.net.open_site, ripper.sites._api_json
+        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
         self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
-        rr.tvnz_harvest_firefox = lambda log=None: False  # the browser harvests stay offline
-        rr.tvnz_harvest_chromium = lambda log=None: False
+        ripper.nz.tvnz_harvest_firefox = lambda log=None: False  # the browser harvests stay offline
+        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
         state = {"authorize": None, "register": None}
 
         def fake_post(url, body, headers=None):
@@ -3854,7 +3854,7 @@ class NZSiteTests(unittest.TestCase):
                     "licenseToken": "cat-token",
                     "subtitle": ["https://subs.tvnz-cdn.example/en.vtt"]}}
             raise AssertionError(url)
-        rr._tvnz_post = fake_post
+        ripper.nz._tvnz_post = fake_post
         ripper.net.open_site = lambda req, timeout, *a, **kw: FakeJsonRead(json.dumps(
             {"access_token": "edge-token"}).encode())
         ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {}}
@@ -3877,8 +3877,8 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(headers["x-device-id"].count("."), 2)  # the device token is a JWT
         self.assertEqual(headers["x-device-id"], body["deviceToken"])
         # the device was persisted for next time, and the stream host joined the NZ set
-        self.assertEqual(devices[rr.TVNZ_DEVICE_FILE]["deviceId"], "reg-dev")
-        self.assertIn("vod.tvnz-cdn.example", rr._NZ_STREAM_HOSTS)
+        self.assertEqual(devices[ripper.nz.TVNZ_DEVICE_FILE]["deviceId"], "reg-dev")
+        self.assertIn("vod.tvnz-cdn.example", ripper.nz._NZ_STREAM_HOSTS)
 
     def test_tvnz_registers_the_signin_device_not_a_made_up_one(self):
         # TVNZ's register refuses a fresh uuid ("Invalid or missing device identifier"):
@@ -3888,7 +3888,7 @@ class NZSiteTests(unittest.TestCase):
         self.addCleanup(setattr, rr, "_save_json", saved_save)
         rr._load_json = lambda path, default: (
             {"accessToken": "at", "contactID": "c-1", "deviceId": "dev-from-signin"}
-            if path == rr.TVNZ_TOKEN_FILE else default)
+            if path == ripper.nz.TVNZ_TOKEN_FILE else default)
         rr._save_json = lambda path, data: None
         state = self.fake_tvnz_chain()
         rr.tvnz_authorize("x")
@@ -3902,7 +3902,7 @@ class NZSiteTests(unittest.TestCase):
         rr._save_json = lambda path, data: None
         self.fake_tvnz_chain(authorize_body={
             "header": {"code": -1, "errors": [{"code": "40050151", "description": "Not entitled to play"}]}})
-        with self.assertRaises(rr.TVNZGeoError) as ctx:
+        with self.assertRaises(ripper.nz.TVNZGeoError) as ctx:
             rr.tvnz_authorize("x")
         self.assertIn("only plays in New Zealand", str(ctx.exception))
         self.assertIn("NZ connection", str(ctx.exception))
@@ -3910,7 +3910,7 @@ class NZSiteTests(unittest.TestCase):
     def test_tvnz_authorize_picks_up_a_browser_signin_when_it_has_none(self):
         # a sign-in made in Firefox/Edge/Chrome since - no dialog visit needed
         saved_load, saved_save = rr._load_json, rr._save_json
-        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
+        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_load_json", saved_load)
         self.addCleanup(setattr, rr, "_save_json", saved_save)
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
@@ -3922,24 +3922,24 @@ class NZSiteTests(unittest.TestCase):
         def fake_firefox_harvest(log=None):
             rr._load_json = lambda path, default=None: {"accessToken": "fresh", "contactID": "c-1"}
             return True
-        rr.tvnz_harvest_firefox = fake_firefox_harvest
+        ripper.nz.tvnz_harvest_firefox = fake_firefox_harvest
         play = rr.tvnz_authorize("x")
         self.assertEqual(play["contentUrl"], "https://vod.tvnz-cdn.example/manifest.mpd")
 
     def test_tvnz_signin_error_when_the_token_has_run_out(self):
-        saved_post, saved_load = rr._tvnz_post, rr._load_json
-        saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
+        saved_post, saved_load = ripper.nz._tvnz_post, rr._load_json
+        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
         self.addCleanup(setattr, rr, "_load_json", saved_load)
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
         rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
-        rr.tvnz_harvest_firefox = lambda log=None: False
-        rr.tvnz_harvest_chromium = lambda log=None: False
-        rr._tvnz_post = lambda url, body, headers=None: {
+        ripper.nz.tvnz_harvest_firefox = lambda log=None: False
+        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
+        ripper.nz._tvnz_post = lambda url, body, headers=None: {
             "GetEntitlementsResponseMessage": {"responseCode": "0",
                                                "failureMessage": [{"errorCode": "111111111"}]}}
-        with self.assertRaises(rr.TVNZSigninError) as ctx:
+        with self.assertRaises(ripper.nz.TVNZSigninError) as ctx:
             rr.tvnz_authorize("x")
         self.assertIn("run out", str(ctx.exception))
 
@@ -3980,7 +3980,7 @@ class NZSiteTests(unittest.TestCase):
                      "ed_dt": "2020-01-01T00:00:00Z"}]}
             return {"data": []}
         ripper.sites._api_json = fake_api
-        entries = rr.tvnz_show_episodes("colin-from-accounts")
+        entries = ripper.nz.tvnz_show_episodes("colin-from-accounts")
         self.assertEqual(entries, [
             ("S01E01 - One", "https://www.tvnz.co.nz/player/tvepisode/ep-1", "1", "1")])
 
@@ -3988,20 +3988,20 @@ class NZSiteTests(unittest.TestCase):
         saved_api = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         ripper.sites._api_json = lambda url, headers=None, timeout=15: self.fullscreen_fixture()
-        entries = rr.threenow_show_episodes("179659", "the-blame")
+        entries = ripper.nz.threenow_show_episodes("179659", "the-blame")
         self.assertEqual(entries, [(
             "S01E01 - Episode 1",
             "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314",
             "1", "1")])
 
     def test_list_entries_routes_the_nz_shows(self):
-        saved = (rr.tvnz_show_episodes, rr.threenow_show_episodes)
+        saved = (ripper.nz.tvnz_show_episodes, ripper.nz.threenow_show_episodes)
         self.addCleanup(setattr, rr, "tvnz_show_episodes", saved[0])
         self.addCleanup(setattr, rr, "threenow_show_episodes", saved[1])
         hits = []
-        rr.tvnz_show_episodes = lambda slug, log=None: hits.append("tvnz") or [
+        ripper.nz.tvnz_show_episodes = lambda slug, log=None: hits.append("tvnz") or [
             ("S01E01 - X", "https://www.tvnz.co.nz/player/tvepisode/x", "1", "1")]
-        rr.threenow_show_episodes = lambda sid, slug="", log=None: hits.append("three") or [
+        ripper.nz.threenow_show_episodes = lambda sid, slug="", log=None: hits.append("three") or [
             ("S01E01 - Y", "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2", "1", "1")]
         self.assertEqual(rr.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
                                          {}, log=None)[0]["url"],
@@ -4024,8 +4024,8 @@ class NZSiteTests(unittest.TestCase):
         self.assertIsNone(rr._tvnz_licence_headers({}))
 
     def test_tvnz_authorize_hands_the_edge_token_to_the_recipe(self):
-        saved = (rr._tvnz_post, ripper.net.open_site, rr._load_json, rr._save_json, rr._tvnz_device_jwt,
-                 rr._tvnz_tokens, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
+        saved = (ripper.nz._tvnz_post, ripper.net.open_site, rr._load_json, rr._save_json, ripper.nz._tvnz_device_jwt,
+                 ripper.nz._tvnz_tokens, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
         self.addCleanup(setattr, rr, "_tvnz_post", saved[0])
         self.addCleanup(setattr, ripper.net, "open_site", saved[1])
         self.addCleanup(setattr, rr, "_load_json", saved[2])
@@ -4034,12 +4034,12 @@ class NZSiteTests(unittest.TestCase):
         self.addCleanup(setattr, rr, "_tvnz_tokens", saved[5])
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[6])
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[7])
-        rr._tvnz_tokens = lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}
+        ripper.nz._tvnz_tokens = lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}
         rr._load_json = lambda path, default=None: {"deviceId": "D1", "secret": "S"}
         rr._save_json = lambda path, data: None
-        rr._tvnz_device_jwt = lambda device_id, secret: "JWT"
-        rr.tvnz_harvest_firefox = lambda log=None: False
-        rr.tvnz_harvest_chromium = lambda log=None: False
+        ripper.nz._tvnz_device_jwt = lambda device_id, secret: "JWT"
+        ripper.nz.tvnz_harvest_firefox = lambda log=None: False
+        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
         def fake_post(url, body, headers=None):
             if "/getEntitlements" in url:
                 return {"GetEntitlementsResponseMessage": {"ovatToken": "OV"}}
@@ -4051,7 +4051,7 @@ class NZSiteTests(unittest.TestCase):
                         "contentUrl": "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/a.mpd",
                         "licenseUrl": "https://go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense?ptoken=P"}}
             return {}
-        rr._tvnz_post = fake_post
+        ripper.nz._tvnz_post = fake_post
         class FakeTokenReply:
             def __init__(self, body): self.body = body
             def read(self): return self.body
@@ -4076,7 +4076,7 @@ class NZSiteTests(unittest.TestCase):
         rec = rr.tvnz_resolve("https://www.tvnz.co.nz/player/tvepisode/taskmaster-nz-1")
         self.assertEqual(rec["licence_headers"], {"Authorization": "Bearer ET"})
         # the manifest and the licence host it learned both ride the NZ connection
-        rr.set_nz_proxy("http://nz:1")
+        ripper.nz.set_nz_proxy("http://nz:1")
         self.assertEqual(rr.proxy_for(rec["source"]["src"]), "http://nz:1")
         self.assertEqual(rr.proxy_for(rec["source"]["key_systems"]["com.widevine.alpha"]["license_url"]),
                          "http://nz:1")
@@ -4087,16 +4087,16 @@ class NZSiteTests(unittest.TestCase):
         url = ("https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/h/index.mpd"
                "?filter=video&ads.ad_rule=1&ads.output=xml_vmap1"
                "&python_pipeline_config=ttml_removal")
-        clean = rr._tvnz_clean_manifest_url(url)
+        clean = ripper.nz._tvnz_clean_manifest_url(url)
         self.assertNotIn("ads.", clean)
         self.assertIn("filter=video", clean)
         self.assertIn("python_pipeline_config=ttml_removal", clean)
 
     def test_tvnz_manifest_url_without_ads_params_is_untouched(self):
         plain = "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/h/index.mpd?filter=video"
-        self.assertEqual(rr._tvnz_clean_manifest_url(plain), plain)
-        self.assertEqual(rr._tvnz_clean_manifest_url(""), "")
-        self.assertIsNone(rr._tvnz_clean_manifest_url(None))
+        self.assertEqual(ripper.nz._tvnz_clean_manifest_url(plain), plain)
+        self.assertEqual(ripper.nz._tvnz_clean_manifest_url(""), "")
+        self.assertIsNone(ripper.nz._tvnz_clean_manifest_url(None))
 
 
 
@@ -4283,7 +4283,7 @@ class TvnzPostRetryTests(unittest.TestCase):
             return FakeReply()
 
         ripper.net.open_site = flaky
-        self.assertEqual(rr._tvnz_post("https://x", {"a": 1}), {"ok": True})
+        self.assertEqual(ripper.nz._tvnz_post("https://x", {"a": 1}), {"ok": True})
         self.assertEqual(len(calls), 3)
 
     def test_an_http_error_answers_once(self):
@@ -4298,8 +4298,8 @@ class TvnzPostRetryTests(unittest.TestCase):
             raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b""))
 
         ripper.net.open_site = denied
-        with self.assertRaises(rr.NZError):
-            rr._tvnz_post("https://x", {"a": 1})
+        with self.assertRaises(ripper.nz.NZError):
+            ripper.nz._tvnz_post("https://x", {"a": 1})
         self.assertEqual(len(calls), 1)
 
 
@@ -4386,8 +4386,8 @@ class MpdManifestPatienceTests(unittest.TestCase):
                     b'<Representation id="1" height="1080" bandwidth="1" '
                     b'cenc:default_KID="b5f357ba-36cd-5d5d-bbc1-883140fd46a1">'
                     b'</Representation></AdaptationSet></Period></MPD>')
-        rr.set_nz_proxy("")
-        self.addCleanup(rr.set_nz_proxy, "")
+        ripper.nz.set_nz_proxy("")
+        self.addCleanup(ripper.nz.set_nz_proxy, "")
         real_sleep = rr.time.sleep
         self.addCleanup(setattr, rr.time, "sleep", real_sleep)
         rr.time.sleep = lambda s: None
@@ -4417,7 +4417,7 @@ class MpdManifestPatienceTests(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, io.BytesIO(b""))
             return FakeReply(self.mpd)
 
-        rr.set_nz_proxy("http://127.0.0.1:18163")
+        ripper.nz.set_nz_proxy("http://127.0.0.1:18163")
         pssh, heights, text = self._run_with(flaky)
         self.assertEqual(len(calls), 3)
         self.assertIn(b"pssh", base64.b64decode(pssh))
@@ -4446,7 +4446,7 @@ class MpdManifestPatienceTests(unittest.TestCase):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
 
-        rr.set_nz_proxy("http://127.0.0.1:18163")
+        ripper.nz.set_nz_proxy("http://127.0.0.1:18163")
         pssh, _heights, _text = self._run_with(gone)
         self.assertEqual(len(calls), 1)
         self.assertIsNone(pssh)
@@ -5152,7 +5152,7 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
                     mock.patch.object(rr, "tvnz_harvest_firefox", self._patched(posts)["tvnz_harvest_firefox"]), \
                     mock.patch.object(rr, "tvnz_harvest_chromium", self._patched(posts)["tvnz_harvest_chromium"]), \
                     mock.patch.object(rr, "TVNZ_DEVICE_FILE", os.path.join(d, "dev.json")):
-                with self.assertRaises(rr.NZError) as ctx:
+                with self.assertRaises(ripper.nz.NZError) as ctx:
                     rr.tvnz_authorize("some-episode")
             self.assertIn("play ticket", str(ctx.exception))
             self.assertEqual(len(calls), 3)
@@ -5222,7 +5222,7 @@ class TestChromiumSignins(unittest.TestCase):
                    (key("deviceref"), b"\x01" + "dev-9".encode("utf-16-le")),
                    (b"_https://www.msn.com\x00\x01" + "theme".encode("utf-16-le"), b"\x01x")]
         root = tempfile.mkdtemp()
-        saved = (ripper.sites._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        saved = (ripper.sites._chromium_roots, ripper.nz.TVNZ_TOKEN_FILE, rr._save_json)
         self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
         self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
         self.addCleanup(setattr, rr, "_save_json", saved[2])
@@ -5231,26 +5231,26 @@ class TestChromiumSignins(unittest.TestCase):
         with open(os.path.join(leveldb, "000003.log"), "wb") as f:
             f.write(self._log_bytes(entries))
         ripper.sites._chromium_roots = lambda: [("edge", root)]
-        rr.TVNZ_TOKEN_FILE = os.path.join(root, "tvnz-signin.json")
+        ripper.nz.TVNZ_TOKEN_FILE = os.path.join(root, "tvnz-signin.json")
         wrote = {}
         rr._save_json = lambda path, data: wrote.setdefault(path, data)
-        self.assertTrue(rr.tvnz_harvest_chromium())
-        tokens = wrote[rr.TVNZ_TOKEN_FILE]
+        self.assertTrue(ripper.nz.tvnz_harvest_chromium())
+        tokens = wrote[ripper.nz.TVNZ_TOKEN_FILE]
         self.assertEqual(tokens["accessToken"], "AT.SI.GN")
         self.assertEqual(tokens["contactID"], "c-9")
         self.assertEqual(tokens["deviceId"], "dev-9")
         self.assertIn("expiresAt", tokens)
 
     def test_tvnz_harvest_chromium_says_no_without_a_signin(self):
-        saved = (ripper.sites._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        saved = (ripper.sites._chromium_roots, ripper.nz.TVNZ_TOKEN_FILE, rr._save_json)
         self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
         self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
         self.addCleanup(setattr, rr, "_save_json", saved[2])
         ripper.sites._chromium_roots = lambda: []
-        rr.TVNZ_TOKEN_FILE = "x.json"
+        ripper.nz.TVNZ_TOKEN_FILE = "x.json"
         wrote = []
         rr._save_json = lambda path, data: wrote.append(path)
-        self.assertFalse(rr.tvnz_harvest_chromium())
+        self.assertFalse(ripper.nz.tvnz_harvest_chromium())
         self.assertEqual(wrote, [])
 
     def test_chromium_cookie_names_exact_and_subdomains(self):
@@ -5526,20 +5526,20 @@ class WeatherRetryTests(unittest.TestCase):
 
     def _nzd(self, value):
         """Set the NZ connection for a test, restored afterwards."""
-        saved = rr._NZ_PROXY[0]
-        self.addCleanup(rr._NZ_PROXY.__setitem__, 0, saved)
-        rr._NZ_PROXY[0] = value
+        saved = ripper.nz._NZ_PROXY[0]
+        self.addCleanup(ripper.nz._NZ_PROXY.__setitem__, 0, saved)
+        ripper.nz._NZ_PROXY[0] = value
 
     def test_the_failure_text_picks_the_probe_target(self):
         self._nzd("socks5://10.2.0.2:1")
         target, kind = rr.weather_target("The site's licence server is having a rough patch",
                                          "https://www.tvnz.co.nz/tvepisode/x")
-        self.assertEqual((target, kind), (rr.TVNZ_EV, "licence"))
+        self.assertEqual((target, kind), (ripper.nz.TVNZ_EV, "licence"))
         target, kind = rr.weather_target("The CDN refused the fetch (403)",
                                          "https://www.tvnz.co.nz/tvepisode/x")
-        self.assertEqual((target, kind), (rr.TVNZ_CDN, "cdn"))
+        self.assertEqual((target, kind), (ripper.nz.TVNZ_CDN, "cdn"))
         target, kind = rr.weather_target("Network problem", "https://www.threenow.co.nz/shows/x")
-        self.assertEqual((target, kind), (rr.THREENOW_API, "site"))
+        self.assertEqual((target, kind), (ripper.nz.THREENOW_API, "site"))
         page = "https://iview.abc.net.au/video/xyz"
         self.assertEqual(rr.weather_target("Network problem", page), (page, "site"))
 
@@ -5578,7 +5578,7 @@ class WeatherRetryTests(unittest.TestCase):
         ripper.net.open_site = self._open(503)
         self.assertEqual(rr.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
                          ("stormy", "HTTP 503"))
-        rr._NZ_PROXY[0] = ""
+        ripper.nz._NZ_PROXY[0] = ""
         self.assertEqual(rr.site_calm("anything", "https://www.tvnz.co.nz/e")[0], "unknown")
 
     def test_calm_needs_two_clean_probes_in_a_row(self):
@@ -6594,11 +6594,11 @@ class ThreenowHopTests(unittest.TestCase):
     def setUp(self):
         fd, self.hist = tempfile.mkstemp(suffix=".jsonl")
         os.close(fd)
-        self._old = (rr.HISTORY_FILE, rr._threenow_playback)
+        self._old = (rr.HISTORY_FILE, ripper.nz._threenow_playback)
         rr.HISTORY_FILE = self.hist
 
     def tearDown(self):
-        rr.HISTORY_FILE, rr._threenow_playback = self._old
+        rr.HISTORY_FILE, ripper.nz._threenow_playback = self._old
         os.remove(self.hist)
 
     def _alive(self, table):
@@ -6612,12 +6612,12 @@ class ThreenowHopTests(unittest.TestCase):
                 return {}
             raise urllib.error.HTTPError("https://edge.api.brightcove.com/x", 403,
                                          "Forbidden", None, None)
-        rr._threenow_playback = fake_pb
+        ripper.nz._threenow_playback = fake_pb
         return probed
 
     def test_the_hop_walks_down_to_the_newest_alive_episode(self):
         probed = self._alive({"mid5": True})
-        picked = rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        picked = ripper.nz._threenow_hop(self._catalog(), "v16", "7-days", "1")
         self.assertEqual((picked[2], picked[3], picked[4]), (5, "v5", "mid5"))
         self.assertIn("mid6", probed)      # the ones between were checked...
         self.assertIn("mid15", probed)
@@ -6631,15 +6631,15 @@ class ThreenowHopTests(unittest.TestCase):
             f.write(json.dumps({"url": "https://www.threenow.co.nz/shows/7-days/"
                                        "episode-5/mac_sh_1/v5"}) + "\n")
         self._alive({"mid5": True})
-        with self.assertRaises(rr.NZError) as ctx:
-            rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        with self.assertRaises(ripper.nz.NZError) as ctx:
+            ripper.nz._threenow_hop(self._catalog(), "v16", "7-days", "1")
         self.assertIn("already in your history", str(ctx.exception))
         self.assertIn("Episode 5", str(ctx.exception))
 
     def test_all_dead_says_so_in_plain_words(self):
         self._alive({})
-        with self.assertRaises(rr.NZError) as ctx:
-            rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        with self.assertRaises(ripper.nz.NZError) as ctx:
+            ripper.nz._threenow_hop(self._catalog(), "v16", "7-days", "1")
         self.assertIn("no longer serves", str(ctx.exception))
 
     def test_a_resolve_with_a_dead_episode_grabs_the_next_alive_one(self):
@@ -6694,7 +6694,7 @@ class ThreeNowHopGateTests(unittest.TestCase):
             probed.append(url.rsplit("/", 1)[-1])
             raise urllib.error.URLError("the connection dropped")
         self._route(fake_api)
-        with self.assertRaises(rr.NZError) as ctx:
+        with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                 "mac_sh_61183/v16", log=lambda t: None)
         self.assertIn("Couldn't read ThreeNow's play data", str(ctx.exception))
@@ -6712,7 +6712,7 @@ class ThreeNowHopGateTests(unittest.TestCase):
                 raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
             raise urllib.error.URLError("the tunnel is down")
         self._route(fake_api)
-        with self.assertRaises(rr.NZError) as ctx:
+        with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                 "mac_sh_61183/v16", log=lambda t: None)
         self.assertIn("Couldn't reach ThreeNow", str(ctx.exception))
@@ -6731,7 +6731,7 @@ class ThreeNowHopGateTests(unittest.TestCase):
         real_hist = rr.load_history
         self.addCleanup(setattr, rr, "load_history", real_hist)
         rr.load_history = lambda: []  # nothing is "already had"
-        with self.assertRaises(rr.NZError):
+        with self.assertRaises(ripper.nz.NZError):
             rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                 "mac_sh_61183/v16", log=lambda t: None)
         self.assertEqual(len(probed), 6)  # the limit counts every probe
@@ -6800,28 +6800,28 @@ class NudgesTests(unittest.TestCase):
     sign-in still has, and the save-drive heads-up before a queue starts."""
 
     def setUp(self):
-        self._tokens = rr._tvnz_tokens
+        self._tokens = ripper.nz._tvnz_tokens
 
     def tearDown(self):
-        rr._tvnz_tokens = self._tokens
+        ripper.nz._tvnz_tokens = self._tokens
 
     def test_the_signin_expiry_reads_in_plain_words(self):
-        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3 * 86400}
-        self.assertEqual(rr.tvnz_signin_expires_text(), "about 3 days")
-        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
-        self.assertEqual(rr.tvnz_signin_expires_text(), "about 1 h")
-        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 300}
-        self.assertEqual(rr.tvnz_signin_expires_text(), "under 5 min")
-        rr._tvnz_tokens = lambda: {}
-        self.assertEqual(rr.tvnz_signin_expires_text(), "")
-        rr._tvnz_tokens = lambda: {"expiresAt": time.time() - 10}
-        self.assertEqual(rr.tvnz_signin_expires_text(), "")
+        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() + 3 * 86400}
+        self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "about 3 days")
+        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
+        self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "about 1 h")
+        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() + 300}
+        self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "under 5 min")
+        ripper.nz._tvnz_tokens = lambda: {}
+        self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "")
+        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() - 10}
+        self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "")
 
     def test_the_checkup_tells_you_to_refresh_when_its_soon(self):
         real_sites, real_state = ripper.sites.SIGNIN_SITES, ripper.sites.signin_state
         ripper.sites.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
         ripper.sites.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
-        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
+        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
         try:
             states = rr.checkup_signins()
         finally:
@@ -7108,7 +7108,7 @@ class CheckupTests(unittest.TestCase):
         self._patch("sites.signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
         self._patch("sites.saved_login_usable", lambda site, log=None: True)
         self._patch("site_status", lambda target: ("fine", "answers quick"))
-        self._patch("nz_connection_test",
+        self._patch("nz.nz_connection_test",
                     lambda proxy=None: "The NZ connection works: 1.2.3.4 answers from New Zealand. "
                                        "TVNZ+ will play.")
         self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
@@ -7197,13 +7197,13 @@ class CheckupTests(unittest.TestCase):
         os.remove(sfile)
         self.assertEqual(rr.checkup_settings_file(),
                          ("OK", "no settings file yet - the defaults are in use"))
-        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection works: 1.2.3.4 "
+        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection works: 1.2.3.4 "
                                                              "answers from New Zealand. TVNZ+ will play.")
         self.assertEqual(rr.checkup_nz()[0], "OK")
-        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection answers from AU "
+        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection answers from AU "
                                                              "(1.2.3.4), not New Zealand - TVNZ+ will still refuse.")
         self.assertEqual(rr.checkup_nz()[0], "NOTE")
-        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection didn't work "
+        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection didn't work "
                                                              "(timed out). Check the proxy address.")
         self.assertEqual(rr.checkup_nz()[0], "FIX")
 
@@ -7257,39 +7257,39 @@ class WatchAirTests(unittest.TestCase):
                 {"videoId": "v3", "availableDate": "not-a-date"},
                 {"videoId": "v4"}, {}]}]}
         self._patch("sites._api_json", fake_api)
-        self.assertEqual(rr.threenow_air_dates("179659"),
+        self.assertEqual(ripper.nz.threenow_air_dates("179659"),
                          {"v1": "2026-12-20", "v2": "2026-12-05"})
 
         def dead(url, headers=None, timeout=15):
             raise urllib.error.URLError("no connection")
         self._patch("sites._api_json", dead)
-        self.assertEqual(rr.threenow_air_dates("179659"), {})  # failed read: yesterday's behavior
+        self.assertEqual(ripper.nz.threenow_air_dates("179659"), {})  # failed read: yesterday's behavior
 
     def test_dates_and_notes_read_plainly(self):
-        self.assertEqual(rr._air_day("2026-12-20T20:59:00+13:00"), "2026-12-20")
-        self.assertEqual(rr._air_day("2026-13-99T00:00:00Z"), "")  # a date that isn't one
-        self.assertEqual(rr._air_day(None), "")
-        self.assertEqual(rr._pretty_day("2027-01-02"),
+        self.assertEqual(ripper.nz._air_day("2026-12-20T20:59:00+13:00"), "2026-12-20")
+        self.assertEqual(ripper.nz._air_day("2026-13-99T00:00:00Z"), "")  # a date that isn't one
+        self.assertEqual(ripper.nz._air_day(None), "")
+        self.assertEqual(ripper.nz._pretty_day("2027-01-02"),
                          time.strftime("%a %d %b", time.strptime("2027-01-02", "%Y-%m-%d")))
-        self.assertEqual(rr._pretty_day("soon"), "soon")
-        one = rr.expect_air_note([{"label": "S02E03 - X", "date": self.FUTURE}])
-        self.assertEqual(one, "S02E03 - X airs %s - will queue it then." % rr._pretty_day(self.FUTURE))
-        many = rr.expect_air_note([{"label": "A", "date": self.FUTURE},
+        self.assertEqual(ripper.nz._pretty_day("soon"), "soon")
+        one = ripper.nz.expect_air_note([{"label": "S02E03 - X", "date": self.FUTURE}])
+        self.assertEqual(one, "S02E03 - X airs %s - will queue it then." % ripper.nz._pretty_day(self.FUTURE))
+        many = ripper.nz.expect_air_note([{"label": "A", "date": self.FUTURE},
                                    {"label": "B", "date": "2027-02-02"}])
         self.assertEqual(many, "2 new episodes air from %s - will queue them then."
-                         % rr._pretty_day(self.FUTURE))
+                         % ripper.nz._pretty_day(self.FUTURE))
 
     def test_hold_future_episodes_keeps_the_order_and_the_undated(self):
         eps = self._eps()
-        keep, held = rr.hold_future_episodes(eps, {"mac_111": self.FUTURE}, "2026-12-12")
+        keep, held = ripper.nz.hold_future_episodes(eps, {"mac_111": self.FUTURE}, "2026-12-12")
         self.assertEqual(keep, [eps[0]])
         self.assertEqual(held, [{"label": "S01E02 - New",
                                  "ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
                                  "date": self.FUTURE}])
-        keep, held = rr.hold_future_episodes(eps, {"mac_111": self.PAST}, "2026-12-12")
+        keep, held = ripper.nz.hold_future_episodes(eps, {"mac_111": self.PAST}, "2026-12-12")
         self.assertEqual(keep, eps)  # past-dated and undated queue on as always
         self.assertEqual(held, [])
-        keep, held = rr.hold_future_episodes(eps, {}, "2026-12-12")
+        keep, held = ripper.nz.hold_future_episodes(eps, {}, "2026-12-12")
         self.assertEqual(keep, eps)
         self.assertEqual(held, [])
 
@@ -7302,11 +7302,11 @@ class WatchAirTests(unittest.TestCase):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659",
                  "name": "The Blame", "match": "", "last": "never", "got": 0}
         app, logs = self._app([entry])
-        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.FUTURE})
+        self._patch("nz.threenow_air_dates", lambda sid, log=None: {"mac_111": self.FUTURE})
         saved = self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, [self._eps()[0]])  # the aired one queues now
-        self.assertEqual(note, "S01E02 - New airs %s - will queue it then." % rr._pretty_day(self.FUTURE))
+        self.assertEqual(note, "S01E02 - New airs %s - will queue it then." % ripper.nz._pretty_day(self.FUTURE))
         self.assertIn("Watch list: %s" % note, logs)
         self.assertEqual(entry["expect_air"],
                          {"ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
@@ -7319,7 +7319,7 @@ class WatchAirTests(unittest.TestCase):
                  "expect_air": {"ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
                                 "date": self.PAST, "label": "S01E02 - New"}}
         app, logs = self._app([entry])
-        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.PAST})
+        self._patch("nz.threenow_air_dates", lambda sid, log=None: {"mac_111": self.PAST})
         self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, self._eps())  # aired: queued like any other episode
@@ -7330,7 +7330,7 @@ class WatchAirTests(unittest.TestCase):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
         app, _logs = self._app([entry])
         hits = []
-        self._patch("threenow_air_dates", lambda sid, log=None: hits.append(sid) or {"mac_111": self.FUTURE})
+        self._patch("nz.threenow_air_dates", lambda sid, log=None: hits.append(sid) or {"mac_111": self.FUTURE})
         keep, note = app._watch_hold_unaired({}, "179659", self._eps())
         self.assertEqual(keep, self._eps())  # a manual queue downloads the lot, dated or not
         self.assertEqual(note, "")
@@ -7339,7 +7339,7 @@ class WatchAirTests(unittest.TestCase):
     def test_no_readable_dates_changes_nothing(self):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
         app, _logs = self._app([entry])
-        self._patch("threenow_air_dates", lambda sid, log=None: {})
+        self._patch("nz.threenow_air_dates", lambda sid, log=None: {})
         self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, self._eps())
@@ -7360,11 +7360,11 @@ class WatchAirTests(unittest.TestCase):
         self.assertEqual(rr.load_watch()[0]["expect_air"]["date"], self.FUTURE)
 
     def test_the_catch_up_check_fires_when_an_air_day_has_arrived(self):
-        self.assertTrue(rr.air_due([{"expect_air": {"date": self.PAST}}], today="2026-12-12"))
-        self.assertFalse(rr.air_due([{"expect_air": {"date": self.FUTURE}}], today="2026-12-12"))
-        self.assertFalse(rr.air_due([{"name": "X"}], today="2026-12-12"))
-        self.assertFalse(rr.air_due([], today="2026-12-12"))
-        self.assertFalse(rr.air_due(None, today="2026-12-12"))
+        self.assertTrue(ripper.nz.air_due([{"expect_air": {"date": self.PAST}}], today="2026-12-12"))
+        self.assertFalse(ripper.nz.air_due([{"expect_air": {"date": self.FUTURE}}], today="2026-12-12"))
+        self.assertFalse(ripper.nz.air_due([{"name": "X"}], today="2026-12-12"))
+        self.assertFalse(ripper.nz.air_due([], today="2026-12-12"))
+        self.assertFalse(ripper.nz.air_due(None, today="2026-12-12"))
         src = open(os.path.join(os.path.dirname(rr.__file__), "royalripper.py"),
                    encoding="utf-8").read()
         self.assertIn("air_due(self.watch) or (self.v[\"watch_daily\"].get()", src)
@@ -7455,8 +7455,8 @@ class SiteStatusTests(unittest.TestCase):
     too - the tunnel is the usual culprit there."""
 
     def setUp(self):
-        saved = rr._NZ_PROXY[0]
-        self.addCleanup(rr._NZ_PROXY.__setitem__, 0, saved)
+        saved = ripper.nz._NZ_PROXY[0]
+        self.addCleanup(ripper.nz._NZ_PROXY.__setitem__, 0, saved)
 
     def _probe(self, results):
         calls = []
@@ -7469,7 +7469,7 @@ class SiteStatusTests(unittest.TestCase):
         return calls
 
     def test_plain_verdicts_in_plain_words(self):
-        rr._NZ_PROXY[0] = ""
+        ripper.nz._NZ_PROXY[0] = ""
         self._probe([(True, "HTTP 200"), (False, "HTTP 502"), (False, "timed out")])
         self.assertEqual(rr.site_status(("9Now", "https://www.9now.com.au", "site")),
                          ("fine", "HTTP 200"))
@@ -7479,34 +7479,34 @@ class SiteStatusTests(unittest.TestCase):
                          ("no answer", "timed out"))
 
     def test_tvnz_without_an_nz_connection_says_so(self):
-        rr._NZ_PROXY[0] = ""
+        ripper.nz._NZ_PROXY[0] = ""
         self._probe([(True, "HTTP 200")])
-        verdict, detail = rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))
+        verdict, detail = rr.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence"))
         self.assertEqual(verdict, "fine")
         self.assertIn("no NZ connection set", detail)
 
     def test_tvnz_with_a_working_connection_reports_both(self):
-        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(True, "HTTP 200")])
-        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
-        rr.nz_connection_test = lambda: "The NZ connection works: 1.2.3.4 answers from New Zealand."
-        self.assertEqual(rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence")),
+        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
+        ripper.nz.nz_connection_test = lambda: "The NZ connection works: 1.2.3.4 answers from New Zealand."
+        self.assertEqual(rr.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence")),
                          ("fine", "HTTP 200 - the NZ connection checks out"))
 
     def test_tvnz_through_a_tunnel_in_the_wrong_country(self):
-        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(True, "HTTP 200")])
-        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
-        rr.nz_connection_test = lambda: "The NZ connection answers from AU (1.2.3.4), not New Zealand - TVNZ+ will still refuse."
-        self.assertEqual(rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))[0], "rough right now")
+        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
+        ripper.nz.nz_connection_test = lambda: "The NZ connection answers from AU (1.2.3.4), not New Zealand - TVNZ+ will still refuse."
+        self.assertEqual(rr.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence"))[0], "rough right now")
 
     def test_tvnz_through_a_dead_tunnel(self):
-        rr._NZ_PROXY[0] = "socks5://10.2.0.2:1"
+        ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(False, "timed out")])
-        self.addCleanup(setattr, rr, "nz_connection_test", rr.nz_connection_test)
-        rr.nz_connection_test = lambda: "The NZ connection didn't work (timed out). Check the proxy address..."
-        verdict, detail = rr.site_status(("TVNZ+", rr.TVNZ_EV, "licence"))
-        self.assertEqual((verdict, detail), ("no answer", rr.nz_connection_test()))
+        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
+        ripper.nz.nz_connection_test = lambda: "The NZ connection didn't work (timed out). Check the proxy address..."
+        verdict, detail = rr.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence"))
+        self.assertEqual((verdict, detail), ("no answer", ripper.nz.nz_connection_test()))
 
     def test_every_supported_service_has_a_row(self):
         names = [t[0] for t in rr.STATUS_TARGETS]
@@ -7521,27 +7521,27 @@ class SigninStateTests(unittest.TestCase):
     the Sign-in status dialog alike, browser preference included."""
 
     def test_tvnz_reports_harvested_tokens(self):
-        saved = (rr.tvnz_signin_state, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
+        saved = (ripper.nz.tvnz_signin_state, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
         self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
         asked = []
-        rr.tvnz_signin_state = lambda: asked.append("state") or "idle"
-        rr.tvnz_harvest_firefox = lambda log: asked.append("firefox") or {"token": "t"}
-        rr.tvnz_harvest_chromium = lambda log: asked.append("chrome")
+        ripper.nz.tvnz_signin_state = lambda: asked.append("state") or "idle"
+        ripper.nz.tvnz_harvest_firefox = lambda log: asked.append("firefox") or {"token": "t"}
+        ripper.nz.tvnz_harvest_chromium = lambda log: asked.append("chrome")
         self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
         self.assertEqual(asked, ["state", "firefox"])  # firefox's tokens win, chrome never asked
 
     def test_tvnz_without_tokens_anywhere(self):
-        saved = (rr.tvnz_signin_state, rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium)
+        saved = (ripper.nz.tvnz_signin_state, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
         self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
         self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
         self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
-        rr.tvnz_signin_state = lambda: "idle"
-        rr.tvnz_harvest_firefox = lambda log: None
-        rr.tvnz_harvest_chromium = lambda log: None
+        ripper.nz.tvnz_signin_state = lambda: "idle"
+        ripper.nz.tvnz_harvest_firefox = lambda log: None
+        ripper.nz.tvnz_harvest_chromium = lambda log: None
         self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "no"))
-        rr.tvnz_signin_state = lambda: "ready"  # tokens saved by an earlier harvest still count
+        ripper.nz.tvnz_signin_state = lambda: "ready"  # tokens saved by an earlier harvest still count
         self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
 
     def test_other_sites_go_through_the_browser_order(self):
