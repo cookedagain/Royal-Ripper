@@ -1399,3 +1399,21 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
 - git checkout in a PowerShell line that fails to parse does not run - the
   second script run then cut an already-cut file. Restore-then-rerun cost
   three attempts.
+
+
+### Step 9 - ripper/plugins.py (commit d5c75f5)
+- Moved: _repo_row, fetch_catalog, load_catalog_cache, parse_repo, plugin_folder,
+  extract_plugin, install_plugin, installed_plugins (~160 lines). gh_json and
+  plugin_args were already there from C3/step 8, so update's gh_json import stays
+  from ripper.plugins (chose plugins over net: gh_json is GitHub-specific JSON
+  over fetch_text, not a general network primitive).
+- main imports the ten plugin names from ripper.plugins; _repo_row/plugin_folder/
+  extract_plugin are only reached as rr.<name> by tests, so main carries them with
+  an if-False lint shim (same precedent as paths.py); identity verified.
+- Test retargets this step: 0. Lazy royalripper imports added: none.
+- Gates: suite 526 OK; pyflakes clean; census 0 everywhere; kwarg total 396
+  (main 111 + plugins 10); GUI smoke == all good (window visible).
+- Latent pre-existing bug noticed while the visible smoke ran: _tab_changed fires
+  before the notebook has a selected tab and self.tabs.index("current") raises
+  TclError 'expected integer but got ""' - Tk swallows it, nothing dies. Left
+  unfixed (moves-only); suggest a guard at the de-scaffold step.
