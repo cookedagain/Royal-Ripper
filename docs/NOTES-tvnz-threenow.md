@@ -1351,3 +1351,51 @@ Share-injection census: paths 0 (+__file__), logs 0, net 0, tools 0 (+__file__),
 sites 0, nz 0, jobs 0, royalripper 0.
 
 Next: step 8 ripper/library.py (archive, history, watch list, naming, export/import).
+
+
+## 2026-12-14 - module split: checks C1-C3 + step 8 (library) - GLM session
+
+Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..2810209).
+
+### Checks C1-C3 (commit cabbd03)
+- C1: SplitGuards.test_protected_block_hash_matches_the_pre_split_text runs
+  git show fc58dfd:royalripper.py, hashes the banner-to-banner block and asserts
+  d7cd4ce4... - matches (ran fully, not skipped).
+- C2: threshold now PRE_SPLIT_FUNC_COUNT = 393 (recorded from fc58dfd) as a total
+  across royalripper.py + every ripper/*.py; today's total 396.
+- C3: _load_json/_save_json/stamp_age/write_stamp -> ripper/paths.py; _url_keys ->
+  ripper/net.py; load_history/_HIST_CACHE -> new ripper/library.py; gh_json -> new
+  ripper/plugins.py; probe_media/thumb_supported/plugin_args/phase_of ->
+  ripper/jobs.py (phase_of went with PHASES, which the first cut had stranded).
+  After rewiring, the ONLY lazy 'from royalripper import' left in ripper/ is
+  tools.py's _PYWIDEVINE_PINS (correction-7 list). GUI smoke now shows the window
+  (owner request) instead of withdrawing it.
+
+### Step 8 - ripper/library.py (commit 02c0199)
+- Moved to library: archive_id, in_archive, SOURCE_TAGS, _source_of, _codec_name,
+  _channels, _lang, release_name, NFO_LOGO, scene_nfo, kodi_nfo, write_nfo,
+  save_thumbnail, _EXPIRY_KEY, expiry_of, plex_rel, plex_move, add_history,
+  unseen_episodes, load_watch, save_watch, list_entries (~450 lines) plus the
+  C3-moved probe_media/_url_keys/stamp_age/write_stamp consolidated there.
+- plugin_args moved on to ripper/plugins.py now (step 9's home) because
+  list_entries uses it and library may not import jobs.
+- nice_name + split_extra (stdlib-only text helpers) -> ripper/paths.py; jobs
+  imports split_extra/plugin_args/probe_media explicitly.
+- Test retargets this step: 0 (rr.* patches still flow through the temporary
+  _SharedModule.__setattr__ propagation).
+
+### Gates (after both commits)
+- G1 suite 526 OK (skipped=6), exit 0. G2 pyflakes clean everywhere. G3 census 0
+  everywhere (paths/tools only carry __file__). G4 kwarg total 396 >= 393
+  (main 119, paths 9, logs 4, net 17, tools 52, sites 62, nz 26, jobs 81,
+  library 24, plugins 2). G5 GUI smoke == all good, window visible on screen.
+  G6/G7 covered by the suite.
+
+### Gotchas for the next session
+- The step-8 carve script needed three fixes: EOF spans (cut() now takes an
+  explicit end predicate), plugin_args cut stopping before PHASES, and a ',,'
+  bug in the generated import block. Banner-span sweeping bit us again -
+  verify span contents before carving.
+- git checkout in a PowerShell line that fails to parse does not run - the
+  second script run then cut an already-cut file. Restore-then-rerun cost
+  three attempts.
