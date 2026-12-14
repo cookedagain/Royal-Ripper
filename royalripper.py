@@ -45,6 +45,8 @@ import ripper.tools
 import ripper.sites
 import ripper.nz
 import ripper.jobs
+import ripper.library
+import ripper.plugins
 ripper.MODULES.append(ripper.paths)
 ripper.MODULES.append(ripper.logs)
 ripper.MODULES.append(ripper.net)
@@ -52,21 +54,23 @@ ripper.MODULES.append(ripper.tools)
 ripper.MODULES.append(ripper.sites)
 ripper.MODULES.append(ripper.nz)
 ripper.MODULES.append(ripper.jobs)
-from ripper.paths import (APP_NAME, APP_ID, IS_WIN, EXE,
-                          NO_WINDOW, BASE_DIR, BIN_DIR, SETTINGS_FILE, ARCHIVE_FILE,
-                          LOG_DIR, PLUGIN_DIR, BUNDLED_PLUGIN_SOURCE, ENGINE_DIR,
-                          FRAGMENTS, GITHUB_API, PLUGIN_CACHE,
-                          PLUGIN_QUERIES, PLUGIN_SKIP, CACHE_MAX_AGE, SYSTEM_INSTALL,
-                          PROG_TAG, PROG_TEMPLATE, QUALITIES, CONTAINERS, AUDIO_FORMATS,
-                          BROWSERS, PLEX, TEMPLATES, AUTO_RETRY_WAIT,
-                          WEATHER_CAP, WEATHER_SPIN_CAP, HISTORY_FILE,
-                          WATCH_FILE, LAST_WATCH_FILE, LAST_UPDATE_FILE,
-                          AUTO_UPDATE_EVERY, load_settings, LANG_NAMES, LANG2, LANG3,
-                          MEDIA_EXTS, AUDIO_EXTS)
+ripper.MODULES.append(ripper.library)
+ripper.MODULES.append(ripper.plugins)
+from ripper.paths import (APP_NAME, APP_ID, IS_WIN, EXE, NO_WINDOW, BASE_DIR, BIN_DIR,
+                          SETTINGS_FILE, ARCHIVE_FILE, LOG_DIR, PLUGIN_DIR,
+                          BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, FRAGMENTS, GITHUB_API, PLUGIN_CACHE,
+                          PLUGIN_QUERIES, PLUGIN_SKIP, CACHE_MAX_AGE, SYSTEM_INSTALL, PROG_TAG,
+                          PROG_TEMPLATE, QUALITIES, CONTAINERS, AUDIO_FORMATS, BROWSERS, PLEX,
+                          TEMPLATES, AUTO_RETRY_WAIT, WEATHER_CAP, WEATHER_SPIN_CAP,
+                          HISTORY_FILE, WATCH_FILE, LAST_WATCH_FILE, LAST_UPDATE_FILE,
+                          AUTO_UPDATE_EVERY, load_settings, LANG_NAMES, LANG2, LANG3, MEDIA_EXTS,
+                          AUDIO_EXTS, _load_json, _save_json, stamp_age, write_stamp)
+
 from ripper.logs import is_noisy_warning, friendly_error, mask_args, scrub
-from ripper.net import (canonical_site, host_matches, url_host,
+from ripper.net import (
+                          _url_keys,canonical_site, host_matches, url_host,
                         set_proxies, proxy_for, open_site,
-                        cert_hint, tls_args, fetch_text, fetch)
+                        cert_hint, tls_args, fetch)
 from ripper.tools import (tool_path, make_executable, open_path, open_url, load_engines,
                           save_engines, engine_for, suggest_site, auto_assign_engines,
                           BAD_ENGINES, DEFAULT_ENGINES, install_extras, EXTRA_TOOLS,
@@ -100,23 +104,26 @@ from ripper.nz import (TVNZ_CDN, TVNZ_EV, TVNZ_EDGE, TVNZ_QUERY, TVNZ_API_USER,
                        threenow_show_episodes, _pretty_day, threenow_air_dates,
                        hold_future_episodes, expect_air_note, air_due,
                        _threenow_playback, _threenow_hop, _NZ_STREAM_HOSTS)
-from ripper.jobs import (
-    srt_cues, save_queue, load_queue, sub_info, media_duration,
-    subtitle_problems, record_live, detect_hardware, recommend_encoder, encoder_name,
-    encode_file, explain_row_text, keeps_item_line, start_disk_note, verify_media,
-    filelock_hit, pick_subs, mux_pack, stream_heights, swap_candidates,
-    seven_stream_state, auth_args, with_outdir, safe_name, manifest_of,
-    video_height, nm_row_text, nm_phase, SmoothProgress, FILELOCK_TEXT,
-    NET_RETRY_TEXT, SBS_REGISTERED_TEXT, VIDEO_EXTS, AUDIO_WORK, SAVED_FIELDS,
-    ENC_CODECS, ENC_QUALITY, ENC_SPEED, ENC_RESIZE, ENC_AUDIO,
-    GPU_VENDORS, NFO_STYLES, MIN_QUALITIES, PARALLEL, set_titlebar_dark,
-    split_extra, seven_title_args, build_args, nice_name, run_capture,
-    run_nm3u8, run_nm3u8_captured, move_finished, aria2_args, mux_mkvmerge,
-    convert_subs_subtitleedit, scheduled_rate, wait_site_calm, STATUS_TARGETS, site_status,
-    decode_verified, media_fingerprint, ohash_from_streamhash, fingerprints_match, fingerprint_why,
-    site_tagged_path, stored_fingerprint, _receipts_file, _sha256_file, disk_free_gb,
-    disk_minimum_gb, notify,
-)
+from ripper.plugins import gh_json
+from ripper.library import _HIST_CACHE, load_history
+from ripper.jobs import (srt_cues, save_queue, load_queue, sub_info, media_duration,
+                         subtitle_problems, record_live, detect_hardware, recommend_encoder,
+                         encoder_name, encode_file, explain_row_text, keeps_item_line,
+                         start_disk_note, verify_media, filelock_hit, pick_subs, mux_pack,
+                         stream_heights, swap_candidates, seven_stream_state, auth_args,
+                         with_outdir, safe_name, manifest_of, video_height, nm_row_text, nm_phase,
+                         SmoothProgress, FILELOCK_TEXT, NET_RETRY_TEXT, SBS_REGISTERED_TEXT,
+                         VIDEO_EXTS, AUDIO_WORK, SAVED_FIELDS, ENC_CODECS, ENC_QUALITY, ENC_SPEED,
+                         ENC_RESIZE, ENC_AUDIO, GPU_VENDORS, NFO_STYLES, MIN_QUALITIES, PARALLEL,
+                         set_titlebar_dark, split_extra, seven_title_args, build_args, nice_name,
+                         run_capture, run_nm3u8, run_nm3u8_captured, move_finished, aria2_args,
+                         mux_mkvmerge, convert_subs_subtitleedit, scheduled_rate, wait_site_calm,
+                         STATUS_TARGETS, site_status, decode_verified, media_fingerprint,
+                         ohash_from_streamhash, fingerprints_match, fingerprint_why,
+                         site_tagged_path, stored_fingerprint, _receipts_file, _sha256_file,
+                         disk_free_gb, disk_minimum_gb, notify, phase_of, probe_media,
+                         plugin_args, thumb_supported)
+
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from
 # the zip's royalripper.py with a ^VERSION = " regex, and RoyalRipper.bat findstr's
 # it. ripper/paths.py carries the same value; a test fails if the two ever differ.
@@ -2751,20 +2758,6 @@ SOURCE_TAGS = {"abc.net.au": ("ABC iView", "iVIEW"), "10.com.au": ("10", "TEN"),
                "7plus.com.au": ("7plus", "7PLUS"), "9now.com.au": ("9Now", "9NOW"), "tubitv.com": ("Tubi", "TUBI"),
                "youtube.com": ("YouTube", "YT"), "youtu.be": ("YouTube", "YT")}
 
-
-def probe_media(path):
-    ffprobe = tool_path("ffprobe")
-    if not ffprobe:
-        return {}
-    try:
-        r = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
-                           capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace",
-                           creationflags=NO_WINDOW)
-        return json.loads(r.stdout or "{}")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
-
-
 def srt_sidecar_target(path, lang):
     """Where a subtitle track's .srt sidecar lives: "Show [id].en.srt" next to the file.
     An unknown/unspecified language gets the plain name - players pick "Show.srt" up too."""
@@ -3136,27 +3129,6 @@ def plex_move(path, info, outdir, audio=False, log=lambda t: None):
     log("Filed for Plex/Jellyfin: %s" % os.path.relpath(target, outdir))
     return target
 
-
-def _load_json(path, default):
-    try:
-        # utf-8-sig: a settings.json saved by something else (PowerShell, an editor)
-        # may carry a BOM - plain utf-8 throws on it and the app would silently
-        # start with default settings and then overwrite the real ones.
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
-
-
-def _save_json(path, data):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-    except OSError:
-        pass
-
-
 def tvnz_authorize(content_id, log=lambda t: None):
     """The play data for one TVNZ+ episode: its DASH manifest, Widevine licence and
     captions. Raises TVNZSigninError / TVNZGeoError / NZError, worded for people."""
@@ -3451,51 +3423,6 @@ def add_history(entry):
         pass
     _HIST_CACHE["key"] = None  # the next read must see the new line, mtime granularity be damned
 
-
-_HIST_CACHE: dict = {"key": None, "out": []}  # (file, mtime) -> parsed lines; the history
-                                             # is re-read too often for a full parse each call
-
-
-def load_history():
-    try:
-        key = (HISTORY_FILE, os.path.getmtime(HISTORY_FILE))
-    except OSError:
-        key = (HISTORY_FILE, None)
-    if _HIST_CACHE["key"] == key:
-        return list(_HIST_CACHE["out"])
-    out = []
-    try:
-        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                    if isinstance(e, dict):
-                        out.append(e)
-                except ValueError:
-                    pass
-    except OSError:
-        pass
-    _HIST_CACHE["key"] = key
-    _HIST_CACHE["out"] = out
-    return list(out)
-
-
-def _url_keys(url):
-    """The ways one episode's address is recognised again: written loosely (the
-    scheme, www, a trailing slash and anything after # don't matter), the same
-    without its query string, and - ThreeNow spells its episode addresses two
-    ways - without the episode-N step. A youtube-style address keeps its query,
-    because that's where the video's id lives."""
-    u = re.sub(r"^[a-z]+://(www\.)?", "", str(url or "").lower()).split("#", 1)[0]
-    u = u.rstrip("/")
-    keys = {u}
-    if "?" in u:
-        base = u.split("?", 1)[0].rstrip("/")
-        keys.add(u if re.search(r"(?:^|[?&])v=[^&]+", u) else base)
-    keys.add(re.sub(r"/episode-\d+(?=/)", "", u).rstrip("/"))
-    return keys
-
-
 def unseen_episodes(urls, history=None):
     """The queue-only-new preference: which of a show's episode addresses the
     history doesn't have yet. -> (kept, how many were skipped)."""
@@ -3522,23 +3449,6 @@ def save_watch(items):
             json.dump(items, f, indent=2, ensure_ascii=False)
     except OSError:
         pass
-
-
-def stamp_age(path):
-    try:
-        return time.time() - float(open(path).read().strip())
-    except (OSError, ValueError):
-        return float("inf")
-
-
-def write_stamp(path):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(str(time.time()))
-    except OSError:
-        pass
-
 
 def list_entries(exe, url, o, log=lambda t: None):
     """Everything a season / series / playlist / feed / channel page holds, for the episode
@@ -4251,39 +4161,6 @@ def install_selfcheck(log=lambda t: None, base=None):
     _save_json(INSTALL_CHECK_FILE, {"last": VERSION})
     return found
 
-
-def thumb_supported(o):
-    """yt-dlp errors out (failing the download) if asked to embed a thumbnail into WAV or WebM."""
-    if o["mode"] == "Audio":
-        return o["audio_fmt"] != "wav"
-    return o["container"] != "webm"
-
-
-# What yt-dlp is doing, from the tag at the start of its output lines. Shown in the Status
-# column so the long quiet stretches (merging, embedding, retries) don't look like a hang.
-PHASES = {
-    "[Merger]": "Merging", "[SubtitlesConvertor]": "Converting subs", "[EmbedSubtitle]": "Embedding subs",
-    "[Metadata]": "Adding metadata", "[EmbedThumbnail]": "Adding thumbnail", "[ExtractAudio]": "Converting audio",
-    "[FixupM3u8]": "Fixing up", "[FixupStretched]": "Fixing up", "[FixupDuplicateMoov]": "Fixing up",
-    "[FixupTimestamp]": "Fixing up", "[FixupDuration]": "Fixing up", "[MoveFiles]": "Finishing",
-}
-
-
-def phase_of(line):
-    """Status text for a yt-dlp output line, or None if it doesn't change what's happening."""
-    for tag, text in PHASES.items():
-        if line.startswith(tag):
-            return text
-    low = line.lower()
-    if "retrying" in low or "got error" in low:
-        return "Retrying"
-    if line.startswith("[download] Destination:"):
-        return "Downloading"
-    if line.startswith("[info]") and "subtitles" in low and "writing" in low:
-        return "Getting subs"
-    return None
-
-
 def diagnose(ytdlp, url, o, login, log):
     """List what a URL offers (formats, protection flags, subtitles) without downloading. Saves a report."""
     eng = engine_for(url)
@@ -4346,20 +4223,7 @@ def parse_progress(line):
         res = ""
     return pct, pct_txt, parts[2].strip(), parts[3].strip(), res, parts[5].strip()
 
-
-def plugin_args(exe):
-    """Load Royal Ripper's plugins (like the SBS fix) whichever yt-dlp is running - it otherwise
-    only finds them if it sits in the bin folder. Custom site engines are left as they are."""
-    if os.path.isdir(PLUGIN_DIR) and not os.path.abspath(exe).startswith(os.path.abspath(ENGINE_DIR)):
-        return ["--plugin-dirs", PLUGIN_DIR]
-    return []
-
-
 # -------------------------------------------------------------------- plugins
-
-def gh_json(url):
-    return json.loads(fetch_text(url, {"Accept": "application/vnd.github+json"}))
-
 
 def _repo_row(i):
     return {"full_name": i["full_name"], "desc": i.get("description") or "",

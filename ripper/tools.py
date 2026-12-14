@@ -70,7 +70,7 @@ def open_url(url):
     been uninstalled), so this reads the registered browser directly and starts it itself,
     like the browser vendors' own updaters do. Falls back to Firefox, then to the shell.
     """
-    from royalripper import firefox_exe
+    from ripper.sites import firefox_exe
     if IS_WIN:
         try:
             import winreg
@@ -318,7 +318,7 @@ EXTRA_RETRY_FILE = os.path.join(BIN_DIR, ".extras-tried")
 
 def install_extras(log, force=False):
     """The pack's extra tools, fetched quietly in the background (retried at most once a day)."""
-    from royalripper import stamp_age, write_stamp
+    from ripper.paths import stamp_age, write_stamp
     if not IS_WIN:
         return
     if not force and stamp_age(EXTRA_RETRY_FILE) < 20 * 3600:
@@ -370,7 +370,7 @@ TOOL_FILES = {
 
 def _gh_asset_ref(repo, pattern, deep=False):
     """'url|updated' of a repo's newest matching release file (changes when a new build is out)."""
-    from royalripper import gh_json
+    from ripper.plugins import gh_json
     for path in ("/releases/latest", "/releases?per_page=%d" % (100 if deep else 5)):
         data = gh_json(GITHUB_API + "/repos/" + repo + path)
         for rel in (data if isinstance(data, list) else [data]):
@@ -405,7 +405,7 @@ def tool_works(name):
 def update_tool(name, log, busy=lambda: False):
     """Replace one tool with its newest version - the old files are only deleted once the new
     one runs; if anything goes wrong the old ones go back. -> "updated", "same", "skipped" or an error"""
-    from royalripper import _load_json, _save_json
+    from ripper.paths import _load_json, _save_json
     files, installer, _ = TOOL_FILES[name]
     versions = _load_json(TOOL_VERSIONS_FILE, {})
     ref = latest_tool_ref(name)
@@ -459,7 +459,7 @@ def update_tool(name, log, busy=lambda: False):
 
 def update_all_tools(log, busy=lambda: False, force=False):
     """Weekly check of every helper tool (yt-dlp updates itself daily). -> {tool: result}"""
-    from royalripper import _load_json, _save_json
+    from ripper.paths import _load_json, _save_json
     if not IS_WIN:
         return {}
     out = {}
@@ -505,7 +505,7 @@ def remove_retired_tools(log=lambda t: None):
 
 def vanished_tools():
     """Tools that were here before but have gone (usually an antivirus quarantining them)."""
-    from royalripper import SETUP_TOOLS, _load_json, _save_json
+    from ripper.paths import _load_json, _save_json
     known = {n for _, n, _ in SETUP_TOOLS + EXTRA_TOOLS}
     seen = [t for t in _load_json(SEEN_TOOLS_FILE, []) if t in known]  # retired tools aren't "missing"
     gone = [t for t in seen if not tool_path(t)]
@@ -527,7 +527,7 @@ def clean_mac_junk(root=None, log=lambda t: None):
     """Delete the "._name" and .DS_Store files (and __MACOSX folders) a Mac leaves behind - they
     once made Royal Ripper pick a fake engine. Only real AppleDouble stubs are removed. -> count"""
     root = root or BASE_DIR
-    from royalripper import WORK_DIR  # the jobs module's work folder (moves with it)
+    from ripper.sites import WORK_DIR
     n = 0
     for dirpath, dirs, files in os.walk(root):
         if "__MACOSX" in dirs:
@@ -795,7 +795,7 @@ def install_ffmpeg(log):
 def _github_asset(repo, pattern, deep=False):
     """URL of the newest release file in a GitHub repo whose name matches the regex
     (deep: look through the last 100 releases, for older lines like SubtitleEdit 4.x)."""
-    from royalripper import gh_json
+    from ripper.plugins import gh_json
     for path in ("/releases/latest", "/releases?per_page=%d" % (100 if deep else 5)):
         data = gh_json(GITHUB_API + "/repos/" + repo + path)
         for rel in (data if isinstance(data, list) else [data]):

@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import io
 import json
+import glob
 import os
 import platform
 import re
@@ -593,6 +594,29 @@ class SplitGuards(unittest.TestCase):
                          PROTECTED_BLOCK_SHA256,
                          "the protected (Widevine) block changed - it must stay verbatim")
 
+    def test_protected_block_hash_matches_the_pre_split_text(self):
+        # Self-check for the constant above: extract the same banner-to-banner
+        # block straight out of the pre-split commit and hash it. Skipped when
+        # git (or the commit) isn't available, e.g. in a shipped zip.
+        import hashlib
+        import subprocess
+        PROTECTED_BLOCK_SHA256 = "d7cd4ce4b85435c11a3a3844fb05b397abfffd7777dc5ca7f7453ea6f1ac4a67"
+        try:
+            p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
+                               capture_output=True, cwd=BASE, timeout=30)
+        except OSError:
+            self.skipTest("git not available")
+        if p.returncode != 0:
+            self.skipTest("pre-split commit fc58dfd not available: %s"
+                          % p.stderr.decode("utf-8", "replace").strip())
+        lines = p.stdout.decode("utf-8").splitlines(keepends=True)
+        a = next(n for n, l in enumerate(lines) if "Protected (Widevine) streams" in l)
+        z = next(n for n in range(a + 1, len(lines)) if "already-downloaded archive" in lines[n])
+        block = "".join(lines[a:z])
+        self.assertEqual(hashlib.sha256(block.encode("utf-8")).hexdigest(),
+                         PROTECTED_BLOCK_SHA256,
+                         "the recorded constant no longer matches the pre-split text")
+
 
     def test_rr_patch_targets_exist(self):
         # Every rr.NAME the tests rebind must exist on the royalripper module and
@@ -612,7 +636,8 @@ class SplitGuards(unittest.TestCase):
             val = getattr(obj, attr)
             if callable(val) and not isinstance(val, type):
                 homes = ("royalripper", "__main__") + tuple(
-                    "ripper." + m for m in ("paths", "logs", "net", "tools", "sites", "nz", "jobs"))
+                    "ripper." + m for m in ("paths", "logs", "net", "tools", "sites", "nz",
+                                            "jobs", "library", "plugins"))
                 self.assertIn(getattr(val, "__module__", ""), homes,
                               "rr.%s is a re-export now - patch ripper.<module>.%s" % (name, name))
 
@@ -2001,10 +2026,22 @@ class HostedRetryTests(unittest.TestCase):
                 if node.args.kwarg:
                     names.add("**" + node.args.kwarg.arg)
                 funcs[node.name] = names
-        self.assertGreater(len(funcs), 100)  # the sweep really is reading the app
-        # (main carries ~150 module functions since the job engine moved to
-        # ripper.jobs in split step 7; jobs.py is swept separately by the
-        # command-line _kwarg_sweep.py gate)
+        # The split moved functions into ripper modules, so the old "main has
+        # >200 functions" sanity check became a total: functions across
+        # royalripper.py plus every ripper module must still reach the
+        # pre-split count, recorded from fc58dfd by running _kwarg_sweep.py on
+        # "git show fc58dfd:royalripper.py" (393).
+        PRE_SPLIT_FUNC_COUNT = 393
+        total = 0
+        for path in [rr.__file__] + sorted(
+                glob.glob(os.path.join(BASE, "ripper", "*.py"))):
+            with open(path, encoding="utf-8-sig") as f:
+                ptree = ast.parse(f.read())
+            total += sum(1 for n in ptree.body
+                         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        self.assertGreaterEqual(total, PRE_SPLIT_FUNC_COUNT,
+                                "module functions went missing in the split: "
+                                "%d < %d" % (total, PRE_SPLIT_FUNC_COUNT))
         problems = []
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -7134,7 +7171,7 @@ class CheckupTests(unittest.TestCase):
                                               "signin_browser": ""})
         self._patch("disk_free_gb", lambda path: 100.0)
         self._patch("check_app_update", lambda: None)
-        self._patch("stamp_age", lambda path: 100.0)
+        self._patch("paths.stamp_age", lambda path: 100.0)
         sfile = os.path.join(self.tmp, "settings.json")
         self._patch("SETTINGS_FILE", sfile)
         with open(sfile, "w", encoding="utf-8") as f:

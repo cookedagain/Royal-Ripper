@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import sys
+import time
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
@@ -237,3 +238,46 @@ def load_settings():
 if False:  # lint only: these live in the other ripper modules (the loader injects them)
     SIGNIN_BROWSER_CHOICES = ENC_CODECS = ENC_QUALITY = ENC_SPEED = None
     ENC_RESIZE = ENC_AUDIO = GPU_VENDORS = NFO_STYLES = MIN_QUALITIES = PARALLEL = None
+
+
+# ---- state-file and stamp helpers (moved from royalripper.py in the split;
+#     every ripper module imports them from here, never lazily from main)
+
+def _load_json(path, default):
+    try:
+        # utf-8-sig: a settings.json saved by something else (PowerShell, an editor)
+        # may carry a BOM - plain utf-8 throws on it and the app would silently
+        # start with default settings and then overwrite the real ones.
+        with open(path, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+
+def _save_json(path, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+
+def stamp_age(path):
+    try:
+        return time.time() - float(open(path).read().strip())
+    except (OSError, ValueError):
+        return float("inf")
+
+
+
+def write_stamp(path):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+

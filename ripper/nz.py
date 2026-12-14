@@ -188,7 +188,7 @@ def _tvnz_post(url, body, headers=None):
 
 
 def _tvnz_tokens():
-    from royalripper import _load_json  # state files stay with main
+    from ripper.paths import _load_json
     return _load_json(TVNZ_TOKEN_FILE, {}) or {}
 
 
@@ -217,7 +217,7 @@ def tvnz_harvest_firefox(log=lambda t: None):
     localStorage database and saves the two identifiers Royal Ripper needs. -> True if new
     tokens were saved."""
     import sqlite3
-    from royalripper import _save_json  # state files stay with main
+    from ripper.paths import _save_json
     saved = False
     for prof in firefox_profiles():
         db = os.path.join(prof, "webappsstore.sqlite")
@@ -272,7 +272,7 @@ def tvnz_harvest_chromium(log=lambda t: None):
     """Pick up the TVNZ+ sign-in the user made in Edge or Chrome - the same three
     identifiers tvnz_harvest_firefox reads out of Firefox's localStorage, here from the
     browsers' Local Storage files. -> True if new tokens were saved."""
-    from royalripper import _save_json
+    from ripper.paths import _save_json
     found = {}
     for origin, name, value in chromium_ls_records():
         if "tvnz" in origin.lower() and name in ("accessToken", "contactID", "deviceref"):
@@ -510,7 +510,8 @@ def _threenow_hop(data, vid, slug, show_id, log=lambda t: None, limit=6):
     data the winning probe already fetched, so the resolve never re-fetches it; None
     when the asked-for episode can't be placed in the catalogue; NZError (plain words)
     when nothing new still plays or the probes couldn't reach the player at all."""
-    from royalripper import _url_keys, load_history  # history + address keys stay with main
+    from ripper.net import _url_keys
+    from ripper.library import load_history
     today = time.strftime("%Y-%m-%d")
     seen = set()
     for e in load_history():

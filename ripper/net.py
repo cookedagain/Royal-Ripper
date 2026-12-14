@@ -315,3 +315,19 @@ def fetch(url, dest, log):
     log("Downloading with Windows' own downloader instead (no progress shown) ...")
     system_download(url, tmp, {"User-Agent": "%s/%s" % (APP_ID, VERSION)})
     os.replace(tmp, dest)
+
+
+def _url_keys(url):
+    """The ways one episode's address is recognised again: written loosely (the
+    scheme, www, a trailing slash and anything after # don't matter), the same
+    without its query string, and - ThreeNow spells its episode addresses two
+    ways - without the episode-N step. A youtube-style address keeps its query,
+    because that's where the video's id lives."""
+    u = re.sub(r"^[a-z]+://(www\.)?", "", str(url or "").lower()).split("#", 1)[0]
+    u = u.rstrip("/")
+    keys = {u}
+    if "?" in u:
+        base = u.split("?", 1)[0].rstrip("/")
+        keys.add(u if re.search(r"(?:^|[?&])v=[^&]+", u) else base)
+    keys.add(re.sub(r"/episode-\d+(?=/)", "", u).rstrip("/"))
+    return keys

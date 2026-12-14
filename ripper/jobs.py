@@ -20,7 +20,8 @@ import urllib.parse
 import urllib.request
 
 import ripper.nz
-from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, EXE, FRAGMENTS, IS_WIN,
+from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, ENGINE_DIR, EXE,
+                          FRAGMENTS, IS_WIN, PLUGIN_DIR,
                           LANG3, LANG_NAMES, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE,
                           TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
 from ripper.net import host_matches, open_site, proxy_for, tls_args, url_host
@@ -60,7 +61,6 @@ def build_args(ytdlp, url, o, login=None):
 
     login is an optional (username, password) pair for sites that need an account.
     """
-    from royalripper import plugin_args, thumb_supported
     a = [ytdlp, "--newline", "--no-colors", "--encoding", "utf-8", "--ignore-config",
          "--progress-template", PROG_TEMPLATE,
          "-P", o["outdir"], "-o", TEMPLATES.get(o["template"], TEMPLATES["Title"]),
@@ -1218,7 +1218,7 @@ QUEUE_FILE = os.path.join(BASE_DIR, "queue.json")
 
 
 def save_queue(items):
-    from royalripper import _save_json  # state files stay with main
+    from ripper.paths import _save_json
     keep = []
     for it in items:
         if it.get("live") or it["status"] not in ("Queued", "Working", "Failed", "Stopped"):
@@ -1236,7 +1236,7 @@ def save_queue(items):
 
 
 def load_queue():
-    from royalripper import _load_json  # state files stay with main
+    from ripper.paths import _load_json
     d = _load_json(QUEUE_FILE, [])
     return [x for x in d if isinstance(x, dict) and x.get("url") and isinstance(x.get("opts"), dict)] \
         if isinstance(d, list) else []
@@ -1560,7 +1560,6 @@ def media_fingerprint(path, ohash=None):
     it: duration, the streams' codecs and shape, the file size. The packet hash rides
     along only when decode-verify ran (it needs that same pass).
     -> the fingerprint dict, or None when the file can't be read."""
-    from royalripper import probe_media
     d = probe_media(path)
     if not (d and os.path.isfile(path)):
         return None
@@ -1682,7 +1681,6 @@ def stored_fingerprint(history, item, aid, log=lambda t: None):
 # ------------------------------------------------------------ live recording
 def stream_address(url, o, log=lambda t: None):
     """(kind, address) for a live page: ("hls", stream URL) via yt-dlp, else ("streamlink", url)."""
-    from royalripper import plugin_args
     if re.search(r"\.(m3u8|mpd)(\?|$)", url, re.I):
         return "hls", url
     exe = tool_path("yt-dlp")
@@ -1829,3 +1827,58 @@ def set_titlebar_dark(win, dark):
                 break
     except Exception:
         pass
+
+
+def probe_media(path):
+    ffprobe = tool_path("ffprobe")
+    if not ffprobe:
+        return {}
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+                           capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace",
+                           creationflags=NO_WINDOW)
+        return json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def thumb_supported(o):
+    """yt-dlp errors out (failing the download) if asked to embed a thumbnail into WAV or WebM."""
+    if o["mode"] == "Audio":
+        return o["audio_fmt"] != "wav"
+    return o["container"] != "webm"
+
+
+# What yt-dlp is doing, from the tag at the start of its output lines. Shown in the Status
+# column so the long quiet stretches (merging, embedding, retries) don't look like a hang.
+
+
+def plugin_args(exe):
+    """Load Royal Ripper's plugins (like the SBS fix) whichever yt-dlp is running - it otherwise
+    only finds them if it sits in the bin folder. Custom site engines are left as they are."""
+    if os.path.isdir(PLUGIN_DIR) and not os.path.abspath(exe).startswith(os.path.abspath(ENGINE_DIR)):
+        return ["--plugin-dirs", PLUGIN_DIR]
+    return []
+
+
+PHASES = {
+    "[Merger]": "Merging", "[SubtitlesConvertor]": "Converting subs", "[EmbedSubtitle]": "Embedding subs",
+    "[Metadata]": "Adding metadata", "[EmbedThumbnail]": "Adding thumbnail", "[ExtractAudio]": "Converting audio",
+    "[FixupM3u8]": "Fixing up", "[FixupStretched]": "Fixing up", "[FixupDuplicateMoov]": "Fixing up",
+    "[FixupTimestamp]": "Fixing up", "[FixupDuration]": "Fixing up", "[MoveFiles]": "Finishing",
+}
+
+
+def phase_of(line):
+    """Status text for a yt-dlp output line, or None if it doesn't change what's happening."""
+    for tag, text in PHASES.items():
+        if line.startswith(tag):
+            return text
+    low = line.lower()
+    if "retrying" in low or "got error" in low:
+        return "Retrying"
+    if line.startswith("[download] Destination:"):
+        return "Downloading"
+    if line.startswith("[info]") and "subtitles" in low and "writing" in low:
+        return "Getting subs"
+    return None
