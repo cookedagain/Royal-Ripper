@@ -124,6 +124,19 @@ AUDIO_FORMATS = ["mp3", "m4a", "opus", "flac", "wav"]
 BROWSERS = ["None", "firefox", "chrome", "chromium", "edge", "brave", "opera", "vivaldi"] + \
     (["safari"] if IS_MAC else [])
 
+# subtitle/track language tables and the media file extensions - shared by the site,
+# library and jobs code, so they live beside the other settings constants.
+LANG3 = {"en": "eng", "fr": "fre", "de": "ger", "es": "spa", "it": "ita", "ja": "jpn", "ko": "kor",
+         "zh": "chi", "ar": "ara", "hi": "hin", "vi": "vie", "el": "gre", "pt": "por", "ru": "rus",
+         "nl": "dut", "tr": "tur", "th": "tha", "id": "ind", "pl": "pol", "sv": "swe", "da": "dan",
+         "no": "nor", "fi": "fin", "he": "heb", "fa": "per", "tl": "tgl", "pa": "pan", "ta": "tam"}
+LANG2 = {three: two for two, three in LANG3.items()}  # eng -> en, for ".en.srt" sidecar names
+LANG_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "it": "Italian",
+              "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "ar": "Arabic", "hi": "Hindi",
+              "vi": "Vietnamese", "el": "Greek", "pt": "Portuguese", "ru": "Russian"}
+MEDIA_EXTS = (".mkv", ".mp4", ".ts", ".webm", ".m4v", ".m4a", ".aac", ".mka", ".mp3", ".opus")
+AUDIO_EXTS = (".m4a", ".aac", ".mka", ".mp3", ".opus")
+
 _SHOW = "%(series,playlist_title,uploader|Unknown)s"
 PLEX = "Plex / Jellyfin  (TV Shows + Movies folders)"
 TEMPLATES = {

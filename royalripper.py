@@ -59,7 +59,8 @@ from ripper.paths import (APP_NAME, APP_ID, IS_WIN, EXE,
                           BROWSERS, PLEX, TEMPLATES, AUTO_RETRY_WAIT,
                           WEATHER_STEADY, WEATHER_CAP, WEATHER_SPIN_CAP, HISTORY_FILE,
                           WATCH_FILE, LAST_WATCH_FILE, LAST_UPDATE_FILE,
-                          AUTO_UPDATE_EVERY, load_settings)
+                          AUTO_UPDATE_EVERY, load_settings, LANG_NAMES, LANG2, LANG3,
+                          MEDIA_EXTS, AUDIO_EXTS)
 from ripper.logs import is_noisy_warning, friendly_error, mask_args, scrub
 from ripper.net import (canonical_site, host_matches, url_host,
                         PROXY_SCHEMES, set_proxies, proxy_for, open_site,
@@ -83,8 +84,7 @@ from ripper.sites import (RECIPES, recipe_for, ten_show_slug, ten_show_seasons,
                           signin_state, is_audio_page, find_feed, IVIEW_LIST, iview_shows,
                           SEVENPLUS_SHOW, NINENOW_SHOW, SBS_SHOW, IVIEW_SHOW,
                           sevenplus_episodes, ninenow_episodes, sbs_episodes,
-                          iview_show_episodes, LANG_NAMES, LANG2, LANG3,
-                          MEDIA_EXTS, AUDIO_EXTS, BROWSER_UA, SEARCH_CHANNELS,
+                          iview_show_episodes, BROWSER_UA, SEARCH_CHANNELS,
                           BROWSER_LABEL, FIREFOX_SITES, PASSWORD_SITES, RecipeFallback,
                           _FF_CACHE, WORK_DIR, SIGNIN_BROWSER_CHOICES)
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from

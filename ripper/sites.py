@@ -33,17 +33,6 @@ RECIPES = {
     "threenow.co.nz": {"name": "ThreeNow", "nm3u8": True},  # New Zealand; plays from anywhere
 }
 WORK_DIR = ".tasrip-work"  # kept from the the Rip Pack days so unfinished downloads still resume
-LANG3 = {"en": "eng", "fr": "fre", "de": "ger", "es": "spa", "it": "ita", "ja": "jpn", "ko": "kor",
-         "zh": "chi", "ar": "ara", "hi": "hin", "vi": "vie", "el": "gre", "pt": "por", "ru": "rus",
-         "nl": "dut", "tr": "tur", "th": "tha", "id": "ind", "pl": "pol", "sv": "swe", "da": "dan",
-         "no": "nor", "fi": "fin", "he": "heb", "fa": "per", "tl": "tgl", "pa": "pan", "ta": "tam"}
-LANG2 = {three: two for two, three in LANG3.items()}  # eng -> en, for ".en.srt" sidecar names
-LANG_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "it": "Italian",
-              "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "ar": "Arabic", "hi": "Hindi",
-              "vi": "Vietnamese", "el": "Greek", "pt": "Portuguese", "ru": "Russian"}
-MEDIA_EXTS = (".mkv", ".mp4", ".ts", ".webm", ".m4v", ".m4a", ".aac", ".mka", ".mp3", ".opus")
-AUDIO_EXTS = (".m4a", ".aac", ".mka", ".mp3", ".opus")
-
 
 class RecipeFallback(Exception):
     """The recipe couldn't run for this URL; download it the normal way instead."""
