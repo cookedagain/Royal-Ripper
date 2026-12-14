@@ -1,8 +1,7 @@
 """Royal Ripper's identity, paths and saved settings.
 
 Everything here is stdlib-only: every other module (and the main royalripper
-module) is built on these names. The shared-namespace loader lives in
-royalripper.py - see docs/PROPOSAL-module-split.md.
+module) is built on these names.
 
 VERSION is defined here AND as the literal line `VERSION = "1.4.0"` in
 royalripper.py (released 1.3.2 installs read it from the zip's royalripper.py
@@ -215,6 +214,11 @@ def load_settings():
         pass
     if not os.path.isfile(SETTINGS_FILE):
         s["cfg_ver"] = DEFAULTS["cfg_ver"]
+    # the preference tables live in jobs/sites: imported lazily (jobs/sites
+    # import paths themselves, so module level would be circular)
+    from ripper.jobs import (ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE,
+                             ENC_SPEED, GPU_VENDORS, MIN_QUALITIES, NFO_STYLES, PARALLEL)
+    from ripper.sites import SIGNIN_BROWSER_CHOICES
     for k, choices in (("mode", ("Video", "Audio")), ("quality", QUALITIES), ("container", CONTAINERS),
                        ("audio_fmt", AUDIO_FORMATS), ("template", list(TEMPLATES)), ("frags", FRAGMENTS),
                        ("cookies", BROWSERS), ("signin_browser", SIGNIN_BROWSER_CHOICES),
@@ -236,9 +240,8 @@ def load_settings():
     return s
 
 
-if False:  # lint only: these live in the other ripper modules (the loader injects them)
-    SIGNIN_BROWSER_CHOICES = ENC_CODECS = ENC_QUALITY = ENC_SPEED = None
-    ENC_RESIZE = ENC_AUDIO = GPU_VENDORS = NFO_STYLES = MIN_QUALITIES = PARALLEL = None
+# (the preference tables jobs/sites define are imported lazily by
+# load_settings above - jobs/sites import paths, so module level is circular)
 
 
 # ---- state-file and stamp helpers (moved from royalripper.py in the split;

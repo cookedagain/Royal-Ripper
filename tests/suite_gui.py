@@ -516,7 +516,7 @@ class CheckupTests(unittest.TestCase):
                                               "signin_browser": ""})
         self._patch("disk_free_gb", lambda path: 100.0)
         self._patch("check_app_update", lambda: None)
-        self._patch("paths.stamp_age", lambda path: 100.0)
+        self._patch("library.stamp_age", lambda path: 100.0)
         sfile = os.path.join(self.tmp, "settings.json")
         self._patch("SETTINGS_FILE", sfile)
         with open(sfile, "w", encoding="utf-8") as f:

@@ -1599,7 +1599,7 @@ class SliceCrawlTests(unittest.TestCase):
             if a >= len(body):
                 raise urllib.error.HTTPError(url, 416, "past the end", {},
                                              io.BytesIO(b""))
-            piece = body[a:a + ripper.jobs.CRAWL_CHUNK]
+            piece = body[a:a + rr.CRAWL_CHUNK]
             if cut and a == 0 and len(piece) > cut:
                 piece = piece[:cut]  # the cut lands mid-slice
             return SliceResp(206, {"Content-Range": "bytes %d-%d/%d"
@@ -1612,11 +1612,11 @@ class SliceCrawlTests(unittest.TestCase):
     def test_a_small_segment_lands_in_one_slice(self):
         site = self._server(seg=b"0123456789")
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertTrue(ripper.jobs._fetch_slice("https://cdn/v/seg1.m4f", "https://cdn/", dst))
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg1.m4f", "https://cdn/", dst))
         with open(dst, "rb") as f:
             self.assertEqual(f.read(), b"0123456789")
         self.assertFalse(os.path.exists(dst + ".part"))  # the scratch is spent
-        self.assertEqual([r for _u, r in site.served], ["bytes=0-%d" % (ripper.jobs.CRAWL_CHUNK - 1)])
+        self.assertEqual([r for _u, r in site.served], ["bytes=0-%d" % (rr.CRAWL_CHUNK - 1)])
 
     def test_a_cut_mid_slice_is_banked_and_confirmed(self):
         """The proof the whole feature rides on: a long transfer cut banks what it
@@ -1625,13 +1625,13 @@ class SliceCrawlTests(unittest.TestCase):
         seg = b"y" * 300
         site = self._server(seg=seg, cut=100)
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertTrue(ripper.jobs._fetch_slice("https://cdn/v/seg2.m4f", "https://cdn/", dst))
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg2.m4f", "https://cdn/", dst))
         with open(dst, "rb") as f:
             self.assertEqual(f.read(), seg)
         self.assertEqual([r for _u, r in site.served],
-                         ["bytes=0-%d" % (ripper.jobs.CRAWL_CHUNK - 1),  # the cut
+                         ["bytes=0-%d" % (rr.CRAWL_CHUNK - 1),  # the cut
                           "bytes=100-",  # the open-ended confirm
-                          "bytes=300-%d" % (ripper.jobs.CRAWL_CHUNK + 299)])  # 416: all here
+                          "bytes=300-%d" % (rr.CRAWL_CHUNK + 299)])  # 416: all here
 
     def test_a_part_file_resumes_its_segment(self):
         part = os.path.join(self.tmp, "seg.m4s.part")
@@ -1639,10 +1639,10 @@ class SliceCrawlTests(unittest.TestCase):
             f.write(b"head-")
         site = self._server(seg=b"head-and-tail")
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertTrue(ripper.jobs._fetch_slice("https://cdn/v/seg3.m4f", "https://cdn/", dst))
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg3.m4f", "https://cdn/", dst))
         with open(dst, "rb") as f:
             self.assertEqual(f.read(), b"head-and-tail")
-        self.assertEqual(site.served[0][1], "bytes=5-%d" % (ripper.jobs.CRAWL_CHUNK + 4))
+        self.assertEqual(site.served[0][1], "bytes=5-%d" % (rr.CRAWL_CHUNK + 4))
 
     def test_a_server_that_ignores_the_range_restarts_the_part(self):
         part = os.path.join(self.tmp, "seg.m4s.part")
@@ -1650,7 +1650,7 @@ class SliceCrawlTests(unittest.TestCase):
             f.write(b"stale-bytes")
         self._server(seg=b"fresh", ignore_range=True)
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertTrue(ripper.jobs._fetch_slice("https://cdn/v/seg4.m4f", "https://cdn/", dst))
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg4.m4f", "https://cdn/", dst))
         with open(dst, "rb") as f:
             self.assertEqual(f.read(), b"fresh")
 
@@ -1659,13 +1659,13 @@ class SliceCrawlTests(unittest.TestCase):
         keeps the concat honest rather than failing the crawl."""
         self._server(seg=b"")
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertTrue(ripper.jobs._fetch_slice("https://cdn/v/seg5.m4f", "https://cdn/", dst))
+        self.assertTrue(rr._fetch_slice("https://cdn/v/seg5.m4f", "https://cdn/", dst))
         self.assertTrue(os.path.isfile(dst))
 
     def test_a_stop_between_slices_stops(self):
         self._server(seg=b"z" * 300, cut=100)
         dst = os.path.join(self.tmp, "seg.m4s")
-        self.assertFalse(ripper.jobs._fetch_slice("https://cdn/v/seg6.m4f", "https://cdn/", dst,
+        self.assertFalse(rr._fetch_slice("https://cdn/v/seg6.m4f", "https://cdn/", dst,
                                          should_stop=lambda: True))
         self.assertFalse(os.path.exists(dst))  # the part waits for the next run
 
@@ -1674,7 +1674,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._keys_file([KID.hex()])
         runs = self._ffmpeg()
         rows, logs = [], []
-        got = ripper.jobs._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=logs.append, status=lambda t, **kw: rows.append((t, kw.get("pct"))))
         merged = os.path.join(self.work, "video.mp4")
         self.assertEqual(got, [merged])
@@ -1699,7 +1699,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._keys_file([])  # nothing banked: the crawler can't decrypt
         self._ffmpeg()  # tool_path must answer, or the ffmpeg skip fires first
         logs = []
-        got = ripper.jobs._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=logs.append)
         self.assertIsNone(got)
         self.assertIn("No keys banked for the slice crawler", "".join(logs))
@@ -1711,7 +1711,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._server(init=b"not-an-mp4-init")  # _init_track raises: treated as clear
         self._keys_file([])
         runs = self._ffmpeg()
-        got = ripper.jobs._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=lambda t: None)
         self.assertEqual(got, [os.path.join(self.work, "video.mp4")])
         self.assertNotIn("-decryption_key", runs[0])
@@ -1724,7 +1724,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._ffmpeg()
         self._patch("net.open_site", dying)
         logs = []
-        got = ripper.jobs._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
+        got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=logs.append)
         self.assertIsNone(got)
         self.assertIn("couldn't read the video stream's init segment", "".join(logs))
@@ -1925,7 +1925,7 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
 
         def fake_ytdlp(args, iid, oo, title=None):
             calls.append(("ytdlp", args))
-            work = os.path.join(oo["outdir"], ripper.jobs.WORK_DIR,
+            work = os.path.join(oo["outdir"], ripper.sites.WORK_DIR,
                                 ripper.jobs.safe_name(details["id"]))
             os.makedirs(work, exist_ok=True)
             with open(os.path.join(work, "video.mp4"), "wb") as f:
@@ -1979,7 +1979,7 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             mux = [c for c in calls if c[0] == "mux"][0]
             self.assertEqual(mux[3], final)  # the mux wrote straight to the final name
             # the work dir is cleaned up afterwards
-            self.assertNotIn(ripper.jobs.WORK_DIR, os.listdir(tmp))
+            self.assertNotIn(ripper.sites.WORK_DIR, os.listdir(tmp))
 
     def test_the_recipe_archives_a_finished_download(self):
         calls = []

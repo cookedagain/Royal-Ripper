@@ -3031,10 +3031,11 @@ def main():
     hard_exit()  # on_close already hard-exits; this covers any other mainloop exit
 
 
-# ---- the shared ripper namespace (docs/PROPOSAL-module-split.md) ------------
-# Every ripper module sees every top-level name, so the moved code keeps calling
-# helpers that live in other modules with their bare names; patching any module
-# (royalripper.X = fake or ripper.<mod>.X = fake) rebinds it everywhere.
+# ---- the ripper loader + patch propagation (docs/PROPOSAL-module-split.md) --
+# The modules import what they use explicitly now; share() keeps only the
+# rr.<name> facade for the main module and the propagating module __setattr__,
+# so patching any module (royalripper.X = fake or ripper.<mod>.X = fake)
+# rebinds the name everywhere it is visible.
 ripper.share(sys.modules[__name__])
 
 

@@ -361,27 +361,27 @@ class WvttCuesTests(unittest.TestCase):
         data = _mk_sub_init(600) + self.seg(0, [
             (b"vttc", b"Hello", 1200), (b"vtte", b"", 600), (b"vttc", b"Bye", 600)])
         # the vtte at 1200 ticks closes "Hello"; "Bye" runs to the stream's end
-        self.assertEqual(ripper.jobs._wvtt_cues(data), [(0, 2000, "Hello"), (3000, 4000, "Bye")])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "Hello"), (3000, 4000, "Bye")])
 
     def test_a_repeated_cue_extends_instead_of_restarting(self):
         data = _mk_sub_init(600) + self.seg(0, [
             (b"vttc", b"- Argh!", 1104), (b"vttc", b"- Argh!", 96), (b"vtte", b"", 24)])
-        self.assertEqual(ripper.jobs._wvtt_cues(data), [(0, 2000, "- Argh!")])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "- Argh!")])
 
     def test_sizeless_truns_use_the_default_sample_size(self):
         data = _mk_sub_init(600) + self.seg(0, [(b"vttc", b"Hi", 1200)]) \
             + self.seg(1200, [(b"vtte", b"", 600), (b"vtte", b"", 600)], default_size=8)
         # the keep-alive segment's first vtte (64-bit tfdt base 1200) closes "Hi"
-        self.assertEqual(ripper.jobs._wvtt_cues(data), [(0, 2000, "Hi")])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 2000, "Hi")])
 
     def test_empty_cue_text_is_dropped(self):
         data = _mk_sub_init(600) + self.seg(0, [
             (b"vttc", b"A", 600), (b"vttc", b"", 600), (b"vttc", b"B", 600)])
-        self.assertEqual(ripper.jobs._wvtt_cues(data), [(0, 1000, "A"), (2000, 3000, "B")])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 1000, "A"), (2000, 3000, "B")])
 
     def test_multiline_cue_text_survives(self):
         data = _mk_sub_init(600) + self.seg(0, [(b"vttc", b"two lines\nhere", 600)])
-        self.assertEqual(ripper.jobs._wvtt_cues(data), [(0, 1000, "two lines\nhere")])
+        self.assertEqual(rr._wvtt_cues(data), [(0, 1000, "two lines\nhere")])
 
 class FetchDashSubsTests(unittest.TestCase):
     """fetch_dash_subs walks the manifest's text track and lands subs.<lang>.srt."""
@@ -418,7 +418,7 @@ class FetchDashSubsTests(unittest.TestCase):
             raise urllib.error.HTTPError(url, 404, "nope", {}, None)
 
         self.patch_fetch(fake)
-        saved = ripper.jobs.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
                                    lambda t: None, "https://p/")
         self.assertEqual([os.path.basename(f) for f in saved], ["subs.en.srt"])
         text = open(saved[0], encoding="utf-8-sig").read()
@@ -437,7 +437,7 @@ class FetchDashSubsTests(unittest.TestCase):
             return WvttCuesTests.seg(600, [(b"vtte", b"", 600)])
 
         self.patch_fetch(fake)
-        saved = ripper.jobs.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
                                    lambda t: None, "https://p/", stop=lambda: True)
         self.assertEqual(saved, [])
         self.assertEqual(len(calls), 1)  # the init only - no segment was fetched
@@ -448,13 +448,13 @@ class FetchDashSubsTests(unittest.TestCase):
             raise urllib.error.HTTPError(url, 403, "forbidden", {}, None)
 
         self.patch_fetch(fake)
-        saved = ripper.jobs.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
+        saved = rr.fetch_dash_subs(self.BASE + "index.mpd", self.MPD, self.work,
                                    lambda t: None, "https://p/")
         self.assertEqual(saved, [])
         self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
 
     def test_a_none_mpd_url_bails_out_gracefully(self):
-        self.assertEqual(ripper.jobs.fetch_dash_subs(None, self.MPD, self.work,
+        self.assertEqual(rr.fetch_dash_subs(None, self.MPD, self.work,
                                             lambda t: None, "https://p/"), [])
         self.assertFalse(os.path.exists(os.path.join(self.work, "subs.en.srt")))
 
@@ -464,23 +464,23 @@ class NiceNameTests(unittest.TestCase):
         7plus title "Episode 5: Name" saved as "Episode 5 Name". The full-width colon
         is legal in Windows names, so the readable shape survives (7plus writes its
         titles that way itself)."""
-        self.assertEqual(ripper.jobs.nice_name("Season 2 Episode 5: Name"),
+        self.assertEqual(ripper.paths.nice_name("Season 2 Episode 5: Name"),
                          "Season 2 Episode 5： Name")
-        self.assertEqual(ripper.jobs.nice_name("Fat Pizza： Back In Business"),
+        self.assertEqual(ripper.paths.nice_name("Fat Pizza： Back In Business"),
                          "Fat Pizza： Back In Business")  # already full-width: untouched
-        self.assertEqual(ripper.jobs.nice_name("Show: \"Y\" | Z?"),
+        self.assertEqual(ripper.paths.nice_name("Show: \"Y\" | Z?"),
                          "Show： Y Z")  # the rest is still refused -> spaced
-        self.assertEqual(ripper.jobs.nice_name("Show <X>: Y"),
+        self.assertEqual(ripper.paths.nice_name("Show <X>: Y"),
                          "Show X ： Y")  # a refused char right before the colon leaves its space
-        self.assertEqual(ripper.jobs.nice_name("It\u2019s a: Test"), "It's a： Test")
+        self.assertEqual(ripper.paths.nice_name("It\u2019s a: Test"), "It's a： Test")
 
     def test_the_name_is_still_windows_safe(self):
-        got = ripper.jobs.nice_name("A: B/C|D?E*F\"G<H>I\\J")
+        got = ripper.paths.nice_name("A: B/C|D?E*F\"G<H>I\\J")
         for ch in '<>:"/\\|?*':
             self.assertNotIn(ch, got)
         self.assertIn("\uff1a", got)
-        self.assertEqual(ripper.jobs.nice_name(""), "")
-        self.assertEqual(ripper.jobs.nice_name("CON"), "_CON")
+        self.assertEqual(ripper.paths.nice_name(""), "")
+        self.assertEqual(ripper.paths.nice_name("CON"), "_CON")
 
 class SegmentDecryptTests(unittest.TestCase):
     """A rough CDN hands over complete-but-corrupt segment bodies that only fall

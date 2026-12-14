@@ -1,27 +1,24 @@
 """The ripper package - Royal Ripper's modules (see docs/PROPOSAL-module-split.md).
 
-The modules share one namespace: royalripper.py imports each one, then calls
-ripper.share(main), which copies the union of everyone's top-level names into
-every module and into the main module - so a function keeps calling helpers
-that live in another module with its bare name, exactly like it did when
-everything was one file.
+Since the split finished (step 14), the ripper modules import what they use
+explicitly - they no longer receive the shared-namespace injection; only the
+main module keeps the union (rr.<name> is the patch/read surface the tests
+use). What remains from the scaffolding is patch propagation: every module
+(royalripper included) gets the propagating __setattr__ below, so
+`ripper.net.fetch = fake` and the tests' `rr.fetch = fake` both reach every
+module that has the name.
 
-Patching: every module (royalripper included) gets the propagating __setattr__
-below, so `ripper.net.fetch = fake` and the tests' `rr.fetch = fake` both reach
-every module that has the name.
-
-The channel/system-certificate flags are the exception: they are reassigned at
-runtime, so they live in one home module each with a setter
-(paths.set_use_nightly, net.set_use_system_certs), and every reader outside
-the home module reads them as ripper.paths.USE_NIGHTLY /
-ripper.net.USE_SYSTEM_CERTS - never as a copied bare name.
+The channel/system-certificate flags are reassigned at runtime, so they live
+in one home module each with a setter (paths.set_use_nightly,
+net.set_use_system_certs); readers outside the home module read them as
+ripper.paths.USE_NIGHTLY / ripper.net.USE_SYSTEM_CERTS.
 """
 import types
 
 MODULES = []  # every ripper content module, in import order
 MAIN = None   # the royalripper module, set by share()
 
-# runtime-reassigned globals: one home module each, setters only, never injected
+# runtime-reassigned globals: one home module each, setters only, never copied
 SHARED_GLOBALS = ("USE_NIGHTLY", "USE_SYSTEM_CERTS", "SWITCH_TO_NIGHTLY")
 
 
@@ -35,7 +32,10 @@ class _SharedModule(types.ModuleType):
 
 
 def share(main):
-    """Copy the union of all top-level names into each module and the main module."""
+    """Copy the union of all top-level names into the main module, so rr.<name>
+    stays the one patch/read surface the tests use; the ripper modules
+    themselves import what they use explicitly and get nothing injected.
+    Also wires the patch propagation (__setattr__ above) for every module."""
     global MAIN
     MAIN = main
     names = {}
@@ -46,17 +46,9 @@ def share(main):
             if k in names and names[k] is not v:
                 raise RuntimeError("ripper: duplicate top-level name %r" % k)
             names[k] = v
-    for k, v in vars(main).items():
-        if not k.startswith("__") and k != "ripper":
-            names.setdefault(k, v)
-    for m in MODULES:
-        for k, v in names.items():
-            if k not in m.__dict__:
-                setattr(m, k, v)
     for k, v in names.items():
         if k not in main.__dict__:
             setattr(main, k, v)
     main.__class__ = _SharedModule
     for m in MODULES:
         m.__class__ = _SharedModule
-    return names

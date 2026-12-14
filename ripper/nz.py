@@ -510,7 +510,7 @@ def _threenow_hop(data, vid, slug, show_id, log=lambda t: None, limit=6):
     data the winning probe already fetched, so the resolve never re-fetches it; None
     when the asked-for episode can't be placed in the catalogue; NZError (plain words)
     when nothing new still plays or the probes couldn't reach the player at all."""
-    from ripper.net import _url_keys
+    from ripper.library import _url_keys
     from ripper.library import load_history
     today = time.strftime("%Y-%m-%d")
     seen = set()
