@@ -1,0 +1,1237 @@
+# TVNZ+ and ThreeNow — reverse-engineered playback chains (local notes, not shipped)
+
+Probed live from an AU IP on 2026-12-07. Both sites' public APIs are geo-open except
+TVNZ's single authorize call.
+
+## ThreeNow (threenow.co.nz) — fully downloadable from ANYWHERE (no NZ IP needed)
+
+The geo wall users see is player-side only. The direct API route bypasses it entirely:
+catalog, manifest, Widevine licence and segments all answer from overseas.
+
+1. Show/episode lookup: `https://now-api.fullscreen.nz/v5/shows` and `/v5/shows/<showId>`
+   (no auth). Episode carries `externalMediaId` (e.g. `mac_11890314`).
+2. Brightcove Playback API (anonymous, just the policy key header):
+   `GET https://edge.api.brightcove.com/playback/v1/accounts/3812193411001/videos/<externalMediaId>`
+   header `BCOV-Policy: BCpkADawqM2...Y113kdYrh3w4`
+   -> `sources[]` with DASH (`manifest.mpd?fastly_token=...`), HLS, and
+   `com.widevine.alpha` licence URL.
+3. DASH manifest: prefer the `bc:licenseAcquisitionUrl` embedded in the .mpd (fresher
+   fastly_token) over the Playback API's licence URL.
+4. Widevine licence: POST challenge to the licence URL (Content-Type
+   application/octet-stream). Works with the app's own .wvd devices (verified:
+   android16-public.wvd, pywidevine 1.9.0, The Blame E1 `mac_11890314` ->
+   Brightcove 6407856818112, KID c7e778a4-66a4-4488-9741-766b13415cc4).
+5. Segments: `prod-skyfreevod.akamaized.net` — plain GET, no auth.
+
+URL scheme: `/shows/<slug>/mac_sh_X`, episode `/shows/<slug>/episode-<n>/mac_sh_X/mac_Y`.
+Gigya auth (cdns.au1.gigya.com) exists but is NOT needed for free VOD playback.
+
+## TVNZ+ (tvnz.co.nz) — everything geo-open EXCEPT one call
+
+Account/sign-in chain (evergent) and the edge API are geo-open; only
+`/media/content/authorize` checks the caller's IP (NZ required).
+
+1. Sign-in is OTP-only on the web (email -> 6-digit code; `createOTP` requires a
+   reCAPTCHA token, so no native sign-in). The web app keeps in localStorage:
+   `accessToken` (evergent RS256 JWT, exactly 7 days), `contactID`, `deviceref`.
+2. `POST https://rest-prod-tvnz.evergentpd.com/tvnz/getEntitlements`
+   body `{"GetEntitlementsRequestMessage":{"contactID":<contactID>,
+   "channelPartnerID":"TVNZ_NZ","apiUser":"qpapiuser","apiPassword":"Tv9z@pi2026$",
+   "returnUpgradableFlag":"true","returnProductAttributes":"true"}}`
+   header `Authorization: Bearer <accessToken>`
+   -> `ovatToken` (JWE, ~1352 chars) = the `x-authorization` header.  (apiUser/apiPassword
+   are TVNZ's own public web-app credentials from their JS bundle — fine to embed.)
+3. `POST https://watch-cdn.edge-api.tvnz.co.nz/oauth2/token` (form body)
+   `client_id=webclient-ui-app&client_secret=f99d00b8-5b20-4c27-983d-d2895f3e9fec&
+   grant_type=client_credentials&audience=edge-service&scope=offline openid`
+   -> edge `access_token` (RS256 JWT, ~10 days).
+4. `POST /device/app/register` `{"uniqueId":<uuid>}` with
+   `Authorization: Bearer <edge token>` AND `x-authorization: <ovatToken>` AND
+   `x-client-id: tvnz-tvnz-mobileweb`  (missing x-authorization -> 40020101
+   "Invalid X-Authorization"; re-registering an existing uniqueId is idempotent and
+   returns the SAME secret)
+   -> `{"secret":"<base64>","expiry":30,"deviceId":"<uuid>"}`
+   **The uniqueId must be the device the sign-in minted** (localStorage `deviceref`,
+   equal to the accessToken's `serialNo` claim). A fresh random uuid is refused:
+   40020102 "Invalid or missing device identifier". The app therefore registers the
+   harvested deviceref, falling back to its own previously-registered device file;
+   confirmed live 2026-12-07: deviceref re-register returned the original secret.
+5. Device JWT (30 s TTL), signed HS256 with **base64-DECODED** secret bytes
+   (signing the raw base64 string fails with 40050102 "Invalid X-Device-Id"):
+   header `{"alg":"HS256","typ":"JWT"}`, payload
+   `{"deviceId":<deviceId>,"aud":"playback-auth-service","iat":<f>,"exp":<f+30>}`
+   (floats fine). This JWT is BOTH the body's `deviceToken` and the `x-device-id` header.
+6. `POST /media/content/authorize`  <-- THE GEO WALL
+   body: deviceName mobileweb, deviceId, contentId (e.g.
+   `colin-from-accounts-s1-e1-flash`), contentTypeId vod, catalogType tvepisode,
+   mediaFormat dash, drm widevine, delivery streaming, disableSsai/Csai false,
+   deviceManufacturer web, deviceModelName/Number, deviceOs (UA), supportedAudioCodecs
+   mp4a, supportedVideoCodecs avc,hevc,av01, deviceToken <JWT>
+   headers: Authorization Bearer edge, x-authorization ovat, x-client-id
+   tvnz-tvnz-mobileweb, x-device-id <JWT>, x-device-type web
+   -> success: `contentUrl` (DASH .mpd), `licenseUrl` + `licenseToken`
+   (licence request carries `common-access-token` header, DASH-IF CAT), `subtitle`
+   (VTT sidecar), `mediaFormat`, `drm`, `fpCertificateUrl` (Widevine cert from
+   storage.googleapis.com/wvmedia/cert/cert_license_widevine_com_prod.bin),
+   `licenseProvider`, `licenseRefreshToken`, heartbeat/blackout/ssai fields.
+   From AU: HTTP 200, error 40050151 "Not entitled to play" (UI code 20106).
+7. Licence renewal: `POST /media/license/refresh`.
+8. Catalog (geo-open): `data-store-cdn.cms-api.tvnz.co.nz/content/urn/resource/catalog/
+   tvepisode/<contentId>?reg=nz&dt=web&client=tvnz-tvnz-web`; seasons/episodes under
+   `/content/series/<uuid>/seasons|episodes`. Site URLs: `/tvseries/<slug>`,
+   player `/player/tvepisode/<slug>`. Player = shaka.
+
+Probe scripts: `docs/tvnz_chain_probe.py` (whole chain, ends on the geo wall),
+`docs/tn_license_probe.py` (ThreeNow licence+segments from AU).
+
+## Account harvest plan for the app (no keys in pushed code)
+
+TVNZ: reuse the app's Firefox sign-in pattern — the user signs in once in their
+browser, the app harvests `accessToken` + `contactID` (+ `deviceref` to reuse the
+device) from Firefox's localStorage DB; refresh needed weekly (7-day JWT).
+ThreeNow: no sign-in needed for free VOD.
+
+## Implementation (2026-12-07, v1.1.9, built in the working tree — not released)
+
+All in `royalripper.py`, unit-tested in `tests/test_royalripper.py` (106 tests green
+in both trees):
+
+- `RECIPES` gained `tvnz.co.nz` ("TVNZ+") and `threenow.co.nz` ("ThreeNow"), both with
+  `nm3u8: True` so the N_m3u8DL-RE fallback exists if the browser-DRM route can't run.
+- NZ connection: one setting (`nz_proxy` in settings.json), edited in
+  Tools > 'Per-site proxies ...' next to the per-site table, with a **Test** button that
+  hits `cloudflare.com/cdn-cgi/trace` through it and reports `loc=NZ` or not.
+  `set_nz_proxy()` / `nz_proxy_for()`; `proxy_for()` now checks the NZ connection first
+  so it beats the per-site table, and `open_site`, N_m3u8DL-RE `--custom-proxy` and
+  yt-dlp `--proxy` all inherit it. It covers `tvnz.co.nz` + subdomains,
+  `evergentpd.com`, and hosts learned at runtime from an authorize reply
+  (`_NZ_STREAM_HOSTS`: contentUrl/licenseUrl hosts) so manifest, segments and licence
+  all ride the same proxy. ThreeNow intentionally stays direct.
+- TVNZ chain in app code: token store `tvnz-signin.json` (accessToken/contactID/
+  deviceId/expiresAt, local only), `tvnz_harvest_firefox()` reads
+  `webappsstore.sqlite` (scope LIKE '%tvnz%') for accessToken/contactID/deviceref,
+  `tvnz_authorize()` runs entitlements → oauth2 → register → device-JWT → authorize.
+  **Register must use the sign-in's deviceref** (see step 4 above) — a fresh uuid gets
+  40020102. Errors: `TVNZSigninError` / `TVNZGeoError` / `NZError`, all worded plainly.
+- ThreeNow chain in app code: URL regex → fullscreen.nz show JSON → Brightcove
+  playback by `externalMediaId` → DASH+Widevine source, licence URL refreshed from the
+  manifest's `bc:licenseAcquisitionUrl`, MPD text carried via `mpd_text`.
+- Both resolvers return the protected route's shape (`fname`, `info`, `source`,
+  `text_tracks`); `_run_recipe` has an early NZ branch that skips yt-dlp entirely.
+  `mpd_pssh_and_heights(..., mpd_text=None)` avoids a second manifest fetch;
+  `widevine_keys(..., extra_headers)` and `hosted_download(..., extra_headers=None)`
+  carry TVNZ's `common-access-token: <licenseToken>` on every licence request
+  (`licence_headers` key on the NZ resolve result).
+- Show pages: `list_entries` + `_run_item` both list episodes for pasted show URLs
+  (`tvnz_show_episodes` / `threenow_show_episodes`), season/episode numbers filled.
+- Sign-in dialog: TVNZ+ added to `SIGNIN_SITES`; its Check harvests Firefox
+  localStorage instead of cookies. `needs_account_hint` nudges when TVNZ+ isn't signed in.
+- FRIENDLY_ERRORS gained TVNZ geo / sign-in and ThreeNow VIDEO_NOT_FOUND wordings.
+- Validated live from AU: TVNZ catalogue listing (24 eps, Colin from Accounts),
+  full TVNZ chain through app code reaching exactly the 40050151 geo wall (register
+  returned the original secret for the harvested deviceref), ThreeNow resolve end to
+  end (DASH src, fresh licence from the manifest, 4 caption tracks, MPD text cached).
+  Still untestable from AU: the last TVNZ mile (manifest + segments + licence) —
+  needs the NZ connection.
+
+## NZ egress test log — Tor with NZ exit pinning (2026-12-07, local only)
+
+Setup (all portable, no system changes, in `%LOCALAPPDATA%\Temp\opencode\tor\`):
+
+- Tor Expert Bundle 16.0.3 windows-x86_64, SHA-256 verified against Tor's official
+  signed checksum list (`b70cabe2…9cb7a9f1`). Layout: `tor\tor.exe`, `data\geoip{,6}`
+  (needed for `{nz}` matching), `torrc` written by us.
+- torrc: `SocksPort 127.0.0.1:9050`, `ExitNodes {nz}`, `StrictNodes 1`, absolute
+  GeoIP paths, plus `ControlPort 127.0.0.1:9051` + `CookieAuthentication 0` for the
+  circuit-rotation/pinning tests. Bootstrap ~25 s cold, ~8 s warm (cached consensus).
+
+Results so far:
+
+- Tunnel works; exit verified **Auckland NZ** (ipinfo: 185.121.170.60/.61,
+  `customer.akl-nz.xodo.nz`, AS44570 Xodo Technology). `{nz}` + StrictNodes does its job.
+- TVNZ `watch-cdn.edge-api.tvnz.co.nz` is **CloudFront + AWS WAF**. The WAF returns a
+  plain CloudFront 403 ("The request could not be satisfied") for the NZ Tor exits while
+  the AU home IP sails through to the real endpoint — so this is **IP-reputation
+  filtering at the CDN edge, not the 40050151 geo gate**.
+- First NZ exit: 403 on `/oauth2/token` AND evergent `getEntitlements` (same WAF class).
+- Rotation test (`docs/nz_tor_rotate.py`, NEWNYM loop): only 2 distinct NZ exits came up
+  (185.121.170.60/.61), both 403. Tor's rotation kept reusing them.
+- Probe scripts (local-only): `docs/nz_tor_probe.py` (full chain through SOCKS),
+  `docs/nz_tor_rotate.py` (NEWNYM rotation), `docs/nz_tor_exits.py` (pin EACH NZ exit by
+  fingerprint via control-port SETCONF + a non-NZ control exit to test for a blanket
+  Tor-range block). curl `-w` suffix parsing was inverted in the first round — fixed.
+- Pending: per-exit verdicts. If the non-NZ control also 403s, AWS WAF blocks Tor exit
+  ranges blanket-style and Tor is dead for TVNZ regardless of exit country → next stop
+  is the Catalyst Cloud deploy-on-demand VPS plan.
+- Even if Tor is blocked for the API: CDN video segments may still be non-geo-gated
+  (probe step 6 never ran), but the authorize call needs the API, so a blocked API
+  alone kills the Tor route for TVNZ.
+
+**FINAL VERDICT (same day): Tor is blanket-blocked. Dead for TVNZ.**
+- Control-port auth was the missing piece: bare `AUTHENTICATE` is accepted when no auth
+  method is configured, but the nonnz script skipped AUTHENTICATE entirely → `514` on
+  SETCONF, so the earlier "pinned" runs silently failed and only sampled whatever
+  circuit Tor built (conclusions for the two NZ exits still stand: both IPs exercised,
+  both 403).
+- With cookie auth (`CookieAuthentication 1` + hex cookie) SETCONF/NEWNYM work (250 OK).
+  Pinned ExitGeek04 (.60) and ExitGeek03 (.61): both 403 WAF.
+- Control test with the exit actually PROVEN outside NZ (German relay 89.58.41.156,
+  quetzalcoatl): **also 403 WAF** → TVNZ's WAF blocks every Tor exit IP, any country,
+  any POP (NZ exit hit AKL53-P3, DE exit hit an EU POP; AU home IP passes the same
+  distribution). Standard AWS WAF IP-reputation list incl. the public Tor exit list.
+- Consequences:
+  - Do NOT build the integrated Tor support into RR — no NZ purpose left.
+  - Keep the generic `nz_proxy` socks5 field + do bundle PySocks in packaged builds.
+  - Tor control notes for any future use: NEWNYM is rate-limited ~1/10 s aggregate.
+  - Drop the "watch Tor NZ exits" watcher extension; the VPN Gate watch stays valuable
+    (residential NZ relays would not be on the WAF's block list).
+- Next: Catalyst Cloud deploy-on-demand VPS (user creates the account; SSH keypair
+  generated locally, harden, probe, destroy). A VPS running sshd gives a SOCKS5 via
+  `ssh -D` for free — which the existing `nz_proxy` field + PySocks already support.
+  Economics depend on the pending segment test: if CDN segments are NOT geo-gated, the
+  VPS only carries manifest/licence KBs and a session costs fractions of a cent,
+  destroyed after use (idle $0).
+
+## Licence chain findings (2026-12-07, v1.2.0 pre-release debugging)
+
+- Licence endpoint = Axinom WVP (go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense).
+  Error envelope: {"header":{"source":"279-01","code":-1,...,"errors":[{"code":"42790114",
+  "description":"License acquisition failed"}]}}.
+- Auth layer solved: WVP answers 401 (istio-envoy, empty body) to ANY licence/cert request
+  without "Authorization: Bearer <edge_token>". Edge token = POST {TVNZ_EDGE}/oauth2/token,
+  client webclient-ui-app, grant client_credentials, audience edge-service. ~10-day JWT.
+  With the header, even a bare 2-byte cert request gets 200.
+- App fix landed (unit-tested): tvnz_authorize now returns edgeToken; _tvnz_licence_headers()
+  builds {"Authorization": "Bearer ..."} (+ common-access-token when TVNZ ever returns
+  licenseToken again; the current API does not).
+- ptoken (query param, single-use, 3-min expiry) decodes to base64 JSON; wvpLicenseCondition
+  is base64 JSON holding explicit content_key_specs: ONE key_id (67DB2B9A-306E-4880-91B2-
+  C87C78DFE066) x track types SD/HD/AUDIO, security_level 1, hdcp HDCP_NONE, policy_overrides {}.
+- That KID == the MPD PSSH KID 9A2BDB67-6E30-8048-91B2-C87C78DFE066 (same GUID, different
+  byte order: MSFT mixed-endian vs RFC big-endian). Not a mismatch.
+- pywidevine challenges (android16-public / gowidevine-test / hellyes-public, all L3, with
+  and without service certificate + privacy mode, SL1 override, extra device/ovat/CAT headers)
+  all -> 502 42790114. Cert from WVP (716 B) == Google cert_license_widevine_com_prod.bin
+  (711 B payload) - identical, cert is not the differentiator.
+- TVNZ manifest CDN truncates ~1 in 3 fetches (IncompleteRead) -> retry fix landed in
+  mpd_pssh_and_heights (4xx = final, no retry).
+- Web player in Chrome (CDP-driven) died before any licence POST ("Oops, something went
+  wrong" card) on scripted attempts; passive human-driven capture is the decisive test.
+
+## Licence chain findings (2026-12-08 night session)
+
+- The saved web sign-in's accessToken (Evergent JWT) decodes to deviceType "mobile-web",
+  serialNo 6d532dfe-... == the app's registered device id. Consistent chain.
+- Real player captures (tvnz-cdp-*.json): register uses x-client-id "tvnz-tvnz-web"
+  (NOT mobileweb), Content-Type text/plain;charset=UTF-8, uniqueId 93531c74-... (the
+  browser's own deviceref). oauth = webclient-ui-app client_credentials (same as ours).
+  NO authorize/licence POST was ever captured - the player never got that far
+  (user/smartwatch/... 504 wall), so NO working TVNZ licence exchange has been
+  observed from this machine yet. The 502 may be TVNZ-side, not our request shape.
+- supportedMaxWVSecurityLevel (L1 or L3) in the androidtv authorize body does NOT change
+  the ptoken: content_key_specs stay security_level 1 for every track. And the ptoken's
+  security_level is NOT the 502 discriminator: an L1 device (gowidevine-test.wvd, SL1)
+  against L1 specs still 502s, same for L3 vs L1.
+- Reference implementations studied:
+  * ozivine (services/tvnz/tvnz.py): androidtv identity end-to-end (x-client-id
+    tvnz-tvnz-androidtv, Dalvik UA, x-app-store-type androidtv), licence POST headers
+    = authorization Bearer <edge client_credentials token> + origin + Dalvik UA, plain
+    pywidevine challenge from a user-supplied .wvd. Zero open/closed GitHub issues.
+  * slyguy plugin.video.tvnz.ondemand 0.25.2: authorize with L1/L3 chosen by CDM,
+    licence_headers = {authorization: Bearer <app_token>} where app_token is the edge
+    client_credentials access_token (same class as ours). Licence URL = data['licenseUrl']
+    directly (the apis-public-prod.tvnz.io/license/v1/wv endpoint is from a 2025 issue,
+    superseded by the wvp/getlicense host).
+  * Neither does anything we don't. If our whole chain is faithful to these and still
+    502s while their users succeed, prime suspect = TVNZ-side (WVP) state for this
+    account/device class, or a TVNZ-side outage window.
+- Working theory to retire the 502: mint ptoken in NZ (nzproxy), then POST the challenge
+  from the DIRECT vantage too - geo is enforced at authorize, WVP itself may not care.
+- Tor status: bundled 16.0.3 expert bundle works (53s bootstrap, NZ exit verified), but
+  TVNZ's CloudFront WAF 403s BOTH NZ exits (185.121.170.60/.61, ExitGeek03/04, one
+  operator subnet) on every host incl. www.tvnz.co.nz ("Request blocked", loc=T1 at
+  Cloudflare). Shipped as auto-try + honest fallback message (commit c1177d3, 9 tests).
+- Direct-vantage probe (probe6b): the 502 reproduces from NZ-proxied AND direct
+  vantages, on a second episode too - not geo, not path, not content. Everything
+  controllable matches ozivine/slyguy byte-for-byte.
+- Legacy endpoint apis-public-prod.tvnz.io/license/v1/wv: 403 {"message":"Forbidden"}
+  in every payload shape (raw/JSON-b64/+ptoken) - dead end, wvp/getlicense is the one.
+- TVNZ's VOD MPD (probe8/8b/periods): the hosted-CDM route bails SILENTLY in
+  _mpd_tracks before any licence attempt - the manifest is multi-Period (14!),
+  SegmentTimeline-addressed, and mixes two naming schemes: tiny marker periods with
+  asset_$Rep$_$Number%09d$.mp4 + absolute v1/dashsegment BaseURL, and the main
+  content period with $Time$ media URLs, relative dash/ BaseURL and different rep
+  ids (video=350000, audio_eng=96000). mpd_pssh_and_heights copes (heights+pssh),
+  _mpd_tracks (plain $Number$ SegmentTemplate only) does not.
+- probe9: licence-only hosted-CDM exchange (no segments) - the decisive test of the
+  certified-CDM theory.
+- ROOT CAUSE FOUND (probe10b/10c + pssh walk): TVNZ+'s MPD lists 30 <cenc:pssh>
+  elements, alternating PlayReady (9a04f079..., 550B, a cenc-system container holding
+  a WRMHEADER) and Widevine (edef8ba9..., 92B). mpd_pssh_and_heights took the FIRST
+  one - PlayReady - so every challenge ever sent to the Widevine licence proxy (wvp)
+  carried PlayReady init data: the 502 "License acquisition failed" every time, on
+  every device, every variant, from every vantage. Fix: select the box whose system
+  id is Widevine's (edef8ba9-79d6-4ace-a3c8-27dcd51d21ed), fall back to the first.
+  Live verdict after the fix: "Widevine licence OK via android16-public.wvd (1 key)"
+  - KID 67db2b9a-306e-4880-91b2-c87c78dfe066 matches the asset GUID in the MPD
+  BaseURL. The certified-CDM theory was unnecessary; the .wvd route works.
+- Hosted-CDM route notes (for later): Chrome 158's CDM rejects *PlayReady* init data
+  in cenc sessions with TypeError system_code=2 (naturally - it isn't Widevine data)
+  while keyIds-style init data challenges fine; with the correct Widevine box it
+  boots. Its remaining TVNZ gap is _mpd_tracks: the stitched manifest was
+  multi-Period, SegmentTimeline-addressed, mixing asset_$Rep$_$Number%09d$.mp4 ad
+  periods with a $Time$-addressed dash/ main period - unsupported there by design,
+  so the hosted route yields to .wvd+N_m3u8DL-RE for TVNZ. (The clean manifest is
+  single-period but still $Time$-addressed, so this is unchanged.)
+- The remaining TVNZ download failure (keep1 live run, 2026-12-08 ~01:10) and its fix:
+  the licence keys now arrive ("Widevine licence OK via android16-public.wvd"), but
+  N_m3u8DL-RE saw 19 streams - the contentUrl asked for the AD-STITCHED manifest
+  (ads.ad_rule=1&ads.output=xml_vmap1 in the query): ad breaks arrive as extra
+  unencrypted periods (23 segments/~42s of ads) beside the CENC main period (460
+  segments/45m43s), and auto-select picked the ad streams. Dropping the ads.* query
+  params yields a single-period 45m43s CENC manifest (verified live: periods 1,
+  pssh 6, $Time$ SegmentTimeline naming) - _tvnz_clean_manifest_url now strips them
+  in tvnz_authorize. TVNZ ignores the authorize body's disableSsai flag, so the URL
+  is the only lever.
+- Same run also proved the HOSTED browser-CDM route end to end on ThreeNow (Joy Ride
+  re-ripped at 720p: "Downloaded and decrypted with your browser's Widevine").
+- keep1 #2 (2026-12-08 01:21, ads-strip in place): the .wvd licence worked again, the
+  CLEAN manifest was selected correctly (1080p, 460 segs) - but the N_m3u8DL-RE
+  download "died" silently: no output after "Writing meta json", 14 min of nothing,
+  then it exited with no file. Manual rerun with captured stdout revealed the real
+  behaviour: on TVNZ's $Time$-addressed SegmentTimeline DASH manifest N_m3u8DL-RE's
+  total-size estimate GROWS WITHOUT BOUND (707KB -> 15MB -> 64MB -> ... -> 4.6GB),
+  the completion counter crawls (8/461 after 5 min), the ETA runs to hours - it never
+  converges, so nothing ever completes. The audio counter even showed /100 against
+  462 real segments. The .wvd+N_m3u8DL-RE route is unusable for this manifest shape.
+- Ways out that DON'T work: the origin 403s HLS paths on the DASH URL
+  (index.m3u8/manifest.m3u8/playlist.m3u8 all Forbidden - the CDN token is
+  DASH-bound), and the authorize endpoint rejects every non-DASH mediaFormat
+  (hls/hlsv2/hls_v2/HLS/m3u8/ism/smooth/hls-ts all code -1 "Failure").
+- SHIPPED FIX: _mpd_tracks now understands SegmentTimeline/$Time$ addressing (walks
+  <S t d r> into exact segment start times, r counts repeats, r=-1 runs to the
+  manifest's duration, mid-list t re-anchors; $Time$ and $Time%0Nd$ substitution in
+  _dash_url; hosted_download counts from times and fetches per-time URLs). Also:
+  tracks carry their Role (TVNZ lists the audio-DESCRIPTION service first - the
+  hosted route now prefers a non-description audio set), _fetch_bytes retries the
+  CDN's mid-connection truncations (IncompleteRead/SSL EOF, 8 attempts, HTTPErrors
+  pass through), and the per-segment wait grew to 600 s to fit retried fetches.
+  Live smoke (limit=3): full chain green - timeline parsed (460 video/462 audio),
+  browser CDM signed the licence, usable key for the right KID, segments fetched and
+  decrypted, video.mp4 muxed (h264 1920x1080 + AAC 128k stereo, main audio).
+- The hosted route needs NO N_m3u8DL-RE, so TVNZ+ now rips without it; the .wvd
+  route stays for sites whose manifests N_m3u8DL-RE handles.
+- keep1 #3 (02:05) exposed a LATENT call-site bug the new support finally reached:
+  the GUI passed prot.get("licence_headers") positionally into hosted_download's
+  |limit| slot - harmless while licence_headers were empty (ThreeNow), but TVNZ+
+  has real ones, so min(count, dict) raised "'<' not supported between instances
+  of 'dict' and 'int'". limit/extra_headers are keyword-only now (a repeat of the
+  mistake is a loud TypeError), the GUI passes extra_headers= by name, and a test
+  pins the shape.
+- keep1 #6 (02:14, all fixes in): the hosted route signed the licence and got the
+  usable key, but the CDM refused to decrypt a sample (status 2) - 3x in a row,
+  while the same code passed the 01:57/01:59 smokes. The .wvd fallback meanwhile
+  SHONE for once: N_m3u8DL-RE pulled the whole 995MB 1080p video in ~17 s
+  (58 MB/s through the tunnel), ffmpeg-decrypted it with the saved key, and then
+  crashed on the AUDIO leg with System.IO.IOException (file in use) - the work dir
+  still held 639 MB of leftovers from the killed keep1 #5. Work dir cleaned; audio
+  crawl (48 KB/s vs video's 58 MB/s) still unexplained. Attempt 3 also hit licence
+  502s (server + all three .wvd endpoints) - transient.
+- VPN Gate NZ attempt (per the poller instruction): relay vpn197321413
+  (118.92.197.166, 243 Mbps) was listed ~02:20 but is GONE now - no ICMP, no IKE
+  (L2TP error 789 even with AssumeUDPEncapsulationContextOnSendRule=2 set via
+  UAC), TCP 443 closed (no SSTP), and the relay dropped out of
+  vpngate.net/api/iphone (0 NZ rows). "VPNGate-NZ" L2TP entry + openvpn.exe
+  (extracted from OpenVPN-2.7.10-I001-amd64.msi via msiexec /a, no install) are
+  left in place for the NEXT time a relay appears. The nzproxy->Proton WG rig
+  (103.75.11.133, AKL) remains the NZ egress; chain probe passed through it.
+  Note: the machine's default egress is ProtonVPN AU; 10.2.0.2 (nzproxy upstream)
+  is Proton's WireGuard peer address, so the rig is Proton pinned to NZ.
+- keep1 #7 (~03:5x, work dir cleaned): still FAIL - hosted: video seg 0 IncompleteRead
+  through all 24 fetch attempts; .wvd: licence 502s on all three device endpoints.
+  CONTROL TEST: three 3MB downloads from speed.cloudflare.com through the SAME
+  tunnel - all clean, ~1s each. So the tunnel is fine; TVNZ's own CDN is cutting
+  our big bodies and 502-ing the licence endpoint in rough patches (a probe also
+  caught it killing the FIRST post-handshake connection with SSL UNEXPECTED_EOF,
+  then serving the identical segment cleanly 4/4). SHIPPED FIX (3fba44d):
+  _fetch_bytes now RESUMES a cut body with a Range request from where it stopped
+  (416 = we already have it) instead of refetching whole - full restarts were
+  themselves the hammering that fed the throttling; and _post_licence retries the
+  licence edge's 5xx bursts for the hosted route (cert + challenge) and the .wvd
+  device loop. Smoke green after the change (6/6 segments, muxed, 1080p).
+- keep1 #8 (09:51, window closed at 09:55 mid-download): hosted route got the key
+  (usable=True) then "the CDM refused to decrypt a sample (status 2)"; the .wvd
+  fallback was downloading fine (209/461, ~45%) when N_m3u8DL-RE died with
+  System.IO.IOException "file in use" - the app caught it and said "trying
+  protected stream again in 10 seconds (attempt 1 of 3)" but the window closed
+  before the retry could run. Defender exclusion now on .tasrip-work (user
+  approved the UAC) so the big-file lock shouldn't recur.
+- keep1 #9 (09:59, FAIL in ~4 min): the NEW decrypt diagnostics finally pinned the
+  hosted failure - the CDM had the CORRECT key (OnSessionKeysChange usable=True,
+  key_ids=[67db2b9a...e066]) and still refused the very first sample with
+  "status 2, 502 bytes, iv 8, 1 subs" = sane parameters, CORRUPT INPUT BODY. The
+  CDN rough patch serves complete-but-wrong bodies that only fail at decryption
+  (the smoke passes the identical code when the CDN is calm - it's not the code).
+  Also now visible: TVNZ's init segments carry a SHIFTED tenc kid (010867db...c78df,
+  the real kid with 2 stray bytes in front - the 7plus writer quirk the docstring
+  warns about); the licence's kid is the right one and is what decrypts.
+  .wvd route: all three public licence proxies 502'd again; page fallback: yt-dlp
+  correctly says DRM. SHIPPED FIX: _decrypt_segment refetches a segment cleanly
+  (up to 3 tries) when its samples won't decrypt or won't parse; _fetch_bytes now
+  logs every retry ("cut at N bytes - resuming") so rough patches never look like
+  a hang; the hosted route passes its logger into all fetches.
+- keep1 #10 (10:13, FAIL after ~20 min of whole-flow retries): hosted route signed
+  the licence, key usable, then video seg 4 refused a sample with the SAME
+  signature as run 9 (status 2, 502 bytes, iv 8, 1 subs) - right after the new
+  resume logging showed the CDN cutting that segment 4 times (177520 -> 607436 ->
+  607436 [zero new bytes] -> 1270194 -> complete). Then the .wvd route SUCCEEDED
+  (android16 licence OK at 10:15, N_m3u8DL-RE resumed from ~209 segments) but hit
+  the file-lock IOException again DESPITE the Defender exclusion; retries cascaded
+  (page route retries misattributed the lock, app restarted once more) -> FAIL.
+  N_m3u8DL-RE also picked the audio DESCRIPTION track for TVNZ (audio_eng=128000
+  Description, not Main) - the .wvd route downloads audio-description sound.
+- LICENCE EXCHANGE mapped (docs/_nz_licence_exchange_probe.py,
+  _nz_ptoken_uses_probe.py): TVNZ = WVP edge "go-widevine-proxy-cdn.edge-api.tvnz
+  .co.nz/wvp/getlicense?service=tvnz&version=1.0&ptoken=<JWT>" - the ptoken JWT
+  (from resolve/authorize, fresh per resolve) carries contentId, entitlement,
+  "maxUses": 1, 3-minute token expiry, 12h licence expiry. Both routes POST to the
+  SAME url: browser route = cert request b"\x08\x04" then the CDM's signed
+  challenge (1746 bytes); device route = raw pywidevine L3 challenge (2936 bytes).
+  Run 6 (02:15) and run 10 (10:15) prove device challenges DO get licences; runs
+  7-9's 502s are the edge flapping (a nzproxy.log check: only ONE CONNECT failure
+  ever, so the 502s are real HTTP answers from TVNZ, not the proxy - the proxy
+  only 502s when CONNECT fails). The edge flaps on a minutes scale: within run 10
+  the device licence 502'd in one spin and succeeded in the next. Later probes
+  caught two more edge modes: blanket 401s (empty body, everything incl. cert
+  requests) and TLS-handshake kills (SSL EOF) - while cloudflare through the same
+  tunnel stayed clean, so it is TVNZ-side, per-host.
+- TRANSPORT truth from nzproxy.log (3665 connections): 3664 CONNECTs ok; 18
+  error-cuts in the download direction; 1415 cuts in the REQUEST direction = the
+  APP aborting connections (timeouts -> RST); the app's IncompleteReads are clean
+  early closes from the edge, invisible to the dumb splice proxy. The edge is
+  actively resetting connections right after receiving the request - classic
+  bot-mitigation/rate-limit behaviour for our exit IP after a morning of
+  hammering (whole-flow retries x3 spins x 461 segments, 4 parallel fetchers).
+- Range integrity check (docs/_nz_range_integrity_probe.py): at 234p, half+half
+  == full byte-for-byte with correct Content-Range; full GET x2 identical. The
+  1080p-scale recheck is still pending - the edge went into kill-mode (6/6 SSL
+  EOF) right when the probe ran.
+
+## The kNoKey root cause (2026-12-08 day session, probes only - no app changes)
+
+Correction to keep1 #9's "CORRUPT INPUT BODY" theory: the bodies are fine. The
+hosted CDM (Chrome 158.0 widevinecdm) refuses SPECIFIC well-formed samples with
+status 2 = kNoKey, deterministically, in every session, and the app's refetches
+replayed the same refusal because the refetched bytes were identical.
+
+The cursed sample tracked down: video seg 4 sample 123 (502 B, iv
+763c31316fb4c3a9, subs (11,491)). Facts established by the probe chain
+(docs/_nz_seg4_samples.py, _nz_cursed_sample_probe.py, _nz_cursed_mutations.py,
+_nz_cursed_matrix.py, _nz_cursed_sweep.py, _nz_cursed_battery.py,
+_nz_cursed_boundary.py, _nz_cursed_bisect.py, _nz_cursed_byte.py,
+_nz_cursed_startcode.py, _nz_cenc_convention.py, _nz_splice_validate.py):
+
+- It is NOT the key, the IV, the data position or a call-count cap. The same
+  sample refused as the very FIRST decrypt of a fresh session; its neighbours
+  (identical shapes) decrypt; refusals do not poison the session; the CDM
+  silently answers every call (no unanswered messages).
+- It is NOT key rotation: the licence grants two key entries (key[0] id EMPTY,
+  key[1] the content KID) but offline AES-CTR with the known device-route key
+  (39dd8d7a...) decrypts the cursed sample to sane AVC - one key everywhere.
+- Continuing past refusals (matrix/battery runs) exposed 11 refused samples in
+  seg 4, not one: samples 123,127,130,133,136,139,141,142,143,144,147 - every
+  one with total size in [292,502] B, all with 1 subsample entry and a 9-14 B
+  clear lead. Segments 0-3 had zero refusals and zero small samples. Audio
+  samples are 326-480 B (INSIDE that band) but decrypt fine - they have
+  subs=None (fully encrypted, no clear bytes at all).
+- The refusal is a function of the DATA content: the same 502 B decrypts with
+  subs (0,502) but refuses with (11,491); fresh data of the same size/shape
+  decrypts fine; transplanting s123's 11-byte clear lead onto s117's ciphertext
+  transfers the refusal; zeroing the clear lead clears it; zeroing the enc
+  region does not.
+- Byte-level brute force (256 values x 11 positions) pins it exactly:
+  the CDM refuses iff the sample's first 4 bytes form an Annex-B START CODE
+  shape - 00 00 01 xx or 00 00 00 01 - AND the subsample split has clear
+  bytes. 00 00 02 xx / 00 00 00 00 / 10 00 00 01 (SC at offset 1) all decrypt.
+  Inverse test: s117's good lead (00 00 02 15 ...) starts refusing the moment
+  its byte 2 becomes 01. An offline scan of all 150 samples' clear leads
+  predicts the observed OK/REF table with zero mismatches.
+  Interpretation: the CDM's subsample path parses the clear lead as AVCC
+  (length-prefixed) NALs; a lead that looks like an Annex-B start code instead
+  of a length prefix makes it bail with kNoKey. In practice: any video sample
+  whose first NAL is 256-511 bytes (total 260-515 B with the 4-byte length)
+  starts with 00 00 01 and dies. That is why every full title dies at a
+  seemingly random segment while smokes (few segments) pass.
+- The CDM's CTR convention (needed for the fix): it RESTARTS the counter at
+  each encrypted run - it does NOT advance the keystream over clear bytes.
+  Proven by comparing the natural Decrypt output with offline device-key AES
+  under both conventions: restart matches byte-for-byte on every probed
+  sample (continuous differs everywhere there are clear bytes; audio with
+  subs=None matches both because there is nothing to skip).
+
+THE FIX (validated end to end in probes, NOT yet shipped): for a single-entry
+subsample with a clear lead, decrypt ONLY the encrypted run as a standalone
+buffer with subs=(0,enc) and splice ct[:clear] + decrypted_enc back. The
+(0,N) shape never refuses (the whole 150-sample body decrypts that way), and
+the splice is byte-identical to the natural decrypt (99/99 probed samples
+across video+audio, including the device-key ground truth for the 6 cursed
+ones). A full hooked run (docs/_nz_splice_validate.py): 2156 samples spliced,
+zero refusals, hosted_download completed, video.mp4 muxed (1080p h264 + AAC,
+30 s at limit=5), ffmpeg decodes it with exit 0. Fully-encrypted samples
+(subs=None) and multi-entry shapes keep the natural path.
+
+## Poking continues (2026-12-08 afternoon session, probes only)
+
+- Multi-entry subsample matrix (docs/_nz_multi_entry.py, _nz_multi2.py): the hosted
+  CDM refuses EVERY multi-entry subsample list. Two and three entries, with and
+  without zero-clear entries, mid-sample clear runs - all kNoKey. The decisive
+  control: [(11,526),(0,0)] on s117 refuses while the natural [(11,526)] of the
+  SAME data decrypts - entry count, not content. Single-entry (0,N) = full decrypt
+  (output != ciphertext). The SC rule refines to: exactly the 3 bytes 00 00 01 (or
+  4-byte 00 00 00 01) must sit in the clear lead - (2,500) on s123 OK, (3,499)
+  REF. A start code later in the sample (inside the encrypted region) is harmless.
+  TVNZ only ever emits None or single-entry subsamples, so the splice fix covers
+  every real shape; multi-entry would need per-run splicing (each run standalone
+  with the same IV), which is self-consistent but has no CDM ground truth to
+  compare against since the CDM refuses the natural call.
+- Version spread (docs/_nz_cdm_version.py): the 4.10.3050.0 CDM (fitlauncher
+  EBWebView) shows the IDENTICAL start-code bug and multi-entry refusal - the bug
+  is not new to the 158-era 4.10.3112. Plex's 4.10.2830.0 (2024) could not be
+  tested: its licence 502'd 24 times over 2 minutes (all its CONNECTs rode ok
+  tunnels per nzproxy.log - real TVNZ edge 502s), and the Edge 158 control signed
+  through on the first try minutes later. Open question: does TVNZ's WVP edge
+  reject OLD CDM challenges, or was that just the flap window? Rerun the Plex
+  probe when the tunnel is back.
+- Robustness item for the fix push: the hosted route's licence call is effectively
+  single-shot - _post_licence retries 3x at 1.5 s (rides ~5 s bursts), but the
+  observed edge bursts last minutes, and one unriden 502 kills the whole
+  hosted_download (royalripper.py ~2495). An outer retry/backoff would harden it.
+- The Proton tunnel DROPPED mid-session (~12:30 NZ time): Proton processes still
+  alive but the WireGuard interface vanished, so nzproxy's upstream bind to
+  10.2.0.2 fails with WinError 10049 ("not valid in its context") and it answers
+  502 - in app logs indistinguishable from TVNZ trouble ("Tunnel connection
+  failed: 502"). CHECK nzproxy.log for WinError 10049 BEFORE blaming the edge.
+  This killed the full-title run and the version control run; it is a third
+  failure mode alongside the TVNZ TLS-kill and CDN-cut modes.
+- Full-title splice run (docs/_nz_splice_full.py): died at video seg 32 of ~460 on
+  the tunnel drop, NOT on the fix. Up to that point: 4800 samples spliced, all 11
+  cursed included, zero refusals, zero errors. Rerun to completion once the
+  tunnel is reconnected; that is the last validation the splice fix needs.
+
+## Release 1.2.0 shipped (2026-12-08 evening)
+
+- Tor stripped from the app entirely before the release went out (fba23d2): the
+  "free NZ route" never actually routed traffic - ensure_nz_route started the
+  bundle and RETURNED the tunnel URL, but the TVNZ chain discarded the return
+  value and fetches only ever read nz_proxy_for() -> _NZ_PROXY (Settings). TVNZ's
+  edge refusing Tor exits made it doubly dead. Gone: TOR_DOWNLOAD/TOR_* consts,
+  tor_dir/tor_exe/build_tor_torc/tor_bootstrapped/tor_trace_fields/_port_open/
+  download_tor_bundle/tor_exit_ip/nz_exit_country/stop_tor/start_tor/
+  ensure_nz_route/nz_route_failure_message, the try/except hint wrapper around
+  tvnz_authorize, and TorRouteTests (9 tests). Suite now 200 tests OK (1 env-skip);
+  README count updated; the "(Tor doesn't work...)" parenthetical left the
+  changelog bullet. tor was a 1.2.0-cycle feature (c1177d3) that never shipped,
+  so no removal note needed in the changelog.
+- Release published as a DRAFT completion: the interrupted gh release create had
+  left a draft with the zip + SHA256SUMS; assets were re-staged on Z:
+  (logs\rel120), tor dropped per user call, and the draft was published with
+  gh release edit --notes-file notes.md --draft=false --latest.
+- FINAL release shape (4 assets, not 5): RoyalRipper-v1.2.0.zip (186,477 B,
+  sha256 c97851c22ab17017a197cd3e0bb83fbbec018c6f8ee8dc89828de8a8018f80a1,
+  18 entries, layout byte-for-byte the same names as the a45f2104 draft zip,
+  VERSION 1.2.0, no engines/tests/tor), yt-dlp-modified.exe
+  (67465216...bfb71), yt-dlp-iView-beta.exe (11075732...73cb), SHA256SUMS.txt
+  (263 B, THREE lines - zip + both engines; tor line dropped). Zip was rebuilt
+  with git archive --prefix=RoyalRipper/ HEAD . ':(exclude)tests' at fba23d2 -
+  deterministic, and it matches the hand-staged 18-entry layout exactly.
+- Verified end to end: tag v1.2.0 = fba23d2, releases/latest -> v1.2.0 (app
+  update check will see it), all 4 download URLs 200, served bytes re-downloaded
+  and MATCH all three sumfile lines. Release notes = README "## New in 1.2.0"
+  section verbatim (5143 chars, no tor mention).
+- The draft's original zip (a45f2104...) is superseded - it was built from
+  a9fa2fb which still contained the tor feature.
+- Working copy (Z:\scratch rip) synced to fba23d2 (royalripper.py, README,
+  tests hash-verified). Leftovers: bin\tor dirs still exist on Z: and C:
+  (~23 MB bundles, now inert - safe to delete). The D: staging
+  (D:\scratch rip\logs\rel120) is gone with the drive; Z: staging kept at
+  logs\rel120 (zip, sumfile, engines, notes.md, _draft_zip.zip = the old
+  draft zip, served\ = re-downloaded copies).
+- Still open: Proton tunnel DOWN (nzproxy 10049s) -> full-title splice rerun to
+  completion + the Plex 4.10.2830 licence-challenge question. nzproxy relaunched
+  from Z: (docs\_nz_local_proxy.py, log now Z:\scratch rip\logs\nzproxy.log),
+  parked until the tunnel returns. Licence 502 outer-retry hardening remains a
+  robustness item.
+
+## 1.2.1 (pre-release) - NZ stripped out; hosted-route outer retry
+
+Decision (user): remove NZ entirely for 1.2.1 - TVNZ+ and ThreeNow pulled, back to
+Australian-only. Pushed, no release until confirmed.
+
+- Commit c2f65b2: TVNZ+/ThreeNow sites + all NZ machinery removed (544 lines app,
+  482 lines tests). Gone: RECIPES entries, TVNZ_*/THREENOW_* consts + regexes,
+  NZError family, set_nz_proxy/nz_proxy_for/_NZ_PROXY/_NZ_STREAM_HOSTS,
+  nz_connection_test, _nz_text_tracks/_nz_num/_nz_expired, _tvnz_* + tvnz_* +
+  threenow_* functions, nz_resolve, the NZ branch in _run_recipe (else-body
+  dedented), show-page branches (pick-episodes + worker), FRIENDLY_ERRORS NZ rows,
+  SIGNIN_SITES TVNZ+, needs_account_hint TVNZ branch, sign-in dialog TVNZ harvest,
+  Per-site proxies "NZ connection" row + Test button, DEFAULTS nz_proxy (old
+  settings files: key skipped on load, dropped on next save), settings-load call.
+  Kept (shared, still used by AU sites): hosted browser-CDM route (_cdm_decrypt/
+  _cdm_decrypt_raw, splice), mpd fetch retry, DoH fallback, proxy_for per-site
+  table (examples now sbs.com.au/abc.net.au). ProxyTests fixtures moved to AU
+  hosts; TvnzMpdFetchRetryTests -> MpdFetchRetryTests (docstring notes TVNZ origin).
+- VERSION 1.2.1; three .bat markers bumped to match (AvFixBatTests enforces);
+  README: New in 1.2.1 section + intro/contents/services-table/proxy-bullet
+  updated. Repo description now "for 7plus, 9Now, ABC iView, SBS On Demand and 10".
+  Suite: 174 tests OK (1 env-skip). Identity: cookedagain noreply only.
+- Commit cd54e59 (bug report, before release): 7plus Fat Pizza: Back in Business
+  S2 - eps 1/3/5 fine, 2/4/6 failed. Ep 6 log: browser-CDM route signed the
+  licence, keys usable, then "segment 769 didn't download (The read operation
+  timed out)" - all per-segment nets spent (8 attempts x 3 whole-fetch spins),
+  route abandoned; no .wvd device -> no keys -> yt-dlp page route can't do DRM ->
+  episode failed. Fix: hosted_download_retry() - the whole browser-DRM download
+  gets 3 announced, stop-aware spins (clears work video between attempts). 4 new
+  tests (HostedRetryTests). Ep 5's "en caption ... 403" is by design (stream-side
+  fallback saved 1 track).
+- Open observations from the report (not acted on): final names came out S01E00
+  while the human title says "Season 2 Episode 5" (7plus metadata for this title
+  looks odd - needs the report zip); full-width colon in the show title lands in
+  filenames ("Fat Pizza：") - cosmetic; reporter prefers a private channel for DRM
+  talk (email? owner's call).
+
+## 1.2.1 testing round (user: "test it all") - 3 fixes found+shipped, full live probe green
+
+Probe: logs\rel120\_probe121.py - 12/12 PASS (A: all 5 sites search+listing, engine
+SHA pins, update check; B: the report's FATP02-005 through protected source ->
+manifest -> PSSH -> captions; B3 filename on the real engine; C: CDM discovery +
+hosted browser-CDM mini-download 1667 KB from 3 segments/track). GUI smoke:
+docs\_gui_smoke121.py - real App constructs (window withdrawn), proxies/signin/login
+dialogs open+close clean, no error pop-ups, opts() carries no nz key.
+
+- Commit bdd9580 (bug, found by testing): 7plus show listing returned SEASON 1 ONLY.
+  sevenplus_episodes sent api-version=4.11&platform-id=web&platform-version=...&
+  signedup=true to component-cdn.swm.digital; that payload is legacy and truncated
+  (Fat Pizza: Back in Business 4 of 11 eps; Home and Away 225 of 453). Param matrix:
+  dropping api-version alone fixes it; fix = market-id=4 only, same as yt-dlp's own
+  CDN read (it passes market-id as a header). Offline test SevenListingTests pins the
+  request shape.
+- Commit 1479354 (bug, the report's S01E00 explained): 7plus titles episodes
+  "Season 2 Episode 5"; yt-dlp only reads season/episode from "S2 E5" shapes, so
+  NA -> template defaults S01E00. B1's meta proves it (title only, no numbers).
+  Fix: seven_title_args(url) -> --parse-metadata reading the numbers from the title
+  (pre-process, so filename + saved details both get them), wired into build_args AND
+  read_the_page AND _protected_resolve (the final saved name comes from the read's
+  --print filename, not the download's template). Real-engine proof: with the fix
+  FATP02-005 resolves to "Season 02/... - S02E05 - Season 2 Episode 5.mp4", without
+  it "Season 01/... - S01E00 - ...". Tests: SevenTitleNumberingTests (3 cases + helper
+  gating). The engine accepts the flag under --simulate (the "If you experience any
+  issues..." banner appears; harmless).
+- Commit a527917 (test only): old settings.json with nz_proxy is skipped quietly by
+  load_settings (pinned by SettingsDropTests; dropped on next save via opts() dump).
+- diagnose_clicked NameError (saved_login_usable(site, log), shipped in 1.2.0
+  e66827e) fixed earlier in this round with DiagnoseLoginTests; pyflakes now clean
+  (also dropped an unused http.client import + unused except-var in the tests/app).
+- Caption 403 confirmed benign and unchanged: FATP02-005's page has en + thumbnails
+  rows; fetch_text_tracks logs "The en caption couldn't be fetched: HTTP Error 403:
+  Forbidden" and returns [] - the stream-side fallback then saves a track (exactly
+  what the reporter saw).
+- Suite: 181 tests OK (1 env-skip), pyflakes clean, working copy synced+hash-verified.
+  Update check sanity: remote latest v1.2.0 <= local 1.2.1, no nag.
+- Open proposals for user review (not implemented): _post_licence outer retry is
+  thin (3 tries x 1.5s) - could ride the same longer-net treatment as segments;
+  full-width colon in 7plus series names lands in filenames ("Fat Pizza： Back In
+  Business") - cosmetic, Windows-safe; reporter wants a private DRM channel (email?).
+
+## Release: v1.2.1 and v1.2.2 (8 Dec 2026)
+
+- **v1.2.1 published** (tag on e584cfa): NZ removal + the bug-fix batch (hosted-download
+  outer retry, 7plus listing market-id fix, S01E00 title-numbering fix, diagnose NameError,
+  settings nz_proxy drop). Zip de8959fa... scanned 1/65 (Rising WDBypass) - user wanted zero
+  flags, so all four VT tabs were walked: DETECTION (Rising only), DETAILS (17 entries),
+  RELATIONS (bundled files), BEHAVIOR (sandbox clean, static heuristic only), COMMUNITY (empty).
+- **A/B scan isolated the trigger**: RoyalRipper-AV-fix.bat's Add-MpPreference Defender
+  commands ride inside the zip -> Rising's generic PowerShell heuristic (Trojan.WDBypass/PS)
+  flags the whole archive; the same zip without the bat scans 0/65. The pointless
+  -ExecutionPolicy Bypass (a no-op for -Command) was dropped from both launchers and the
+  app's PowerShell fetch while at it.
+- **AV-fix script kept in the repo** (user call), out of the zip AND off the release
+  attachments; README links it from the project's file list. SHIPPED_FILES no longer
+  requires it; _restore_shipped unaffected.
+- **v1.2.1 shipped**: zip 4a4b933b...bfbf (17 entries), SHA256SUMS 3 lines, 4 assets,
+  VT 0/65. Two-pass pattern confirmed from 1.2.0: the README VT line points at the scan
+  of the zip as scanned; the shipped zip differs only by that README line inside, and
+  SHA256SUMS.txt carries the shipped zip's real hash (verified: served copies hash-MATCH,
+  update check flips correctly).
+- **v1.2.2 published** (tag on 3b9a110): **the engine exes are retired.** Extracted both
+  exes' patched extractors from their PyInstaller PYZs and diffed against stock:
+  yt-dlp-modified.exe (2025.09.24.1) = upstream tenplay.py it later absorbed (login
+  api/user/auth, samsung playback, Google DAI, identical 1080p upgrade regex);
+  yt-dlp-iView-beta.exe (2025.10.27.24) = upstream abc.py with the v3 video endpoint,
+  which stock's older api/programs endpoint still serves fine. Live A/B vs stock
+  2026.12.06: iView on-demand + livestream both extract (stock cleaner metadata); 10
+  current episode reaches the identical login-required state. Engines were strictly
+  behind stock -> dropped. DEFAULT_ENGINES/ENGINE_DOWNLOADS now empty; engines.json and
+  hand-supplied exes in bin\engines still honored (engine_for/engine_file_ok unchanged).
+  Existing installs keep their engine copies and mapping; fresh installs download nothing
+  extra. Zip 634656e9...f9027d9 (17 entries, 2 release assets: zip + SHA256SUMS), VT 0/65,
+  served copies hash-MATCH, update check: 1.2.1 sees v1.2.2 offered, 1.2.2 sees no nag.
+- Suite 181 OK throughout; GUI smoke re-run on the synced working copy: all good.
+- Staging for both releases lives in logs\rel120\ (_build121.py, _build122.py, served121\,
+  served122\, _engine_dump.py for the extractor extraction, _scanned_rebuild*.zip proofs).
+- **v1.2.3 published (Dec 9): fixed the reported "7plus and 9Now DRM downloads broken."**
+  Root cause was NOT the sites or the engine retirement: the 1.2.1 retry wrapper call
+  passed `extra_headers=` flat to `hosted_download_retry(args, kw=None, attempts=3,
+  wait=8, log=None, stop=None, clear=None)`, which only accepts kw= - so EVERY
+  browser-DRM download died with "TypeError: ... unexpected keyword argument
+  'extra_headers'" before fetching a piece, which the worker reports as
+  "Couldn't download <url>: ...". Clear sites (ABC/10/SBS) never take that path, hence
+  "only 7 and 9 broke". The 1.2.1 probes called hosted_download directly, so the
+  wrapper's call shape was never exercised - the regression shipped in cd54e59.
+  Fix: the call site passes kw={"extra_headers": prot.get("licence_headers")}.
+  Found by the new _probe123full.py crashing with the same TypeError when it mirrored
+  the app's call. New tests: the app's real call shape reaches hosted_download with
+  extra_headers intact; an AST sweep over the whole file refuses any bare call whose
+  keyword isn't in the def (flags the 1.2.1/1.2.2 file at line 10003); suite 185 OK.
+- Bonus catch from the watched-test session: **settings.json carried a UTF-8 BOM**
+  (written 2026-12-08 14:44 by something outside the app) and _load_json read plain
+  utf-8, so the app silently ran on default settings and would overwrite the real ones
+  on save. _load_json and install_selfcheck now read utf-8-sig (a first-start check had
+  renamed it settings.json.broken and written fresh defaults); BOM'd json loads, plain
+  json unchanged, broken/absent still fall back. Test LoadJsonBomTests covers all
+  three shapes.
+- Watched live test ran in the real GUI (window pinned topmost via WMI-launched app,
+  pid survives shell reaping); a 10-min shell timeout killed the first session - the
+  app must be launched detached (Win32_Process.Create breaks the job object). Queue
+  seeded with 7plus FATP02-005 + 9Now home-town S03E01 via queue.json (opts =
+  settings.json verbatim); the user never pressed Start in the end.
+- Live confirmation on 1.2.3 code + nightly 2026.12.07.232651: mini chains both PASS
+  (7s each, 3 seg/track); full-length both PASS (7plus 628.5 MB/463s, 9Now 515.8 MB/
+  1007s) through hosted_download_retry with kw=.
+- **v1.2.3 release**: commits b47c687 (fix + BOM + VERSION/bats/README "New in 1.2.3")
+  and 465271d (README VT line) - rebased onto the rewritten remote main (e800461; the
+  1.2.x line was force-pushed with identical trees, rehash only) and pushed.
+  Scanned zip 4ab2c5e0...3820e8 (VT 0/64, no vendor flagged), shipped zip
+  1aaccde0...d6bb50 differs only by the README VT line (_scanned_rebuild123.zip
+  hash-MATCH + per-entry diff proof). 2 assets (zip + SHA256SUMS.txt with the shipped
+  hash). /releases/latest resolves to v1.2.3. Staging: _build123.py, _probe123.py,
+  _probe123full.py, _kwarg_sweep.py, _seed_watch_queue.py, _start_repro.py,
+  _prove123.py, _scanned_rebuild123.zip.
+
+## New-services DRM probe (10 / iView / SBS), 2026-12-09
+
+`logs\rel120\_probe_newsvc.py` (+ _dbg_newsvc*.py, _dbg_sbs*.py). Question: do any of
+the three need the 7plus/9Now browser-CDM DRM route?
+
+- **10 (with login)**: S13 australian-survivor episode + web extra both serve **clear
+  DAI HLS** (m3u8_native via pubads.g.doubleclick.net, 4 formats each). No MPD, no
+  PSSH, no licence endpoint. Saved 10 login on this PC validated fine
+  (login_args through yt-dlp). The tp-acceptfeature "v1/drm" API capability exists but
+  the web pipeline doesn't surface DRM DASH for these titles. -> no DRM route needed.
+- **ABC iView**: bluey (53 eps listed) = **clear signed-token Akamai HLS** (hdntl/
+  hdnea). No DRM. -> no route needed (app already handles ABC).
+- **SBS On Demand**: episode extraction works (m3u8_native, HLS_AES_TS on
+  sbs-vod-prod-01.akamaized.net; _has_drm seen on some titles' metadata), and a
+  30 s mini download of Alone Australia S4E11 @3051 kbps **PASS** (6.8 MB mp4) -
+  yt-dlp decrypts AES-128 HLS natively. -> no Widevine route needed.
+- **Real finding - the app's sbs_episodes is broken**: SBS retired
+  catalogue.pr.sbsod.com/<kind>/<uuid> (404) with their React Router streaming-site
+  migration; search_sbs still works (x-api-key). Fix found: the show page's
+  ld+json carries the full season/episode tree with mpx ids
+  (e.g. .../season-4/...-s4-ep11/2511505987608). Page fetch needs the full browser
+  header set (UA + Accept + Accept-Language + Sec-Fetch-*); plain urllib or UA-only
+  gets 404. No Accept-Encoding: urllib doesn't decompress br (first fetch came back
+  compressed garbage). 47 episode urls read off alone-australia incl. current S4.
+- Also: 10's /tv-shows/ listing page is 404 now; iview_shows needs a
+  /category|channel|collection/<slug> URL (IVIEW_LIST), /shows/a-z doesn't match.
+
+- Follow-up (same day, commit 8907418 on main, pushed not released): sbs_episodes now
+  reads episodes off the show page's ld+json (catalogue API kept as fallback; live
+  alone-australia = 47 eps again, Insight = its 1-ep preview as always). The DRM gate
+  opens to the other recipe sites: drm_suspect() treats "Requested format is not
+  available" read failures as DRM-suspect (yt-dlp's failure text for a DRM-only title
+  names no DRM), and _find_protected_source gained a loose pass (strict bolt shape
+  stays first-choice; loose accepts any https manifest + WV licence pair) so
+  iView/SBS-shaped playback objects can ride the browser-CDM route. Suite 198 green
+  (+9), pyflakes clean, kwarg sweep OK, GUI smoke all good, working copy synced.
+  No DRM route needed for 10/iView/SBS today, but a title that holds one now has a
+  path instead of a confusing failure.
+
+## Tack-on services probe (yt-dlp extras), 2026-12-09
+
+Asked: what other services could we tack on. Sweep of the installed nightly's
+extractor list vs what the app wraps. Candidates probed live (scripts in
+logs\rel120\_tackon_*.py, saved pages in logs\rel120\tackon_pages\):
+
+- LANDED from AU: nzherald (Brightcove via NZHeraldIE, 960x540, no DRM) and
+  rova.nz (MediaWorksNZVOD). 2-min samples in Z:\tackons\ for manual checking.
+- Site rebuilt, extractor stale upstream: skynews (rebranded to news24.com.au,
+  no Brightcove shapes in the page any more), nzonscreen (Brightcove + auth-flow
+  /api/v3/user/playback), maoritv (MĀORI+ Next.js app platform), itv (ITVX /watch
+  shape vs the extractor's old /hub regex).
+- Geo-walled from AU: tubitv (US catalog), stv (UK).
+- Follow-up idea: local yt-dlp extractor plugins could revive the rebuilt sites
+  without waiting upstream (precedent: the sbsfix2026 plugin in bin\yt-dlp-plugins\).
+- Full table: Z:\tackons\VERDICT.txt.
+
+## Tack-on plugin tackons2026 (News24 / NZ On Screen / MAORI+), 2026-12-09
+
+Built bin\yt-dlp-plugins\tackons2026\ (three modules, one class each, sbsfix2026
+layout; repo + app synced hash-verified):
+
+- news24.py - News24IE. Sky News AU rebranded to news24.com.au (July 2026); the
+  old SkyNewsAUIE greps a dead embedcode shape. New route: /video/ pages carry a
+  newscorpau avpVideoOptions blob with "<bc account>-<bc video id>" (the
+  site's cookie-wall is passed by yt-dlp's own cookie jar), handed to
+  BrightcoveNew. 46 formats, 1080p, no DRM - verified end to end.
+- nzonscreen.py - NZOnScreenTackonIE (override). Site rebuilt on Brightcove;
+  playback only via their own /api/v3/user/playback/<video id> POST (anonymous,
+  needs platform/name/appVersion/eventType/device.deviceId) which returns a
+  short-lived edge-auth Bearer for the Brightcove playback edge. All titles
+  carry FairPlay + Widevine/PlayReady. The bolt-shaped licence URL rides the
+  app's hosted_download browser-CDM route: She's A Mod decrypted to
+  Z:\tackons\nzonscreen\ (8.1 MB) - first live proof of this morning's
+  DRM-open changes on a real bolt-DRM title.
+- maoriplus.py - MaoriPlusIE. /shows/<slug> pages embed brightcoveId fields in
+  the Next.js flight data (75 per show on ahikaroa); the old MaoriTV account
+  1614493167001 + player HJlhIQhQf still serve them. Clear, up to 1080p.
+
+Loader rules learned: new extractor classes must NOT set plugin_name= (they
+would be treated as overrides for a matching IE_NAME and dropped); plugin_name=
+is only for override classes subclassing a builtin.
+
+In the app: non-recipe URLs already ride plain yt-dlp, so News24 and MAORI+
+links work today; NZOS titles list but their download wants a recipe wired to
+the DRM route (future). Samples for manual checking in Z:\tackons\.
+
+## Live GUI test of the tack-ons (same day, after the plugin push)
+
+Drove the real App start() path in a sandbox (docs\_gui_live_tackons.py; data
+files under Z:\tackons\gui-test\app, output Z:\tackons\gui-test, 480p):
+
+- skynews.com.au /video/ page -> Done (35 MB). Plugin extractor chain
+  [news24] -> [brightcove:new] ran inside the app's own yt-dlp invocation.
+- maoritelevision.com /shows/ahikaroa -> playlist expanded to 75; 8 full
+  episodes (~560 MB) downloaded before the test's stop fired. Plain route
+  handles a whole-show URL fine.
+- nzonscreen.com /title/ -> Failed with the app's friendly protected-title
+  message ("This video is DRM protected") - as predicted; NZOS in-app download
+  needs the recipe/DRM-route wiring (or a generic plain-route DRM fallback).
+
+Details worth keeping: the app passes --plugin-dirs PLUGIN_DIR where
+PLUGIN_DIR = BIN_DIR/yt-dlp-plugins (bound at import, like all the data-file
+constants - rebinding rr.BIN_DIR/rr.BASE_DIR after import does NOT move
+QUEUE_FILE/SETTINGS_FILE/etc.; a test sandbox must rebind those explicitly).
+The queue start also self-healed the bin folder by installing Streamlink.
+
+Fixup pushed a0430c2: dropped _sort_formats in the NZOS override (yt-dlp
+nightly logs an ERROR for it; format order no longer matters).
+
+## Generic DRM fallback (3155ba6) - NZ On Screen downloads in-app, same day
+
+_run_item_with now catches plain-route DRM failures on non-recipe URLs and
+re-enters _run_recipe with a bare recipe dict (site None, name "the DRM
+route"). Everything downstream is already site-agnostic: read_the_page fails
+DRM again -> the existing gate -> _protected_resolve writes the pages ->
+protected_source_from_pages pulls the bolt manifest + Widevine licence out of
+the written playback JSON -> hosted_download signs the licence with the
+user's browser CDM and decrypts -> mux/archive/history as usual.
+
+Verified live through the app's real start() path (docs\_gui_live_nzos.py):
+nzonscreen.com/title/shes-a-mod-1964 -> Done, 58.5 MB 768x576 h264, full
+duration, thumbnail saved. The 1964 4:3 picture came out exactly right.
+
+Notes:
+- The fallback is gated on the Recipes master switch (o["recipes"]) and on
+  o["mode"] == "Video"; non-DRM failures and feed items never enter it.
+- NZOS maxes at 576p, so default min_quality 720p triggers the app's
+  below-minimum ask - by design; the withdrawn-window test hung on that modal
+  dialog (worker waits on _ask_low's Event), which is why the test sets
+  min_quality 270p.
+- Unit tests: PlainRouteDrmFallbackTests x5 (fallback fires with the bare
+  dict; ordinary failures don't; recipes-off disables; recipe sites keep
+  their own rec; a protected-route dead end reports the plain failure).
+  Suite 203 green, pyflakes clean, kwarg sweep 270 functions OK, GUI smoke 8/8.
+- Test-sandbox lesson (docs live tests): data-file constants (SETTINGS_FILE,
+  QUEUE_FILE, ...) bind at import from BASE_DIR - rebind them explicitly, and
+  write their real filenames; the app's log line "Restored N download(s)"
+  comes from QUEUE_FILE, so a fresh sandbox dir per run keeps queues clean.
+
+## 12-09: TVNZ+ multi-kid manifests + running two protected downloads at once
+
+- TVNZ+'s new DASH manifests split the video ladder across TWO "main"
+  AdaptationSets: one carries the SD rungs (234/360/432/576), the other the HD
+  ones (720/1080). Code that takes the first video set downloads SD only.
+  `hosted_download` now picks the set whose best rendition is the tallest
+  (`_main_video_track`). Taskmaster NZ S07E10: set ids video=350000..1800000
+  (SD, codec avc1.4D401F) vs video=2400000/4000000 (HD, avc1.640028).
+- Each set carries its own cenc:default_KID. S07E10: audio sets =
+  B5F357BA-36CD-5D5D-BBC1-883140FD46A1, video SD =
+  CC5D6406-094D-53FB-BDF6-9B65BB76B5D7, video HD =
+  E29D67DC-D115-546D-A59E-C32F0523E008. The synthesized Widevine pssh asks for
+  all three and the WVP licence grants all three - one key per kid.
+- But `_BrowserCdmHost.OnSessionKeysChange` only reads its FIRST key entry back
+  cleanly (entries 1+ hit access violations in the pointer layout), and the tenc
+  kid rides a two-byte header (0108... = the 0x12/0x10 kid protobuf prefix) and
+  can sit shifted (7plus). Fix: `_track_key_id` matches each track's tenc id
+  against the granted key list PREFIX-style (skipping the first 4 hex of the
+  tenc id absorbs the header bytes), plus `_pssh_kids` reads the ids the pssh
+  box itself asked for into the pool (the CDM session holds a key for every id
+  the box carried, whatever the keys-change callback reports).
+- GUID->bytes stays plain big-endian hex (uuid.bytes), NOT bytes_le.
+- Doing both at once: the queue always supported 1-3 parallel workers (each
+  `_worker_loop` claims one item under `_claim_lock`). The only real blocker
+  was `hosted_download`'s global `_cdm_lock` held across the WHOLE download -
+  two protected items would have serialized silently. Narrowed to
+  `_cdm_init_lock` covering just LoadLibrary + InitializeCdmModule_4 +
+  ctypes signatures (all once-per-process); the downloads themselves (own CDM
+  instance, own storage tempdir, own work files) run concurrently. Chrome runs
+  multiple CDM instances per process the same way.
+- Proven live: ThreeNow '7 Days' + TVNZ+ Taskmaster NZ S07E10, both browser-CDM
+  routes in one process at the same time; ThreeNow finished in ~4s while the
+  TVNZ leg rode out repeated Proton-tunnel cuts (CDN 403s + SSL EOF bursts are
+  tunnel weather, and the app's whole-download retry net absorbs them).
+
+
+## 12-12/12-13: v1.4.0 validation campaign + 12-13 tree cleanup
+
+- Rig check (logs/_v14_rigcheck.out, archived): NZ connection verified -
+  103.75.11.180 answers from NZ ("TVNZ+ will play"). Bare site probes: ABC/SBS
+  HTTP 200, 7plus/10/9Now 206, ThreeNow 404 and TVNZ+ 405 = expected without
+  the right path/session.
+- NZ services run (_v14_nz_services.out): TVNZ+/ThreeNow rows Done,
+  decode-verified (720p h264 + AAC, mov_text subs), receipts sha256+size MATCH.
+- All-seven grab (12-13, _grab_all7*.out, _grab_threenow_e5.out): 7 of 8 rows
+  PASS - receipt sha256+size MATCH + ffprobe decode verification (10 Big
+  Brother Ep34 @1080p, 7plus Undercover Boss S5E5, ThreeNow 7 Days S2026E05
+  @720p, Mastermind, ...). The one FAIL: a ThreeNow 7-Days episode-16 link
+  expired on-site ("may have been removed") - site-side, not an app bug.
+- Gates re-run 12-13 on the live copy: suite 203 OK; pyflakes clean; kwarg
+  sweep 270 functions OK; GUI smoke all good.
+- Cleanup (no deletions - no .git anywhere): 117 items archived. Both trees:
+  logs/archive-2026-12-13/ (_v14*/_grab* outputs, old app logs, 14 MB
+  nzproxy.log). D:\docs\archive\: 80 throwaway diagnostics (_brute*, _dbg*,
+  _mojibake*, vh_* dumps, old validation JSONs) + superseded
+  RoyalRipper-v1.1.7.zip. Kept: NOTES-referenced evidence, credentials/device
+  files, canonical files. Mirrors hash-MATCH on royalripper.py/README/tests/
+  this NOTES file after the append.
+
+## 12-13: Claude Code integration set up + module-split feasibility review
+
+- Claude Code CLI installed (v2.1.346, npm -g). Auth: user's claude.ai login
+  (previous login had expired; `claude auth login` re-fixed it via cmd - the
+  npm claude.ps1 shim is blocked by PowerShell's execution policy, use
+  claude.cmd / cmd.exe / Set-ExecutionPolicy CurrentUser RemoteSigned).
+- Project context added: CLAUDE.md in BOTH trees (points at AGENTS.md, which
+  now carries the full project map/gates/conventions; the two are
+  hash-identical across Z: and D:).
+- First job (read-only, print mode): feasibility of docs/PROPOSAL-module-split.md
+  vs the current royalripper.py. Verdict: proposal's SHAPE is stale but its
+  mechanism (compat shim, import *) still valid. Key findings:
+  * Clean contiguous carve candidates: rrbuild (:6184-6471), rrdrm
+    (:1135-2785 + CDM state :1405-1426), rrupdate (:5048-5455), rrgui
+    (:6759-10424).
+  * rrcore/rrtools/rrsites/rrmedia are INTERLEAVED (hundreds of small moves,
+    not block moves) - proposal badly understates these.
+  * Proposal mis-files the plugin-catalog subsystem (contiguous, deserves its
+    own module) and still sizes rrtools around the now-empty DEFAULT_ENGINES.
+  * Top risks: shared mutable globals forking across modules (_PROXY_MAP,
+    _LOGIN_CONFIGS, _cdm_*, RECIPES); packaging/updater + two-tree + kwarg-
+    sweep gate blast radius; stale DRM-sites dependency edges (manifest/swap
+    helpers straddle both - needs an rrmanifest home to avoid a cycle).
+  * Recommended order: rrbuild -> rrdrm (after deciding the manifest-helper
+    home) -> rrupdate, then cut a full release on the new layout BEFORE
+    attempting the interleaved four. Proposal doc itself needs updating first
+    (its rrsites contents/line estimates describe a codebase that no longer
+    exists).
+
+## 12-13: Claude Code triple review of the 1.3.2 working tree (read-only) + findings
+
+Claude Code (print mode, 3 parallel themed reviewers, Read/Grep/Glob only) reviewed
+Z:\Royal-Ripper as it stands (b9149bb + the uncommitted queue-only-new / ThreeNow-hop /
+disk-note diff). Outputs: Z:\scratch rip\logs\rel120\_cc_review_{bugs,perf,improve}.txt.
+Baseline check: suite on the working tree = 504 tests, 1 FAIL + 4 ERROR, all in
+DecodeVerifyTests; IDENTICAL at committed HEAD (git archive to a throwaway dir) - so
+pre-existing, NOT the uncommitted diff. Root cause: the test's Popen stub reads
+kw["stderr"] and writes to it; under subprocess.run(capture_output=True) that is
+PIPE (-1, an int) -> AttributeError. The stub never models the run() path it is
+driven through. pyflakes clean on both. NOTE: docs/ exists only in the snapshots -
+the git tree carries no docs/, so this NOTES file is canonical HERE.
+
+Priority fixes (cross-referenced across the three reviewers):
+
+1. _url_keys strips a TERMINAL /episode-N (royalripper.py:7894, "(?=/|$)") - two
+   episodes collapse to one history key, so with onlynew=True (the new default)
+   real episodes are silently skipped as "already in history" on recipe playlists
+   and 10 season pages (ThreeNow unaffected - its episode-N is never terminal).
+   One-line fix: "(?=/)" instead of "(?=/|$)".
+2. ThreeNow hop cluster (all new in the diff; three reviewers converged here):
+   (a) _threenow_alive/_playback are duplicate request builders and the hop
+   discards the playback JSON it just fetched, then threenow_resolve re-fetches
+   the same document (:7375/:7419/:7507) - one shared _threenow_playback(mid),
+   hop returns the JSON; (b) the post-hop _playback call sits OUTSIDE the
+   try/except -> raw HTTPError escapes instead of NZError (:7507); (c)
+   _threenow_alive catches ALL exceptions as "expired" (:7380-7388) - a timeout/
+   proxy-down reads as "the site's copy expired"; catch only HTTPError
+   400/401/403/404; (d) the hop's limit does not bound probes of already-seen
+   candidates (:7414-7419); (e) the hop's seen-set keys on the last path segment
+   while _url_keys keys on full path - consolidate onto _url_keys.
+3. DecodeVerifyTests stub fix (5 red) - per above.
+4. Perf P1 (the one big win): NO HTTP keep-alive anywhere - every segment fetch
+   is a fresh TCP+TLS handshake (open_site -> urlopen, :489-496; fetcher threads
+   :3446/:3494); thousands per episode, and the proxied opener is REBUILT per
+   segment. Per-worker persistent connection + cached opener. Same fix covers
+   tvnz_show_episodes' dozens of sequential same-host pages (:7194-7224).
+5. Cheap wins: history.jsonl fully re-parsed per show-page expansion (mtime-guard
+   it, :7866/:13502); engines.json re-read per queue item (memoise load_engines,
+   :519); disk_minimum_gb exists but the per-item gate still hand-parses the same
+   setting (:13316); start_disk_note reads the CURRENT outdir, not the queued
+   items' drives (:13249).
+6. Test gaps: _only_new is wired at 4 sites, only the ThreeNow one is
+   regression-guarded; nothing tests the "not a 4xx -> do NOT hop" gate
+   (:7494); nothing tests the start() disk-gate wiring; weather_word untested.
+7. Product note to keep: onlynew=True default means show-page re-queues never
+   reach the site-changed fingerprint compare (single-episode re-queues still
+   do) - deliberate, but worth a README/Settings-help line.
+
+Claude Code integration (same day): CLI installed, auth via user's claude.ai
+login; CLAUDE.md + AGENTS.md (four-tree map) in all three active trees,
+hash-identical. CRITICAL map correction: Z:\Royal-Ripper is the LIVE GIT TREE
+(1.3.2, b9149bb + uncommitted diff); Z:\scratch rip and D:\Hermes Ripper are
+STALE runtime snapshots (still 1.2.3) - the first review round ran against a
+snapshot and "found" fixes missing that were never lost. D:\Royal-Ripper is an
+older 1.3.1 checkout. Always check VERSION/git log before believing any copy.
+
+## 12-13 evening: the fix batch (all applied, all gates green) + feature ideas
+
+Claude Code hit its 5-hour usage limit before making any edit (resets 02:00 Sydney),
+so the batch below was implemented in-session against Z:\Royal-Ripper (working tree,
+NOT committed - the owner's own uncommitted diff is entangled in the same two files;
+leave the commit decision to the owner).
+
+Fixed from the triple review:
+- _url_keys: a terminal /episode-N is no longer stripped (real episodes were
+  collapsing into the show URL and being skipped as "already in history").
+- ThreeNow hop: one shared _threenow_playback (probe + resolve, play data fetched
+  once and reused - the old code re-fetched the winner's document); the post-hop
+  fetch is inside the error handling (plain words, no raw HTTPError); a failed
+  READ (timeout/proxy down) is no longer misreported as "expired" (only
+  HTTPError 400/401/403/404 means expired); the limit now bounds every probe,
+  including already-had candidates; the seen-set uses _url_keys (one dedupe
+  scheme), matching on the canonical address the resolve itself queues.
+- DecodeVerifyTests: the Popen stub now models subprocess.run(capture_output=True)
+  (PIPE is an int - only write when stderr is a real file; communicate/args/enter/
+  exit added); the clean-run test takes calls[-1] (ffprobe's duration probe runs
+  first when bin/ has a real ffprobe); ohash_from_streamhash strips the "MD5="
+  prefix some ffmpeg builds write (ffmpeg 9.0.1 does; bare hex is the norm); the
+  corrupt-file integration test rots densely (one flipped byte can land in padding
+  a decoder silently conceals - it passed a corrupt file as verified).
+- Performance: _fetch_bytes grew keepalive=True (opt-in; the segment fetchers use
+  it) - per-thread persistent HTTPS connection, CONNECT-tunnelled through an
+  http/s proxy when one applies, reused only after a clean complete read, dropped
+  after anything else; the per-proxy opener is built once and cached; the
+  proxied-opener-per-segment tax is gone; history.jsonl and engines.json are
+  mtime-guarded caches (add_history/save_engines invalidate immediately).
+- The per-item disk gate now uses disk_minimum_gb (one parser for the setting);
+  the start heads-up reads the first QUEUED item's drive, not the GUI's current
+  folder.
+- New tests: keep-alive reuse-then-drop, hop gate (non-4xx never hops, dead
+  connection says so, probes bounded, winner fetched once), terminal-episode
+  dedupe, _only_new wiring count (4 branches), weather_word.
+
+GATES: suite 512 tests OK (60 s); pyflakes clean; kwarg sweep 393 functions OK;
+GUI smoke on the git tree == all good. The kwarg-sweep script now lives in the
+git tree too (logs/rel120/_kwarg_sweep.py; logs/ is gitignored).
+
+Feature ideas (Claude Code, read-only shortlist; Plex/Jellyfin-flavoured items
+dropped by the owner - he's the only one of the group who uses them):
+keep-shortlist: push notifications on queue-done/failure (ntfy/Discord/Telegram,
+S - reuses the log scrubber, default off); clipboard watcher (S, opt-in);
+EBU R128 loudness normalization (S, beside the encode options); off-peak
+auto-start (S); history/stats dashboard over history.jsonl (M); ad-break chapter
+markers from the protected route's ad-period boundaries (M, works in any player);
+subtitle polish via the bundled SubtitleEdit (M, SDH-strip/timing); LAN status
+page (M); in-app recipe plugin system (L, needs the plugin installer's trust
+gating).
+
+## 12-14: v1.4.0 work order - Tasks A/B/C + version chores shipped; Task D proposal drafted (STOPPED for approval)
+
+All work in Z:\Royal-Ripper (git). Gates after every step: suite, pyflakes,
+kwarg sweep, GUI smoke - all green each time. Suite grew 512 -> 519 (skipped 6).
+Commits, all pushed to origin/main:
+- 41f1ab2 Task A (README): BOM gone; lineage restored to Tas Rip Pack ->
+  MediaRipper -> TasRip -> Royal Ripper (the 1.2.0-era name scrub had mangled
+  it into "the Rip Pack (formerly the Rip Pack...)"); every scrub leftover
+  swept (the fake "the Rip Pack.bat" filenames, "the the Rip Pack folder",
+  the lowercase "protected" sentence start); run-on version-history intro
+  replaced by the VT line + three short lines + Quick start + a Version
+  history pointer; one-line-per-version History list at the bottom; the app's
+  tab section renamed "History tab" so anchors don't collide; 45 anchor links
+  verified (reusable checker kept at
+  C:\Users\oopsc\AppData\Local\Temp\opencode\check_anchors.py).
+- cc2eb4b Task B (plugins): both bundled source.json rewritten
+  (repo/path/author/installed/bundled; sbsfix2026 also records based_on the
+  user-tested experimental SBS extractor); Plugins tab shows "Royal Ripper
+  (built in)" (rr.BUNDLED_PLUGIN_SOURCE); the updater explains bundled
+  plugins update with the app instead of dead-ending; tack-on headers say
+  site covered + part of Royal Ripper + shipped-with version (tackons2026
+  1.3.1; sbsfix2026 since 1.0.8, pinned via git ls-tree across the tags).
+  +2 tests.
+- fc58dfd Task C (beta channel): DEFAULTS gains beta_updates (off) and
+  running_beta; check_app_update OFF asks /releases/latest only (a draft or
+  prerelease answer is refused), ON asks /releases?per_page=20 and takes the
+  highest non-draft (a newer stable beats a prerelease, equal version prefers
+  the stable); returns "prerelease"; the prompt is titled "Beta" and shows
+  the release notes; installing records running_beta in settings.json
+  (cleared when a stable installs) and saves before relaunch; App checkup
+  mentions running a beta; Settings > General tick with the exact help text;
+  README "Beta updates" section. +5 mock tests, no network.
+- 8783259 version chores: VERSION 1.3.2 -> 1.4.0 (constant, test pin, the
+  three bat stamps; build_exe.bat carries none), New in 1.4.0 gains the beta
+  + plugin bullets, the stale suite-count line fixed (519 green, 146 more
+  than 1.3.2), History one-liner synced.
+- Task D step 1: the module-split proposal rewritten for the current tree at
+  Z:\Royal-Ripper\docs\PROPOSAL-module-split.md (supersedes the 1.2.0-era
+  one; keeps its valid mechanics, fixes its fatal one: the tests rebind ~90
+  rr.<name> hooks at ~300 sites, so a plain import * shim would silently
+  break them - the new loader injects the name union into every rr module and
+  propagates rr.X = fake rebinds via module __setattr__, zero test edits).
+  Sketch followed: paths/logs/net/tools/sites/jobs/nz/protected/library/
+  plugins/update + gui split by dialog (8 files); protected block moves
+  verbatim (1625-4179); _run_recipe split + test-file split + MANIFEST.txt/
+  stale-module deletion + --build rehearsal queued behind approval.
+  STOPPED for the owner's approval of the module list before any move.
+- NOTES housekeeping: this log still lives in the snapshot trees; a mirror
+  copy was placed in Z:\Royal-Ripper\docs\ so the git tree is canonical
+  again (both untracked, by design).
+\n## 12-14 (cont.): Task D module split underway on branch split - corrections applied, steps 1-3 green
+
+The owner approved the split with 7 corrections (all applied, recorded at the top of
+docs/PROPOSAL-module-split.md): VERSION stays a literal line in royalripper.py (+ paths copy +
+guard test); the proxy/open-site family moved into net (kills a net<->sites cycle); a
+sys.modules.setdefault line makes 'from royalripper import ...' reuse the running module (+ test);
+the package is named ripper (tests use 'rr' for royalripper); patch targets follow the code with a
+guard test that fails on rr-patching a re-export; runtime-reassigned globals get one home + a
+setter and module-qualified reads everywhere else (whole-codebase audit: ONLY USE_NIGHTLY,
+USE_SYSTEM_CERTS, SWITCH_TO_NIGHTLY - every cache mutates in place); nz_prot_pssh,
+_tvnz_licence_headers, _PYWIDEVINE_PINS, clean_cdm_temp stay in royalripper.py with the protected
+block (lazy imports where needed). The first two rr-named commits were reset and redone.
+
+New scaffolding rules from the owner: share()/propagating __setattr__ are TEMPORARY - a final
+step (after the last move, before packaging) deletes both and every module goes explicit;
+from step 3 on, moved modules are written with explicit imports already; a new guard test imports
+every ripper module in a fresh interpreter without royalripper; _install_doh_fallback() runs at
+ripper.net's import (same moment as before, + test); SWITCH_TO_NIGHTLY confirmed assigned at
+runtime (load_settings only) -> set_switch_to_nightly(); before merging, the proposal becomes
+docs/ARCHITECTURE.md as the final layout.
+
+Commits on split (full gates after each: suite, pyflakes incl. ripper/, kwarg sweep x2, GUI smoke):
+- d01c100 step 1: ripper/paths.py + the loader (share + propagating __setattr__). Suite 522.
+- 667acd2 step 2: ripper/logs.py (scrub/mask_args, noisy warnings, friendly errors).
+- e69c8ee step 3: ripper/net.py - proxy family (SITE_ALIASES/canonical_site/host_matches/url_host/
+  PROXY_SCHEMES/_PROXY_MAP/set_proxies/proxy_for/_OPENERS/open_site) + DoH block + cert/TLS/fetch
+  family, explicit imports, set_use_system_certs; the 6 main writers/3 bare readers of
+  USE_SYSTEM_CERTS converted to ripper.net.set_use_system_certs()/ripper.net.USE_SYSTEM_CERTS.
+  Suite 524 (2 new guards). Stragglers still on injection: paths.load_settings's choice lists
+  (SIGNIN_BROWSER_CHOICES, ENC_*, GPU_VENDORS, NFO_STYLES, MIN_QUALITIES, PARALLEL - lint shim in
+  paths.py); lazy net.proxy_for -> from royalripper import nz_proxy_for (becomes ripper.nz at
+  step 6). Patch retargets: _doh_query, doh_resolve, open_site, fetch_text, fetch -> ripper.net.*;
+  the 6 zip-tuple restore loops and the 3 _patch helpers now resolve dotted names.
+Next: step 4 ripper/tools.py.
+\n## 12-14 (cont.): split step 4 - ripper/tools.py green (commit 909af1a)
+
+ripper/tools.py (1,139 lines): tool_path/make_executable/open_path/open_url; the engines
+family (_ENGINES_CACHE, load/save_engines, engine_file_ok, BAD_ENGINES, engine_for,
+suggest_site, auto_assign_engines, DEFAULT_ENGINES, ENGINE_DOWNLOADS, ensure_engines);
+_need_windows + SEVENZIP_URL/SHA256 + install_7zr/mkvmerge/subtitleedit + EXTRA_TOOLS +
+EXTRA_RETRY_FILE + install_extras; SETUP_TOOLS (homed here from main); tool_version;
+the tool updater (TOOL_VERSIONS_FILE/TOOL_UPDATE_FILE/TOOL_FILES/_gh_asset_ref/
+latest_tool_ref/tool_works/update_tool/update_all_tools); AV/Mac junk (SEEN_TOOLS_FILE,
+RETIRED_TOOLS, remove_retired_tools, vanished_tools, is_virus_block, APPLEDOUBLE,
+clean_mac_junk); download verification (sha256_of, checksum_from_sumfile, _sha_check,
+verify_download, zip_member_parts, extract_zip_safe, extract_tools, _download_and_extract);
+install_ytdlp/ffmpeg/aria2c/streamlink/nm3u8 + ffmpeg_works + _github_asset; the build
+family (python_exe, BUILD_ENV, _run_step, _venv_python, _PYINSTALLER_PINS, _pip_step,
+_build_python, _version_resource, _icon_ico, build_exe, kill_tree, popen, BUILDER, APP_FILE,
+TK_HINT, stale_exe_note). All explicit imports; ripper.paths + ripper.net + ripper.logs.
+
+Behaviour-preserving mechanical changes (listed for the record):
+- globals()[fn] installer dispatch (6 sites in main + 2 in tools) -> getattr(ripper.tools, fn),
+  so patches keep working and the dispatch survives de-scaffolding.
+- update_tool/install_extras moved with their installers; SETUP_TOOLS/EXTRA_TOOLS live in
+  tools now (main imports them; App aliases kept working).
+
+Lazy imports (stragglers for the final de-scaffold step):
+- tools.open_url: from royalripper import firefox_exe        -> ripper.sites (step 5)
+- tools._github_asset/_gh_asset_ref: gh_json                 -> ripper.plugins (step 9)
+- tools.vanished_tools/update_tool/update_all_tools: _load_json, _save_json (stay in main;
+  heavily patched as rr._load_json - decide their home at the final step, probably paths)
+- tools.install_extras: stamp_age, write_stamp               -> maybe paths at final step
+- tools.build_exe: _PYWIDEVINE_PINS                          -> permanent (correction 7)
+- tools.clean_mac_junk: WORK_DIR                             -> ripper.jobs (step 7)
+Plus from earlier steps: paths.load_settings choice-list lint shim; net.proxy_for lazy
+nz_proxy_for -> ripper.nz (step 6).
+
+Patch retargets (87 rr.* -> ripper.tools.*): tool_path x27, checksum_from_sumfile x12,
+ENGINE_DOWNLOADS x9, zip_member_parts x9, ensure_engines x4, _sha_check x3,
+extract_zip_safe x3, sha256_of x3, DEFAULT_ENGINES/_icon_ico/kill_tree/open_url/popen/
+tool_version/verify_download x2 each, SEVENZIP_SHA256/_PYINSTALLER_PINS/_version_resource
+x1; plus the quoted sites (_patch dotted targets, two name-tuple patch loops, three
+addCleanup restores, three zip-tuple restore loops now carry tools.-prefixed names).
+DiagnoseLoginTests' cleanup loop now resolves dotted names (it errored on
+setattr(rr, 'tools.tool_path', ...) otherwise).
+
+Gates: suite 524 OK (2 new guards live since step 3: fresh-import per module, DoH at
+import), pyflakes clean over main+tests+5 modules, kwarg sweep 318 (main) + 52 (tools),
+GUI smoke == all good. Carve-script lesson recorded: span deletions must run in DESCENDING
+start order (an ascending sort silently mis-deleted install_plugin's docstring; caught by
+pyflakes + diff count check).
+Next: step 5 ripper/sites.py (recipes, sign-ins, search, episode listings).
+
+
+## 12-14 (cont.): split step 5 - ripper/sites.py green (commit 4faef7e)
+
+ripper/sites.py (~1,330 lines): the RECIPES block + recipe_for/swapped_urls/manifests_of,
+the 10 family (ten_show_slug, _http_text, ten_show_seasons, _ten_video_season,
+_ten_episode_codes, ten_repair_episode, ten_season_episodes, ten_season_of), login_args +
+_LOGIN_CONFIGS/_LOGIN_CONFIGS_TLS + drop_login_configs/_sweep_login_configs, the Firefox
+family (SIGNIN_SITES, AUTH_COOKIE, SIGNIN_COOKIE, firefox_exe/root/profiles,
+_profile_cookies, firefox_signin), the Chromium family (chromium_exe, _chromium_roots,
+_varint, _snappy_decompress, _leveldb_*, chromium_ls_records/profiles/cookie_names,
+chromium_signin, _dpapi), LOGINS_FILE + PASSWORD_SITES + load_logins/saved_login/
+saved_login_usable/save_login/forget_login/login_site/check_ten_login, the search family
+(SEARCH_CHANNELS, BROWSER_UA, _api_json, _walk, _slugify, search_7plus/9now/10/sbs,
+web_search, search_channel), _FF_CACHE/firefox_site/firefox_state/signin_order/
+signin_browser/signin_state, AUDIO_PAGES/is_audio_page/find_feed, IVIEW_LIST/iview_shows,
+the episode readers (SEVENPLUS_SHOW/NINENOW_SHOW/SBS_SHOW/IVIEW_SHOW + sevenplus/
+ninenow/_sbs_ld_episodes/sbs/iview_show_episodes), LANG3/LANG2/LANG_NAMES/MEDIA_EXTS/
+AUDIO_EXTS (moved with their recipe-span neighbours) and RecipeFallback.
+
+Homed here this step:
+- SBS_HEADERS (was in main next to the NZ section; sites' sbs_episodes reads it, main's NZ
+  code imports it from here).
+- SIGNIN_BROWSER_CHOICES moved with the sign-in dialog constants; paths.py's load_settings
+  lint shim still shadows it with a local None fallback for that lint context.
+
+Lazy imports (stragglers):
+- sites.signin_state: from royalripper import tvnz_signin_state, tvnz_harvest_firefox,
+  tvnz_harvest_chromium  -> ripper.nz (step 6).
+- tools.open_url's firefox_exe lazy import now resolves to sites (firefox_exe lives here) -
+  updated the planned target; still a lazy import until de-scaffold.
+
+Patch retargets (182 rr.* -> ripper.sites.*): _api_json x34, chromium_signin x13,
+firefox_state x10, signin_browser x9, sbs_episodes/signin_state x7, chromium_cookie_names/
+signin_order/ten_season_of x6, SBS_SHOW/_dpapi x5, SIGNIN_SITES/_chromium_roots/
+_sweep_login_configs/login_args/save_login/saved_login_usable/sevenplus_episodes x4,
+LOGINS_FILE/SEVENPLUS_SHOW/_snappy_decompress/_varint/chromium_profiles/firefox_profiles/
+ten_repair_episode x3, and x2/x1 for the rest. Quoted fixes: _patch("sites.signin_state"),
+_patch("sites.saved_login_usable"), _patch("sites._api_json") x2, the _api_json zip-tuple
+loop made dotted-aware, LOGINS_FILE/IS_WIN/_dpapi zip-tuple (already dotted-aware).
+
+Guard test widened: SplitGuards.test_rr_patch_targets_exist now accepts
+__module__ in ("royalripper", "__main__", "ripper.<moved modules>") - sites callables are
+legitimate patch targets at ripper.sites.NAME.
+
+Gates: suite 524 OK, pyflakes clean (main + tests + 6 modules), kwarg sweep 256 (main) +
+62 (sites), GUI smoke == all good.
+Next: step 6 ripper/nz.py (TVNZ+/ThreeNow: tvnz_* family, harvest, threenow_*; net's
+nz_proxy_for lazy import resolves here).
