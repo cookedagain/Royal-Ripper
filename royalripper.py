@@ -163,6 +163,7 @@ DEFAULTS = {
     "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
     "advanced": False, "autoupdate": True, "recipes_off": "",
     "ten_season": False,  # on 10, a pasted episode link queues its whole season (opt-in)
+    "onlynew": True,  # queueing a show page queues only the episodes the history doesn't have
     "encode": False, "enc_codec": "H.264", "enc_quality": "Balanced", "enc_speed": "Fast",
     "enc_resize": "Keep", "enc_audio": "Copy", "enc_gpu": False, "enc_vendor": "",
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
@@ -393,19 +394,34 @@ def move_finished(src, dest, log):
     return moved
 
 
+_ENGINES_CACHE: dict = {"key": None, "val": {}}
+
+
 def load_engines():
-    """{site domain: exe file name in bin/engines}"""
+    """{site domain: exe file name in bin/engines} - cached by (file, mtime); the file
+    is tiny but was re-read on every queue item and checkup."""
+    try:
+        key = (ENGINES_FILE, os.path.getmtime(ENGINES_FILE))
+    except OSError:
+        key = (ENGINES_FILE, None)
+    if _ENGINES_CACHE["key"] == key:
+        return dict(_ENGINES_CACHE["val"])
+    out = {}
     try:
         with open(ENGINES_FILE, encoding="utf-8") as f:
             d = json.load(f)
-        return {str(k).lower(): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+        out = {str(k).lower(): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return {}
+        out = {}
+    _ENGINES_CACHE["key"] = key
+    _ENGINES_CACHE["val"] = out
+    return dict(out)
 
 
 def save_engines(engines):
     with open(ENGINES_FILE, "w", encoding="utf-8") as f:
         json.dump(engines, f, indent=2, sort_keys=True)
+    _ENGINES_CACHE["key"] = None  # next load re-reads what was written
 
 
 # Sites that changed address: old name -> current name. 10 Play became 10 (10.com.au) in mid-2025.
@@ -485,13 +501,20 @@ def proxy_for(url):
     return _PROXY_MAP.get(best)
 
 
+_OPENERS = {}  # proxy URL -> OpenerDirector; built once (building per call was a
+               # small tax the segment loop paid hundreds of times per episode)
+
+
 def open_site(req, timeout, *a, **kw):
     """urlopen that honours the per-site proxy table; no entry means urlopen as before."""
     url = req.full_url if isinstance(req, urllib.request.Request) else req
     p = proxy_for(url)
     if not p:
         return urllib.request.urlopen(req, timeout=timeout, *a, **kw)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": p, "https": p}))
+    opener = _OPENERS.get(p)
+    if opener is None:
+        opener = _OPENERS[p] = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": p, "https": p}))
     return opener.open(req, timeout=timeout, *a, **kw)
 
 
@@ -2676,14 +2699,76 @@ def _dash_url(track, rid, number=None, time_val=None):
     return u
 
 
-def _fetch_bytes(url, referer, timeout=60, log=None):
+_SEG_TLS = threading.local()  # one persistent keep-alive connection per fetcher thread
+
+
+def _seg_drop():
+    """Throw the thread's persistent connection away: after a cut body, a refused
+    status or any transport trouble it isn't trustworthy for the next segment."""
+    c = getattr(_SEG_TLS, "conn", None)
+    if c is not None:
+        try:
+            c.close()
+        except Exception:
+            pass
+    _SEG_TLS.conn = None
+    _SEG_TLS.host = None
+
+
+def _seg_open(url, headers, timeout):
+    """A GET response via the thread's persistent keep-alive connection when the
+    plain path can serve one (https, direct or through an http/s proxy with
+    CONNECT), else open_site's fresh connection. -> (response, connection-or-None).
+    The caller closes the response; the connection is only reused after a clean,
+    complete read - the caller calls _seg_drop() after anything else."""
+    p = proxy_for(url)
+    m = re.match(r"https://([^/?#]+)(.*)", url)
+    http_proxy = None
+    if p:
+        mp = re.match(r"https?://([^/:?#]+)(?::(\d+))?", str(p).strip())
+        if not mp:  # socks/odd shapes ride open_site (PySocks), not a raw tunnel
+            return open_site(urllib.request.Request(url, headers=headers), timeout=timeout), None
+        http_proxy = (mp.group(1), int(mp.group(2) or 80))
+    if not m:
+        return open_site(urllib.request.Request(url, headers=headers), timeout=timeout), None
+    host, path = m.group(1), m.group(2) or "/"
+    conn = getattr(_SEG_TLS, "conn", None)
+    if conn is not None and getattr(_SEG_TLS, "host", None) != host:
+        _seg_drop()  # a different host answers through a different tunnel/connection
+        conn = None
+    if conn is None:
+        try:
+            if http_proxy:
+                conn = http.client.HTTPSConnection(http_proxy[0], http_proxy[1], timeout=timeout)
+                conn.set_tunnel(host, 443)
+            else:
+                conn = http.client.HTTPSConnection(host, 443, timeout=timeout)
+        except Exception:
+            return open_site(urllib.request.Request(url, headers=headers), timeout=timeout), None
+        _SEG_TLS.conn = conn
+        _SEG_TLS.host = host
+    try:
+        conn.request("GET", path, headers=headers)
+        r = conn.getresponse()
+    except (http.client.HTTPException, OSError, urllib.error.URLError):
+        _seg_drop()  # a dead connection is exactly what a fresh handshake fixes
+        raise
+    return r, conn
+
+
+def _fetch_bytes(url, referer, timeout=60, log=None, keepalive=False):
     """GET the whole body, surviving the mid-connection cuts CDNs hand out (TVNZ+'s
     origin truncates roughly every third response - IncompleteRead, SSL EOF). A cut
     body resumes with a Range request from where it stopped, so a rough patch costs
     a few tail fetches instead of full restarts that invite more throttling. A 403 -
     the CDN's short refusal waves on a busy edge - rides the same retries; a 404 is
     a real answer and comes straight back. Each retry is announced through |log|
-    when the caller passes one, so a long rough patch never looks like a hang."""
+    when the caller passes one, so a long rough patch never looks like a hang.
+    |keepalive| (the segment fetchers): ride a per-thread keep-alive connection -
+    a whole episode is hundreds of segments and a fresh TCP+TLS handshake each was
+    the app's biggest wall-clock tax. The connection is only reused after a clean,
+    complete read; anything else drops it and the retry loop does the same dance
+    as before."""
     base = {"User-Agent": BROWSER_UA, "Referer": referer}
     buf = bytearray()
     last = None
@@ -2692,10 +2777,18 @@ def _fetch_bytes(url, referer, timeout=60, log=None):
             h = dict(base)
             if buf:
                 h["Range"] = "bytes=%d-" % len(buf)
-            req = urllib.request.Request(url, headers=h)
-            with open_site(req, timeout=timeout) as r:
-                status = getattr(r, "status", None) or 200
-                if status != 206:  # a fresh 200 replaces whatever partial data sat here
+            if keepalive:
+                ctx = _seg_open(url, h, timeout)[0]
+            else:
+                ctx = open_site(urllib.request.Request(url, headers=h), timeout=timeout)
+            code, expected = None, None
+            with ctx as r:
+                code = getattr(r, "status", None) or 200
+                if code >= 400:  # the same answer urlopen would have raised
+                    raise urllib.error.HTTPError(
+                        url, code, str(getattr(r, "reason", "") or ("HTTP %d" % code)),
+                        r.headers, None)
+                if code != 206:  # a fresh 200 replaces whatever partial data sat here
                     buf = bytearray()
                 cl = r.headers.get("Content-Length") if r.headers else None
                 expected = len(buf) + int(cl) if cl and cl.isdigit() else None
@@ -2708,16 +2801,20 @@ def _fetch_bytes(url, referer, timeout=60, log=None):
                     if not piece:
                         break
                     buf += piece
+            if code is None or code >= 400 or not (expected is None or len(buf) >= expected):
+                _seg_drop()  # refused, cut or short: don't trust the connection again
             if expected is None or len(buf) >= expected:
                 return bytes(buf)
             last = http.client.IncompleteRead(bytes(buf), expected - len(buf))
         except urllib.error.HTTPError as e:
+            _seg_drop()
             if e.code == 416 and buf:  # "range past the end": we hold the whole body
                 return bytes(buf)
             if e.code != 403:  # a missing segment is a real answer - let the caller see it
                 raise
             last = e  # a 403 is the CDN's short refusal wave on a busy edge - ride it out
         except (http.client.HTTPException, urllib.error.URLError, OSError) as e:
+            _seg_drop()
             last = e
         if attempt < 7:
             if log:
@@ -3443,7 +3540,7 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                 else:
                                     url = _dash_url(trk, r_id, trk["start"] + n)
                                 b = _fetch_bytes(url, origin + "/", timeout=90,
-                                                 log=done)
+                                                 log=done, keepalive=True)
                                 break
                             except Exception as e:
                                 b = e
@@ -3490,7 +3587,8 @@ def hosted_download(pssh_b64, licence_url, manifest_url, mpd_text, page_url, wor
                                 url = _dash_url(track, rid, time_val=track["times"][n])
                             else:
                                 url = _dash_url(track, rid, track["start"] + n)
-                            return _fetch_bytes(url, origin + "/", timeout=90, log=done)
+                            return _fetch_bytes(url, origin + "/", timeout=90, log=done,
+                                                keepalive=True)
                         f.write(_decrypt_segment(r, info[0], info[1], t_kid, cdm, host,
                                                  track["kind"], n, refetch, log=done))
                         done_n[0] += 1
@@ -6780,7 +6878,11 @@ def ohash_from_streamhash(lines):
             continue
         parts = [p.strip() for p in l.split(",")]
         if len(parts) >= 3 and parts[1] in ("v", "a"):
-            keep.append("%s%s=%s" % (parts[0], parts[1], parts[2]))
+            h = parts[2]
+            mh = re.fullmatch(r"[A-Za-z0-9]+?=([0-9a-f]{32})", h)
+            if mh:  # some builds write "MD5=<hex>", not the bare hex (ffmpeg 9.0.1)
+                h = mh.group(1)
+            keep.append("%s%s=%s" % (parts[0], parts[1], h))
         elif len(parts) == 3 and parts[0].isdigit() and re.fullmatch(r"[0-9a-f]{32}", parts[2]) \
                 and types.get(parts[0]) in ("video", "audio"):
             keep.append("%s%s=%s" % (parts[0], types[parts[0]][0], parts[2]))
@@ -6940,6 +7042,19 @@ def tvnz_signin_state():
     """'ready' when a TVNZ+ sign-in is saved and its access token isn't nearly run out."""
     t = _tvnz_tokens()
     return "ready" if t.get("accessToken") and t.get("expiresAt", 0) - 600 > time.time() else "no"
+
+
+def tvnz_signin_expires_text():
+    """How long the saved TVNZ+ sign-in still has, in plain words - '' when the
+    tokens don't say, or have already run out."""
+    left = (_tvnz_tokens().get("expiresAt") or 0) - time.time()
+    if left <= 0:
+        return ""
+    if left >= 2 * 86400:
+        return "about %d days" % round(left / 86400)
+    if left >= 3600:
+        return "about %d h" % round(left / 3600)
+    return "under %d min" % max(5, round(left / 60))
 
 
 def tvnz_harvest_firefox(log=lambda t: None):
@@ -7359,6 +7474,106 @@ def air_due(entries, today=None):
     return False
 
 
+def _threenow_playback(mid):
+    """The Brightcove playback document for one episode's media id (anonymous, just
+    the policy key header). The one fetcher for the whole ThreeNow chain - liveness
+    probes and resolve share it, so a probed episode's play data is never fetched twice."""
+    return _api_json("https://edge.api.brightcove.com/playback/v1/accounts/%s/videos/%s"
+                     % (THREENOW_ACCOUNT, mid),
+                     headers={"BCOV-Policy": THREENOW_POLICY,
+                              "Accept": "application/json;application/vnd.brightcove.v1+json"},
+                     timeout=30)
+
+
+def _threenow_alive(media_id):
+    """True when ThreeNow's player still serves an episode - its play data answers.
+    The catalogue keeps listing episodes the player has let expire; the playback
+    API answers honestly from any country, and an expired copy is a 403 there.
+    A read that FAILED (timeout, the proxy down) is not the player saying 'expired':
+    that raises, so the caller can tell the two apart."""
+    try:
+        _threenow_playback(media_id)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403, 404):
+            return False  # the player saying it no longer serves the episode
+        raise
+
+
+def _threenow_hop(data, vid, slug, show_id, log=lambda t: None, limit=6):
+    """When the player has let an episode go (its copy expired - the catalogue still
+    lists it): the nearest episode of the same show it still serves, catch-up style,
+    walking down from the asked-for episode first, then up past it. Episodes dated
+    ahead, trailers and previews, and episodes the history already has are never
+    picked. -> (episode, season#, episode#, videoId, mediaId, playData) with the play
+    data the winning probe already fetched, so the resolve never re-fetches it; None
+    when the asked-for episode can't be placed in the catalogue; NZError (plain words)
+    when nothing new still plays or the probes couldn't reach the player at all."""
+    today = time.strftime("%Y-%m-%d")
+    seen = set()
+    for e in load_history():
+        if isinstance(e, dict):
+            seen |= _url_keys(e.get("url"))
+    req, cands = None, []
+    for season in data.get("seasons") or []:
+        sn2 = _nz_num(season.get("seasonNumber") or season.get("order")) or 0
+        for ep2 in season.get("episodes") or []:
+            vid2 = str(ep2.get("videoId") or "")
+            if not vid2:
+                continue
+            en2 = _nz_num(ep2.get("episode")) or 0
+            if vid2 == vid:
+                req = (sn2, en2)
+                continue
+            mid2, name2 = ep2.get("externalMediaId") or "", ep2.get("name") or ""
+            if not mid2 or any(w in name2.lower() for w in ("trailer", "preview")):
+                continue
+            day = _air_day(ep2.get("availableDate") or ep2.get("airedDate"))
+            if day and day > today:
+                continue  # not up yet - the player can't serve it
+            u2 = ("https://www.threenow.co.nz/shows/%s/episode-%d/mac_sh_%s/%s"
+                  % (slug, en2, show_id, vid2)) if en2 else \
+                 ("https://www.threenow.co.nz/shows/%s/mac_sh_%s/%s"
+                  % (slug, show_id, vid2))
+            cands.append(((sn2, en2), ep2, sn2, en2, vid2, mid2, name2, u2))
+    if req is None:
+        return None
+    below = sorted((c for c in cands if c[0] <= req), key=lambda c: c[0], reverse=True)
+    above = sorted((c for c in cands if c[0] > req), key=lambda c: c[0])
+    alive_but_had, probed = None, 0
+    for _key, ep2, sn2, en2, vid2, mid2, name2, u2 in below + above:
+        label2 = "S%02dE%02d - %s" % (sn2 or 0, en2 or 0, name2) if (sn2 and en2) else name2
+        already_had = bool(_url_keys(u2) & seen)
+        if already_had:
+            if alive_but_had is None and probed < limit:
+                probed += 1  # a history-had candidate costs a probe too
+                try:
+                    if _threenow_alive(mid2):
+                        alive_but_had = label2  # something still plays, but it's not new
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as e2:
+                    raise NZError("Couldn't reach ThreeNow to look for another episode "
+                                  "(%s) - check the connection and try again." % e2)
+            continue
+        if probed >= limit:
+            break
+        probed += 1
+        try:
+            v2 = _threenow_playback(mid2)
+        except urllib.error.HTTPError:
+            log("  The player's copy of %s has expired too - trying the next one down." % label2)
+            continue
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e2:
+            raise NZError("Couldn't reach ThreeNow to look for another episode (%s) - "
+                          "check the connection and try again." % e2)
+        return ep2, sn2, en2, vid2, mid2, v2
+    if alive_but_had:
+        raise NZError("ThreeNow's player no longer serves that episode (its copy has expired), "
+                      "and the newest one it still serves, %s, is already in your history - "
+                      "nothing new to grab." % alive_but_had)
+    raise NZError("ThreeNow's player no longer serves that episode - its copy has expired. "
+                  "The catalogue keeps listing it, but the player won't play it any more.")
+
+
 def threenow_resolve(url, log=lambda t: None):
     """Everything the protected route needs for a ThreeNow episode - works from any country:
     the site's geo wall lives in its player, not its APIs."""
@@ -7385,20 +7600,41 @@ def threenow_resolve(url, log=lambda t: None):
     if not ep:
         raise NZError("ThreeNow's catalogue doesn't list that episode any more - it may have "
                       "left the service.")
-    media_id, title = ep.get("externalMediaId") or "", ep.get("name") or "Episode"
+    media_id = ep.get("externalMediaId") or ""
     show = ep.get("showTitle") or data.get("name") or ""
     en = _nz_num(ep.get("episode"))
     if not media_id:
         raise NZError("ThreeNow's catalogue entry for that episode holds no play data.")
+
+    def _label(e, s, n):
+        t = e.get("name") or "Episode"
+        return "S%02dE%02d - %s" % (s or 0, n or 0, t) if (s and n) else t
+
     try:
-        v = _api_json("https://edge.api.brightcove.com/playback/v1/accounts/%s/videos/%s"
-                      % (THREENOW_ACCOUNT, media_id),
-                      headers={"BCOV-Policy": THREENOW_POLICY,
-                               "Accept": "application/json;application/vnd.brightcove.v1+json"},
-                      timeout=30)
+        v = _threenow_playback(media_id)
     except Exception as e:
-        raise NZError("Couldn't read ThreeNow's play data (%s) - if this says the video "
-                      "isn't found, the episode may have left the service." % e)
+        # a 400/403/404 here is the player saying it no longer serves the episode
+        # (its copy expired; the catalogue keeps listing it) - anything else is a
+        # read that failed, which gets the old honest error
+        if getattr(e, "code", None) not in (400, 401, 403, 404):
+            raise NZError("Couldn't read ThreeNow's play data (%s) - if this says the video "
+                          "isn't found, the episode may have left the service." % e)
+        asked = _label(ep, sn, en)
+        try:
+            hop = _threenow_hop(data, vid, slug, show_id, log)
+        except NZError:
+            raise
+        except Exception as e2:  # the hop's probes couldn't reach the player either
+            raise NZError("Couldn't read ThreeNow's play data (%s) - and looking for another "
+                          "episode failed too (%s)." % (e, e2))
+        if hop is None:
+            raise NZError("Couldn't read ThreeNow's play data (%s) - if this says the video "
+                          "isn't found, the episode may have left the service." % e)
+        ep, sn, en, vid, media_id, v = hop  # v: the winner's play data, fetched once
+        url = ("https://www.threenow.co.nz/shows/%s/episode-%d/mac_sh_%s/%s" % (slug, en, show_id, vid)
+               if en else "https://www.threenow.co.nz/shows/%s/mac_sh_%s/%s" % (slug, show_id, vid))
+        log("ThreeNow's player has let %s go - grabbing %s instead (the newest episode "
+            "the player still serves)." % (asked, _label(ep, sn, en)))
     src = wv = None
     for s in v.get("sources") or []:
         ks = s.get("key_systems") or {}
@@ -7420,7 +7656,7 @@ def threenow_resolve(url, log=lambda t: None):
             licence = m2.group(1).replace("&amp;", "&")
     except Exception:
         mpd_text = None
-    label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
+    label = _label(ep, sn, en)
     info = {"id": vid, "title": label, "extractor": "threenow", "extractor_key": "ThreeNow",
             "webpage_url": url}
     if show:
@@ -7689,6 +7925,25 @@ def disk_free_gb(path):
         return None
 
 
+def disk_minimum_gb(value):
+    """The low-space limit, in GB, out of a settings string ('' or nonsense = 0)."""
+    try:
+        return float(str(value).strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def start_disk_note(free, minimum):
+    """The heads-up before a queue starts on a drive under its low-space limit -
+    None when the drive is fine (or can't be measured). The queue also pauses by
+    itself before each download; this is the friendly word before it starts."""
+    if free is None or minimum <= 0 or free >= minimum:
+        return None
+    return ("Only %.1f GB free on the save drive - under the %g GB minimum in Settings.\n\n"
+            "The queue pauses by itself when the drive runs out of room. Start anyway?"
+            % (free, minimum))
+
+
 def notify(title, message, sound=True):
     """A Windows notification (tray balloon) and sound. Quietly does nothing elsewhere.
     Title and message travel as environment variables, never inside the script text:
@@ -7736,9 +7991,20 @@ def add_history(entry):
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
+    _HIST_CACHE["key"] = None  # the next read must see the new line, mtime granularity be damned
+
+
+_HIST_CACHE: dict = {"key": None, "out": []}  # (file, mtime) -> parsed lines; the history
+                                             # is re-read too often for a full parse each call
 
 
 def load_history():
+    try:
+        key = (HISTORY_FILE, os.path.getmtime(HISTORY_FILE))
+    except OSError:
+        key = (HISTORY_FILE, None)
+    if _HIST_CACHE["key"] == key:
+        return list(_HIST_CACHE["out"])
     out = []
     try:
         with open(HISTORY_FILE, encoding="utf-8", errors="replace") as f:
@@ -7751,7 +8017,36 @@ def load_history():
                     pass
     except OSError:
         pass
-    return out
+    _HIST_CACHE["key"] = key
+    _HIST_CACHE["out"] = out
+    return list(out)
+
+
+def _url_keys(url):
+    """The ways one episode's address is recognised again: written loosely (the
+    scheme, www, a trailing slash and anything after # don't matter), the same
+    without its query string, and - ThreeNow spells its episode addresses two
+    ways - without the episode-N step. A youtube-style address keeps its query,
+    because that's where the video's id lives."""
+    u = re.sub(r"^[a-z]+://(www\.)?", "", str(url or "").lower()).split("#", 1)[0]
+    u = u.rstrip("/")
+    keys = {u}
+    if "?" in u:
+        base = u.split("?", 1)[0].rstrip("/")
+        keys.add(u if re.search(r"(?:^|[?&])v=[^&]+", u) else base)
+    keys.add(re.sub(r"/episode-\d+(?=/)", "", u).rstrip("/"))
+    return keys
+
+
+def unseen_episodes(urls, history=None):
+    """The queue-only-new preference: which of a show's episode addresses the
+    history doesn't have yet. -> (kept, how many were skipped)."""
+    seen = set()
+    for e in (load_history() if history is None else history):
+        if isinstance(e, dict):
+            seen |= _url_keys(e.get("url"))
+    kept = [u for u in urls if not (_url_keys(u) & seen)]
+    return kept, len(urls) - len(kept)
 
 
 def load_watch():
@@ -7963,8 +8258,14 @@ def checkup_signins():
         browser, state = signin_state(domain, pref)
         if state == "ready":
             good += 1
-            states.append("%s: signed in (%s)" % (name, "saved tokens" if browser == "tvnz"
-                                                  else BROWSER_LABEL.get(browser, browser)))
+            words = "saved tokens" if browser == "tvnz" else BROWSER_LABEL.get(browser, browser)
+            if browser == "tvnz":
+                left = tvnz_signin_expires_text()
+                if left:
+                    words += ", runs out in %s" % left
+                    if "day" not in left:
+                        words += " - sign in again to refresh it"
+            states.append("%s: signed in (%s)" % (name, words))
         elif name == "9Now" and state in ("visited", "no", "noprofile"):
             good += 1
             states.append("9Now: downloads work without signing in")
@@ -10931,6 +11232,10 @@ class App:
                         if state == "ready":
                             text = ("\u2713 TVNZ+ sign-in saved (tokens on this PC)" if browser == "tvnz"
                                     else "\u2713 signed in (%s)" % BROWSER_LABEL[browser])
+                            if browser == "tvnz":
+                                left = tvnz_signin_expires_text()
+                                if left:
+                                    text += " - runs out in %s" % left
                         elif name == "9Now" and state in ("visited", "no", "noprofile"):
                             text = "\u2713 downloads work without signing in"
                         elif state == "close_firefox":
@@ -11766,6 +12071,12 @@ class App:
             "some shows carry a second soundtrack that describes what's on screen for "
             "viewers who can't see it - tick this and that's the one you get (TVNZ+ has "
             "it on some shows). Otherwise the show's own sound is downloaded")).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="When a show page is queued, skip the episodes you already have",
+                        variable=self.v["onlynew"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "queueing a whole show only queues the episodes your history doesn't have yet - "
+            "handy for keeping a show that's still airing up to date. Untick it to queue "
+            "everything on the page, as before")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Checkbutton(r, text="Limit the speed to", variable=self.v["sched_on"]).pack(side="left")
         ttk.Entry(r, textvariable=self.v["sched_rate"], width=6).pack(side="left", padx=4)
@@ -13078,6 +13389,18 @@ class App:
             else:
                 messagebox.showinfo(APP_NAME, "aria2c is ticked but not installed. Install it with:\n\n  %s"
                                               "\n\nDownloading without it for now." % SYSTEM_INSTALL["aria2c"])
+        qitems = [i for i in self.items.values() if i["status"] == "Queued"]
+        # the heads-up describes the drive the QUEUED items will actually land on -
+        # the save folder in the GUI may have moved on since they were queued
+        outdir = qitems[0]["opts"]["outdir"] if qitems else self.v["outdir"].get()
+        min_gb = (qitems[0]["opts"].get("min_free_gb") if qitems else None) \
+            or self.v["min_free_gb"].get()
+        free = disk_free_gb(outdir)
+        note = start_disk_note(free, disk_minimum_gb(min_gb))
+        if note and not messagebox.askyesno(APP_NAME, note):
+            return
+        if free is not None:
+            self.log("Save drive: %.1f GB free." % free)
         auto_assign_engines(self.log)
         self.run_stats = {"done": 0, "failed": 0, "new": []}
         self.low_choice = None
@@ -13139,10 +13462,7 @@ class App:
             if item is None:  # removed from the queue a moment ago
                 continue
             free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
-            try:
-                need = float(item["opts"].get("min_free_gb") or 0)
-            except ValueError:
-                pass
+            need = disk_minimum_gb(item["opts"].get("min_free_gb"))
             if free is not None and need > 0 and free < need:
                 msg = ("The save drive has only %.1f GB free (the limit in Settings is %g GB), so the queue "
                        "is paused. Free up some space or pick another save folder, then press Start." % (free, need))
@@ -13328,6 +13648,17 @@ class App:
         self.q.put(("expand", iid, urls, done))
         done.wait(10)
 
+    def _only_new(self, urls, o):
+        """The queue-only-new preference: drop the episode addresses the history
+        already has. -> (kept, how many were dropped)."""
+        if not o.get("onlynew"):
+            return urls, 0
+        kept, skipped = unseen_episodes(urls)
+        if skipped:
+            self.log("Queue only new: %d of those %d episode(s) are already in your history "
+                     "- queued the other %d." % (skipped, len(urls), len(kept)))
+        return kept, skipped
+
     def _run_item(self, exe, iid, item):
         """Download one queue item. Returns (result, error_count[, status label])."""
         o = item["opts"]
@@ -13384,9 +13715,13 @@ class App:
             self.log("\nTVNZ+ show page: %s - listing its episodes ..." % item["url"])
             eps = tvnz_show_episodes(m.group(1), self.log)
             if eps:
-                self._queue_after(iid, [u for _, u, _, _ in eps])
-                self.log("Queued %d episode(s): %s" % (len(eps), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in eps)))
-                return "Done", 0, "Queued %d episodes" % len(eps)
+                urls, _skipped = self._only_new([u for _, u, _, _ in eps], o)
+                if urls:
+                    self._queue_after(iid, urls)
+                    self.log("Queued %d episode(s): %s" % (len(urls), ", ".join(u.rsplit("/", 1)[-1] for u in urls)))
+                    return "Done", 0, "Queued %d episodes" % len(urls)
+                self.log("Every episode of that show is already in your history - nothing new to queue.")
+                return "Done", 0, "Nothing new - all in history"
             self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
                      "paste its own address instead.")
             return "Failed", 1, "Show page - no episodes found"
@@ -13398,9 +13733,15 @@ class App:
             if eps:
                 keep, note = self._watch_hold_unaired(o, m.group(2), eps)
                 if keep:
-                    self._queue_after(iid, [u for _, u, _, _ in keep])
-                    self.log("Queued %d episode(s): %s" % (len(keep), ", ".join(u.rsplit("/", 1)[-1] for _, u, _, _ in keep)))
-                    return "Done", 0, "Queued %d episodes" % len(keep)
+                    urls, _skipped = self._only_new([u for _, u, _, _ in keep], o)
+                    if urls:
+                        self._queue_after(iid, urls)
+                        self.log("Queued %d episode(s): %s" % (len(urls), ", ".join(u.rsplit("/", 1)[-1] for u in urls)))
+                        return "Done", 0, "Queued %d episodes" % len(urls)
+                    if note:  # the fresh ones are all had; the rest are dated ahead
+                        return "Done", 0, "Waiting for the next episode"
+                    self.log("Every episode of that show is already in your history - nothing new to queue.")
+                    return "Done", 0, "Nothing new - all in history"
                 if note:  # every episode is dated ahead: the check did its job
                     return "Done", 0, "Waiting for the next episode"
             self.log("Couldn't list that show's episodes (see the log) - if it's a single episode, "
@@ -13707,9 +14048,13 @@ class App:
                 # expand the page's own episode data instead.
                 eps = ten_season_episodes(url, self.log)
                 if eps:
-                    self._queue_after(iid, [u for _, u in eps])
-                    self.log("Queued %d episode(s) from the 10 season page." % len(eps))
-                    return "Done", 0, "Queued %d episodes" % len(eps)
+                    urls, _skipped = self._only_new([u for _, u in eps], o)
+                    if urls:
+                        self._queue_after(iid, urls)
+                        self.log("Queued %d episode(s) from the 10 season page." % len(urls))
+                        return "Done", 0, "Queued %d episodes" % len(urls)
+                    self.log("Every episode of that season is already in your history - nothing new to queue.")
+                    return "Done", 0, "Nothing new - all in history"
             if drm_suspect(err):
                 self.log("This one is DRM-protected - trying the protected (Widevine) route.")
                 prot = self._protected_resolve(exe, o, url, auth, extra)
@@ -13731,6 +14076,10 @@ class App:
                 return "Done", 0, "Nothing matches the filter"
             if not urls:  # several videos on this one page, not links to episode pages
                 raise RecipeFallback("this page holds several videos rather than episode links")
+            urls, _skipped = self._only_new(urls, o)
+            if not urls:
+                self.log("Every episode on that page is already in your history - nothing new to queue.")
+                return "Done", 0, "Nothing new - all in history"
             self._queue_after(iid, urls)
             self.log("Queued %d episode(s) from %s" % (len(urls), info.get("playlist_title") or url))
             return "Done", 0, "Queued %d episodes" % len(urls)

@@ -7,6 +7,7 @@ or:                       python -m unittest discover -s tests -p "test_*.py"
 import builtins
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -1528,6 +1529,58 @@ class FetchResilienceTests(unittest.TestCase):
         self.assertEqual(rr._fetch_bytes("https://c/seg", "https://p/", log=lines.append),
                          b"ok")
         self.assertEqual(lines, [])
+
+    def test_the_keepalive_connection_is_reused_then_dropped_on_a_cut(self):
+        made = []
+
+        class R:
+            def __init__(self, body):
+                self.status, self.headers = 200, {"Content-Length": str(len(body))}
+                self._b = body
+
+            def read(self, n=-1):
+                out, self._b = self._b, b""
+                return out
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+        class C:
+            def __init__(self, *a, **k):
+                self.requests, self.closed = [], False
+                made.append(self)
+
+            def request(self, method, path, headers=None):
+                self.requests.append(path)
+
+            def getresponse(self):
+                if len(made) == 1 and len(self.requests) == 3:
+                    raise http.client.IncompleteRead(b"z", 1)  # the CDN cut it
+                if made[0] is self and len(self.requests) == 1:
+                    return R(b"ab")
+                return R(b"cd")
+
+            def close(self):
+                self.closed = True
+
+        real = rr.http.client.HTTPSConnection
+        self.addCleanup(setattr, rr.http.client, "HTTPSConnection", real)
+        rr.http.client.HTTPSConnection = C
+        self.addCleanup(rr._seg_drop)
+        self.assertEqual(rr._fetch_bytes("https://c/a", "https://p/", keepalive=True), b"ab")
+        self.assertEqual(len(made), 1)  # one connection...
+        self.assertEqual(rr._fetch_bytes("https://c/b", "https://p/", keepalive=True), b"cd")
+        self.assertEqual(len(made), 1)  # ...reused for the next segment
+        self.assertFalse(made[0].closed)
+        self.assertEqual(rr._fetch_bytes("https://c/c", "https://p/", keepalive=True), b"cd")
+        self.assertEqual(len(made), 2)  # the cut body got a fresh connection
+        self.assertTrue(made[0].closed)  # and the cut one was dropped
 
     def test_post_licence_retries_5xx_but_not_4xx(self):
         calls = []
@@ -5592,20 +5645,35 @@ class DecodeVerifyTests(unittest.TestCase):
 
         class P:
             def __init__(self, a, **kw):
+                self.args = a  # subprocess.run reads process.args for its result
                 calls.append(a)
                 self.plan = list(plan)
                 self.returncode = rc
                 self.errf = kw.get("stderr")
+                self.err = err
                 with open(a[-1], "w", encoding="utf-8") as f:
                     if hashes:
                         f.write("\n".join(hashes) + "\n")
-                if err and self.errf:
-                    self.errf.write(err)
+                if err and hasattr(self.errf, "write"):  # a real stderr FILE (the decode
+                    self.errf.write(err)  # pass); subprocess.run passes PIPE (an int)
 
             def poll(self):
                 if len(self.plan) > 1:
                     return self.plan.pop(0)
                 return self.plan[0]
+
+            def communicate(self, input=None, timeout=None):
+                # subprocess.run(capture_output=True) over this stub (the ffprobe
+                # duration probe when the real bin/ has an ffprobe): no decode pipe,
+                # stderr travels as the string the run() result carries
+                return "", (self.err.decode("utf-8", "replace") if isinstance(self.err, bytes)
+                            else (self.err or ""))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
         return P, calls
 
     def _patch(self, popen=None, run=None, times=None, sleeps=None):
@@ -5634,7 +5702,7 @@ class DecodeVerifyTests(unittest.TestCase):
         ok, detail, hashes = rr.decode_verified(os.path.join(self.tmp, "e.mp4"), ff="ff")
         self.assertTrue(ok)
         self.assertEqual((detail, len(hashes)), ("", 2))
-        a = calls[0]
+        a = calls[-1]  # the ffmpeg decode call - calls[0] is the ffprobe duration
         self.assertEqual(a[1:6], ["-v", "error", "-nostdin", "-y", "-i"])  # quiet, never eats stdin, overwrites its own temp
         self.assertEqual(a.count("-map"), 2)  # one invocation, two answers
         self.assertIn("-sn", a)  # subs aren't decoded...
@@ -5788,7 +5856,9 @@ class DecodeVerifyTests(unittest.TestCase):
             for pair in oh.split():
                 self.assertRegex(pair.split("=", 1)[1], r"^[0-9a-f]{32}$")
             data = bytearray(open(out, "rb").read())
-            data[len(data) * 2 // 3] ^= 0xFF  # rot inside the mdat, where the frames live
+            start = len(data) * 2 // 3
+            for off in range(start, len(data) - 4, 512):  # dense rot: one flipped byte can
+                data[off] ^= 0xFF  # land in padding a decoder silently conceals
             bad = os.path.join(tmp, "bad.mp4")
             open(bad, "wb").write(bytes(data))
             ok, detail, _ = rr.decode_verified(bad)
@@ -6260,6 +6330,328 @@ class TrackLanguagesTests(unittest.TestCase):
                              dict(rr.DEFAULTS, subs=True))
         self.assertEqual(args[args.index("--sub-langs") + 1], "all,-live_chat")
         self.assertIn("--embed-subs", args)
+
+
+class OnlyNewTests(unittest.TestCase):
+    """The queue-only-new preference: a show page queues only the episodes the
+    history doesn't have, matched loosely enough to survive the ways the same
+    episode's address gets written differently."""
+
+    def test_an_address_is_recognised_loosely(self):
+        keys = rr._url_keys("HTTPS://WWW.ThreeNow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x/")
+        self.assertEqual(keys, {"threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x",
+                                "threenow.co.nz/shows/7-days/mac_sh_1/mac_x"})
+
+    def test_a_youtube_address_keeps_its_video_id(self):
+        # the video's id lives in the query, so the bare page address is not a key
+        self.assertEqual(rr._url_keys("https://www.youtube.com/watch?v=abc"),
+                         {"youtube.com/watch?v=abc"})
+
+    def test_unseen_episodes_skips_what_the_history_has(self):
+        had = {"url": "https://www.threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x"}
+        fresh = ["https://www.threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x",
+                 "https://www.threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x?token=1",
+                 "https://www.threenow.co.nz/shows/7-days/episode-6/mac_sh_1/mac_y"]
+        kept, skipped = rr.unseen_episodes(fresh, history=[had])
+        self.assertEqual(kept, [fresh[2]])
+        self.assertEqual(skipped, 2)
+
+    def test_unseen_episodes_reads_the_saved_history(self):
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        os.close(fd)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"url": "https://www.tvnz.co.nz/shows/x/episodes/s1e1"}) + "\n")
+        real = rr.HISTORY_FILE
+        rr.HISTORY_FILE = path
+        try:
+            kept, skipped = rr.unseen_episodes([
+                "https://www.tvnz.co.nz/shows/x/episodes/s1e1",
+                "https://www.tvnz.co.nz/shows/x/episodes/s1e2"])
+        finally:
+            rr.HISTORY_FILE = real
+            os.remove(path)
+        self.assertEqual(kept, ["https://www.tvnz.co.nz/shows/x/episodes/s1e2"])
+        self.assertEqual(skipped, 1)
+
+    def test_the_switch_off_leaves_everything(self):
+        app = object.__new__(rr.App)
+        app.log = lambda t: None
+        urls = ["https://a/1", "https://a/2"]
+        kept, skipped = app._only_new(urls, {"onlynew": False})
+        self.assertEqual((kept, skipped), (urls, 0))
+
+
+class ThreenowHopTests(unittest.TestCase):
+    """ThreeNow's catalogue keeps listing episodes the player has let expire; a
+    row whose player copy is gone hops to the nearest episode the player still
+    serves - catch-up style, and never one the history already has."""
+
+    @staticmethod
+    def _catalog():
+        def ep(vid, en, mid, name="Episode %d", avail=None):
+            d = {"videoId": vid, "episode": en, "name": name % en}
+            if mid is not None:
+                d["externalMediaId"] = mid
+            if avail:
+                d["availableDate"] = avail
+            return d
+        return {"seasons": [{"seasonNumber": 1, "episodes": [
+            ep("v16", 16, "mid16"), ep("v15", 15, "mid15"), ep("v6", 6, "mid6"),
+            ep("v5", 5, "mid5"), ep("v4", 4, "mid4"),
+            ep("vtr", 99, "midtr", name="Trailer %d"),
+            ep("vfut", 17, "midfut", avail="2099-01-01T00:00:00Z")]}]}
+
+    def setUp(self):
+        fd, self.hist = tempfile.mkstemp(suffix=".jsonl")
+        os.close(fd)
+        self._old = (rr.HISTORY_FILE, rr._threenow_playback)
+        rr.HISTORY_FILE = self.hist
+
+    def tearDown(self):
+        rr.HISTORY_FILE, rr._threenow_playback = self._old
+        os.remove(self.hist)
+
+    def _alive(self, table):
+        """The playback fetcher doubles as the liveness probe: a tabled id plays, the
+        rest get the player's 403 (its 'expired' answer)."""
+        probed = []
+
+        def fake_pb(mid, _t=table, _p=probed):
+            _p.append(mid)
+            if _t.get(mid, False):
+                return {}
+            raise urllib.error.HTTPError("https://edge.api.brightcove.com/x", 403,
+                                         "Forbidden", None, None)
+        rr._threenow_playback = fake_pb
+        return probed
+
+    def test_the_hop_walks_down_to_the_newest_alive_episode(self):
+        probed = self._alive({"mid5": True})
+        picked = rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        self.assertEqual((picked[2], picked[3], picked[4]), (5, "v5", "mid5"))
+        self.assertIn("mid6", probed)      # the ones between were checked...
+        self.assertIn("mid15", probed)
+        self.assertNotIn("midfut", probed) # ...the dated-ahead one was never tried
+        self.assertNotIn("midtr", probed)  # trailers never count
+
+    def test_the_hop_never_picks_what_the_history_already_has(self):
+        # the history entry is written exactly as the app queues it - the same
+        # canonical address the hop builds for each candidate
+        with open(self.hist, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"url": "https://www.threenow.co.nz/shows/7-days/"
+                                       "episode-5/mac_sh_1/v5"}) + "\n")
+        self._alive({"mid5": True})
+        with self.assertRaises(rr.NZError) as ctx:
+            rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        self.assertIn("already in your history", str(ctx.exception))
+        self.assertIn("Episode 5", str(ctx.exception))
+
+    def test_all_dead_says_so_in_plain_words(self):
+        self._alive({})
+        with self.assertRaises(rr.NZError) as ctx:
+            rr._threenow_hop(self._catalog(), "v16", "7-days", "1")
+        self.assertIn("no longer serves", str(ctx.exception))
+
+    def test_a_resolve_with_a_dead_episode_grabs_the_next_alive_one(self):
+        catalog, played = self._catalog(), {}
+
+        def fake_api(url, headers=None, timeout=15):
+            if url.endswith("/shows/61183"):
+                return catalog
+            mid = url.rsplit("/", 1)[-1]
+            if mid in ("mid16", "mid15", "mid6"):  # the player let these go
+                raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+            played[mid] = True
+            return {"sources": [{"src": MANIFEST, "type": "application/dash+xml",
+                                 "key_systems": {"com.widevine.alpha":
+                                                 {"license_url": LICENCE}}}],
+                    "text_tracks": []}
+
+        real_api, real_site = rr._api_json, rr.open_site
+        rr._api_json, rr.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
+        try:
+            out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
+                                      "mac_sh_61183/v16", log=lambda t: None)
+        finally:
+            rr._api_json, rr.open_site = real_api, real_site
+        self.assertIn("[v5]", out["fname"])
+        self.assertEqual(out["info"]["episode_number"], 5)
+        self.assertTrue(played.get("mid5"))
+
+
+class ThreeNowHopGateTests(unittest.TestCase):
+    """The hop trigger's gate and the hop's own manners: a 403/404 means 'expired -
+    hop', anything else (a timeout, the proxy down) means 'the read failed' - the hop
+    must not run; and a winner's play data is fetched once, never twice."""
+
+    def _catalog(self):
+        return {"name": "7 Days", "seasons": [{"seasonNumber": 19, "episodes": [
+            {"videoId": "v%d" % n, "externalMediaId": "mid%d" % n, "name": "Episode %d" % n,
+             "episode": n, "showTitle": "7 Days"} for n in range(1, 20)]}]}
+
+    def _route(self, fake_api):
+        real = rr._api_json
+        self.addCleanup(setattr, rr, "_api_json", real)
+        rr._api_json = fake_api
+
+    def test_a_non_4xx_read_failure_does_not_hop(self):
+        catalog = self._catalog()
+        probed = []
+
+        def fake_api(url, headers=None, timeout=15):
+            if url.endswith("/shows/61183"):
+                return catalog
+            probed.append(url.rsplit("/", 1)[-1])
+            raise urllib.error.URLError("the connection dropped")
+        self._route(fake_api)
+        with self.assertRaises(rr.NZError) as ctx:
+            rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
+                                "mac_sh_61183/v16", log=lambda t: None)
+        self.assertIn("Couldn't read ThreeNow's play data", str(ctx.exception))
+        self.assertEqual(probed, ["mid16"])  # not one neighbour was probed
+
+    def test_a_hop_with_a_dead_connection_says_so_in_plain_words(self):
+        catalog = self._catalog()
+        calls = {"n": 0}
+
+        def fake_api(url, headers=None, timeout=15):
+            if url.endswith("/shows/61183"):
+                return catalog
+            calls["n"] += 1
+            if calls["n"] == 1:  # the asked episode: a real 403 - the hop fires
+                raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+            raise urllib.error.URLError("the tunnel is down")
+        self._route(fake_api)
+        with self.assertRaises(rr.NZError) as ctx:
+            rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
+                                "mac_sh_61183/v16", log=lambda t: None)
+        self.assertIn("Couldn't reach ThreeNow", str(ctx.exception))
+
+    def test_the_hop_bounds_every_probe(self):
+        catalog = self._catalog()
+        probed = []
+
+        def fake_api(url, headers=None, timeout=15):
+            if url.endswith("/shows/61183"):
+                return catalog
+            if not url.rsplit("/", 1)[-1] == "mid16":  # count hop probes only -
+                probed.append(1)  # the first fetch is the asked episode itself
+            raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+        self._route(fake_api)
+        real_hist = rr.load_history
+        self.addCleanup(setattr, rr, "load_history", real_hist)
+        rr.load_history = lambda: []  # nothing is "already had"
+        with self.assertRaises(rr.NZError):
+            rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
+                                "mac_sh_61183/v16", log=lambda t: None)
+        self.assertEqual(len(probed), 6)  # the limit counts every probe
+
+    def test_the_winner_play_data_is_fetched_once(self):
+        # the hop returns the JSON its probe already fetched - the old code threw it
+        # away and re-fetched the same document, and a flaky second read wasted the hop
+        catalog = self._catalog()
+        fetches = {}
+
+        def fake_api(url, headers=None, timeout=15):
+            if url.endswith("/shows/61183"):
+                return catalog
+            mid = url.rsplit("/", 1)[-1]
+            fetches[mid] = fetches.get(mid, 0) + 1
+            if mid == "mid16":  # the asked episode's copy has expired
+                raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+            return {"sources": [{"src": MANIFEST, "type": "application/dash+xml",
+                                 "key_systems": {"com.widevine.alpha":
+                                                 {"license_url": LICENCE}}}],
+                    "text_tracks": []}
+        self._route(fake_api)
+        real_open = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open)
+        rr.open_site = lambda *a, **k: (_ for _ in ()).throw(OSError("no"))
+        out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
+                                  "mac_sh_61183/v16", log=lambda t: None)
+        self.assertIn("[v15]", out["fname"])
+        self.assertEqual(fetches.get("mid15"), 1)  # probed once, reused, never re-fetched
+
+
+class OnlyNewWiringTests(unittest.TestCase):
+    """The queue-only-new preference's wiring: the terminal-episode address fix, and
+    the filter present in every show-page/playlist branch that expands episodes."""
+
+    def test_terminal_episode_urls_are_not_collapsed(self):
+        # .../episode-N as the LAST segment is a real address: two such episodes must
+        # not share a history key (the old regex stripped it, both collapsed to the
+        # show URL, and real episodes were skipped as 'already in your history')
+        hist = [{"url": "https://example.com/show/episode-1"}]
+        kept, skipped = rr.unseen_episodes(["https://example.com/show/episode-2"], hist)
+        self.assertEqual(kept, ["https://example.com/show/episode-2"])
+        self.assertEqual(skipped, 0)
+        # the ThreeNow two-spelling match still works: same episode without its
+        # episode-N step is still recognised as had
+        hist2 = [{"url": "https://www.threenow.co.nz/shows/s/episode-5/mac_sh_9/mac_55"}]
+        kept2, _ = rr.unseen_episodes(
+            ["https://www.threenow.co.nz/shows/s/mac_sh_9/mac_55"], hist2)
+        self.assertEqual(kept2, [])
+
+    def test_every_show_page_branch_filters_new_only(self):
+        src = open(rr.__file__, encoding="utf-8").read()
+        self.assertEqual(src.count("self._only_new("), 4)  # tvnz, threenow, 10 season, playlist
+
+
+class WeatherWordTests(unittest.TestCase):
+    def test_the_three_plain_words(self):
+        self.assertEqual(rr.weather_word(True, ""), "fine")
+        self.assertEqual(rr.weather_word(False, "HTTP Error 403: Forbidden"), "rough right now")
+        self.assertEqual(rr.weather_word(False, "timed out"), "no answer")
+        self.assertEqual(rr.weather_word(False, ""), "no answer")
+
+
+class NudgesTests(unittest.TestCase):
+    """The small words that surface before something bites: how long the TVNZ+
+    sign-in still has, and the save-drive heads-up before a queue starts."""
+
+    def setUp(self):
+        self._tokens = rr._tvnz_tokens
+
+    def tearDown(self):
+        rr._tvnz_tokens = self._tokens
+
+    def test_the_signin_expiry_reads_in_plain_words(self):
+        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3 * 86400}
+        self.assertEqual(rr.tvnz_signin_expires_text(), "about 3 days")
+        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
+        self.assertEqual(rr.tvnz_signin_expires_text(), "about 1 h")
+        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 300}
+        self.assertEqual(rr.tvnz_signin_expires_text(), "under 5 min")
+        rr._tvnz_tokens = lambda: {}
+        self.assertEqual(rr.tvnz_signin_expires_text(), "")
+        rr._tvnz_tokens = lambda: {"expiresAt": time.time() - 10}
+        self.assertEqual(rr.tvnz_signin_expires_text(), "")
+
+    def test_the_checkup_tells_you_to_refresh_when_its_soon(self):
+        real_sites, real_state = rr.SIGNIN_SITES, rr.signin_state
+        rr.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
+        rr.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
+        rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
+        try:
+            states = rr.checkup_signins()
+        finally:
+            rr.SIGNIN_SITES, rr.signin_state = real_sites, real_state
+        self.assertTrue(any("runs out in about 1 h - sign in again to refresh it" in s
+                            for s in states), states)
+
+    def test_the_drive_note_appears_only_under_the_limit(self):
+        self.assertIsNone(rr.start_disk_note(400.0, 5.0))
+        self.assertIsNone(rr.start_disk_note(None, 5.0))
+        self.assertIsNone(rr.start_disk_note(2.0, 0))     # no minimum set
+        note = rr.start_disk_note(2.4, 5)
+        self.assertIn("Only 2.4 GB free", note)
+        self.assertIn("Start anyway?", note)
+
+    def test_the_minimum_parses_loosely(self):
+        self.assertEqual(rr.disk_minimum_gb("5"), 5.0)
+        self.assertEqual(rr.disk_minimum_gb(""), 0)
+        self.assertEqual(rr.disk_minimum_gb("nonsense"), 0)
+        self.assertEqual(rr.disk_minimum_gb(None), 0)
 
 
 class SliceResp:
@@ -6788,9 +7180,11 @@ class WatchAirTests(unittest.TestCase):
                    encoding="utf-8").read()
         self.assertIn("keep, note = self._watch_hold_unaired(o, m.group(2), eps)", src)
         hold_at = src.index("keep, note = self._watch_hold_unaired(")
-        queue_at = src.index("self._queue_after(iid, [u for _, u, _, _ in keep])", hold_at)
+        only_at = src.index('urls, _skipped = self._only_new([u for _, u, _, _ in keep], o)', hold_at)
+        queue_at = src.index("self._queue_after(iid, urls)", only_at)
         three_at = src.index("eps = threenow_show_episodes(m.group(2), m.group(1), self.log)")
-        self.assertTrue(three_at < hold_at < queue_at)  # hold first, then queue what's left
+        self.assertTrue(three_at < hold_at < only_at < queue_at)  # hold first, then the
+        # queue-only-new filter, then queue what's left
         self.assertIn('" - next airs %s" % _pretty_day(ea["date"])', src)  # the watch tab shows the day
 
 
