@@ -189,14 +189,14 @@ class PlainRouteDrmFallbackTests(unittest.TestCase):
         url = "https://7plus.com.au/shows/some-show/ep1"
         result = self.run_item(app, url, self.opts())
         self.assertEqual(result, ("Done", 0))
-        self.assertEqual(calls, [rr.recipe_for(url)])
+        self.assertEqual(calls, [ripper.sites.recipe_for(url)])
 
     def test_a_protected_route_dead_end_reports_the_plain_failure(self):
         app, calls = self.make_app()
 
         def dead_end(exe, iid, item, rec, login):
             calls.append(rec)
-            raise rr.RecipeFallback("couldn't read the page")
+            raise ripper.sites.RecipeFallback("couldn't read the page")
 
         app._run_recipe = dead_end
         result = self.run_item(app, "https://www.nzonscreen.com/title/shes-a-mod-1964", self.opts())
@@ -233,9 +233,9 @@ class SbsLdJsonTests(unittest.TestCase):
         ripper.net.open_site = fake
 
     def patch_api(self, fake):
-        saved = rr._api_json
+        saved = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved)
-        rr._api_json = fake
+        ripper.sites._api_json = fake
 
     def fake_page(self, body, calls):
         def fake(req, timeout=15):
@@ -252,7 +252,7 @@ class SbsLdJsonTests(unittest.TestCase):
         self.patch_api(lambda *a, **k: api_calls.append(a) or (_ for _ in ()).throw(
             AssertionError("the dead catalogue API was called")))
         self.patch_open(self.fake_page(self.SHOW_PAGE, calls))
-        got = rr.sbs_episodes("tv-series", "alone-australia")
+        got = ripper.sites.sbs_episodes("tv-series", "alone-australia")
         self.assertEqual(got, [
             ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829"),
             ("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830"),
@@ -264,7 +264,7 @@ class SbsLdJsonTests(unittest.TestCase):
         calls = []
         self.patch_api(lambda *a, **k: None)
         self.patch_open(self.fake_page(self.SHOW_PAGE, calls))
-        rr.sbs_episodes("tv-series", "alone-australia")
+        ripper.sites.sbs_episodes("tv-series", "alone-australia")
         lower = {k.lower(): v for k, v in calls[0].headers.items()}  # urllib title-cases
         self.assertIn("user-agent", lower)
         self.assertIn("accept", lower)
@@ -275,7 +275,7 @@ class SbsLdJsonTests(unittest.TestCase):
         calls = []
         self.patch_api(lambda *a, **k: None)
         self.patch_open(self.fake_page(self.UNSEASONED, calls))
-        got = rr.sbs_episodes("tv-program", "insight")
+        got = ripper.sites.sbs_episodes("tv-program", "insight")
         # the short id fails the 10-14 digit guard; the real one stays
         self.assertEqual(got, [("The Big Picture", "https://www.sbs.com.au/ondemand/video/2449014339963")])
 
@@ -292,7 +292,7 @@ class SbsLdJsonTests(unittest.TestCase):
                 {"title": "Fired Up", "mpxMediaID": 2172633667830}]}]}
 
         self.patch_api(fake_api)
-        got = rr.sbs_episodes("tv-series", "alone-australia")
+        got = ripper.sites.sbs_episodes("tv-series", "alone-australia")
         self.assertEqual(got, [
             ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829"),
             ("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830")])
@@ -413,7 +413,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_login_args_hide_password_from_argv(self):
         user, pw = "me@example.com", "secret 'quoted' pass"
-        args = rr.login_args(user, pw)
+        args = ripper.sites.login_args(user, pw)
         self.assertEqual(args, ["--config-location", args[1]])
         self.assertTrue(all(pw not in a and user not in a for a in args))
         try:
@@ -422,7 +422,7 @@ class SecurityTests(unittest.TestCase):
             self.assertIn("--username=%s" % rr.shlex.quote(user), body)
             self.assertIn("--password=%s" % rr.shlex.quote(pw), body)
         finally:
-            rr._sweep_login_configs(own=True)
+            ripper.sites._sweep_login_configs(own=True)
         self.assertFalse(os.path.isfile(args[1]), "the sign-in config must be deleted")
 
     def test_sweep_keeps_fresh_files_and_removes_old_ones(self):
@@ -433,7 +433,7 @@ class SecurityTests(unittest.TestCase):
         two_days_ago = rr.time.time() - 48 * 3600
         os.utime(old, (two_days_ago, two_days_ago))
         try:
-            rr._sweep_login_configs(own=False)
+            ripper.sites._sweep_login_configs(own=False)
             self.assertFalse(os.path.exists(old), "a day-old sign-in config must be swept")
             self.assertTrue(os.path.exists(fresh), "a fresh sign-in config must be kept")
         finally:
@@ -595,7 +595,9 @@ class SplitGuards(unittest.TestCase):
             self.assertTrue(hasattr(obj, attr), "patch target missing: rr.%s" % name)
             val = getattr(obj, attr)
             if callable(val) and not isinstance(val, type):
-                self.assertIn(getattr(val, "__module__", ""), ("royalripper", "__main__"),
+                homes = ("royalripper", "__main__") + tuple(
+                    "ripper." + m for m in ("paths", "logs", "net", "tools", "sites"))
+                self.assertIn(getattr(val, "__module__", ""), homes,
                               "rr.%s is a re-export now - patch ripper.<module>.%s" % (name, name))
 
 
@@ -704,24 +706,24 @@ class TenSeasonTests(unittest.TestCase):
 
     def test_canonical_episode_link(self):
         self.assertEqual(
-            rr.ten_season_of("https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog"),
+            ripper.sites.ten_season_of("https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog"),
             "https://10.com.au/wonderland/episodes/season-2")
 
     def test_share_link_junk_is_dropped(self):
         for url in ("https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog?cmp=share",
                     "https://10.com.au/wonderland/episodes/season-2/tpv260715msfog#top",
                     "https://10.com.au/wonderland/episodes/season-2/extra/still/junk"):
-            self.assertEqual(rr.ten_season_of(url),
+            self.assertEqual(ripper.sites.ten_season_of(url),
                              "https://10.com.au/wonderland/episodes/season-2", url)
 
     def test_uppercase_paths_are_normalised(self):
         self.assertEqual(
-            rr.ten_season_of("https://10.com.au/Wonderland/Episodes/Season-2/Episode-6/Tpv260715MsFog"),
+            ripper.sites.ten_season_of("https://10.com.au/Wonderland/Episodes/Season-2/Episode-6/Tpv260715MsFog"),
             "https://10.com.au/wonderland/episodes/season-2")
 
     def test_old_10play_host_maps_to_10(self):
         self.assertEqual(
-            rr.ten_season_of("https://www.10play.com.au/wonderland/episodes/season-1/episode-1/tpv111111aaaaa"),
+            ripper.sites.ten_season_of("https://www.10play.com.au/wonderland/episodes/season-1/episode-1/tpv111111aaaaa"),
             "https://10.com.au/wonderland/episodes/season-1")
 
     def test_season_pages_and_shows_are_left_alone(self):
@@ -732,11 +734,11 @@ class TenSeasonTests(unittest.TestCase):
                     "https://10.com.au/live",
                     "https://10.com.au/wonderland/episodes/2024/episode-6/tpv260715msfog",
                     "https://7plus.com.au/home-and-away/episodes/season-2/episode-6"):
-            self.assertIsNone(rr.ten_season_of(url), url)
+            self.assertIsNone(ripper.sites.ten_season_of(url), url)
 
     def test_schemeless_and_www_forms(self):
         self.assertEqual(
-            rr.ten_season_of("www.10.com.au/wonderland/episodes/season-3/episode-1/tpv260715kbidu"),
+            ripper.sites.ten_season_of("www.10.com.au/wonderland/episodes/season-3/episode-1/tpv260715kbidu"),
             "https://10.com.au/wonderland/episodes/season-3")
 
 
@@ -744,43 +746,45 @@ class ShowListingTests(unittest.TestCase):
     """The show-page readers added so search results and channel tests can list episodes."""
 
     def setUp(self):
-        self._saved = (rr._api_json, ripper.net.fetch_text)
-        for name, fn in zip(("_api_json", "net.fetch_text"), self._saved):
-            self.addCleanup(setattr, rr, name, fn)
+        self._saved = (ripper.sites._api_json, ripper.net.fetch_text)
+        for name, fn in zip(("sites._api_json", "net.fetch_text"), self._saved):
+            mod, _, attr = name.rpartition(".")
+            obj = getattr(ripper, mod)
+            self.addCleanup(setattr, obj, attr, fn)
 
     # -- routing ------------------------------------------------------------
     def test_show_urls_route_to_their_reader(self):
-        for rx, url in ((rr.SEVENPLUS_SHOW, "https://7plus.com.au/home-and-away"),
-                        (rr.SEVENPLUS_SHOW, "http://7plus.com.au/big-brother/"),
-                        (rr.NINENOW_SHOW, "https://www.9now.com.au/a-current-affair"),
-                        (rr.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-program/insight"),
-                        (rr.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-series/alone-australia"),
-                        (rr.IVIEW_SHOW, "https://iview.abc.net.au/show/gardening-australia")):
+        for rx, url in ((ripper.sites.SEVENPLUS_SHOW, "https://7plus.com.au/home-and-away"),
+                        (ripper.sites.SEVENPLUS_SHOW, "http://7plus.com.au/big-brother/"),
+                        (ripper.sites.NINENOW_SHOW, "https://www.9now.com.au/a-current-affair"),
+                        (ripper.sites.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-program/insight"),
+                        (ripper.sites.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-series/alone-australia"),
+                        (ripper.sites.IVIEW_SHOW, "https://iview.abc.net.au/show/gardening-australia")):
             self.assertRegex(url, rx, url)
 
     def test_episode_urls_do_not_route(self):
-        for rx, url in ((rr.SEVENPLUS_SHOW, "https://7plus.com.au/home-and-away?episode-id=HAAW39-100"),
-                        (rr.NINENOW_SHOW, "https://www.9now.com.au/a-current-affair/season-2026/episode-266"),
-                        (rr.SBS_SHOW, "https://www.sbs.com.au/ondemand/video/2449014339963"),
-                        (rr.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-program/insight/2449014339963"),
-                        (rr.IVIEW_SHOW, "https://iview.abc.net.au/video/RA2505V016S00"),
-                        (rr.SBS_SHOW, "https://www.sbs.com.au/ondemand")):
+        for rx, url in ((ripper.sites.SEVENPLUS_SHOW, "https://7plus.com.au/home-and-away?episode-id=HAAW39-100"),
+                        (ripper.sites.NINENOW_SHOW, "https://www.9now.com.au/a-current-affair/season-2026/episode-266"),
+                        (ripper.sites.SBS_SHOW, "https://www.sbs.com.au/ondemand/video/2449014339963"),
+                        (ripper.sites.SBS_SHOW, "https://www.sbs.com.au/ondemand/tv-program/insight/2449014339963"),
+                        (ripper.sites.IVIEW_SHOW, "https://iview.abc.net.au/video/RA2505V016S00"),
+                        (ripper.sites.SBS_SHOW, "https://www.sbs.com.au/ondemand")):
             self.assertIsNone(rx.search(url), url)
 
     def test_index_pages_yield_empty_lists_not_crashes(self):
-        rr._api_json = lambda url, headers=None, timeout=15: (_ for _ in ()).throw(OSError("404"))
-        self.assertEqual(rr.sevenplus_episodes("shows", lambda t: None), [])
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: (_ for _ in ()).throw(OSError("404"))
+        self.assertEqual(ripper.sites.sevenplus_episodes("shows", lambda t: None), [])
 
     # -- 7plus --------------------------------------------------------------
     def test_sevenplus_episodes_from_cdn_content(self):
-        rr._api_json = lambda url, headers=None, timeout=15: {
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {
             "title": "Home and Away", "items": [
                 {"title": "Ep 2 - 03 Dec", "contentLink": {"url": "/home-and-away?episode-id=HAAW39-104"}},
                 {"title": "Ep 1 - 02 Dec", "contentLink": {"url": "/home-and-away?episode-id=HAAW39-103"}},
                 {"title": "dup", "contentLink": "/home-and-away?episode-id=HAAW39-104"},
                 {"title": "no id", "contentLink": "/home-and-away"},
             ]}
-        eps = rr.sevenplus_episodes("home-and-away", lambda t: None)
+        eps = ripper.sites.sevenplus_episodes("home-and-away", lambda t: None)
         self.assertEqual([e[1] for e in eps],
                          ["https://7plus.com.au/home-and-away?episode-id=HAAW39-104",
                           "https://7plus.com.au/home-and-away?episode-id=HAAW39-103"])
@@ -789,14 +793,14 @@ class ShowListingTests(unittest.TestCase):
     def test_sevenplus_survives_a_failed_fetch(self):
         def boom(url, headers=None, timeout=15):
             raise OSError("offline")
-        rr._api_json = boom
+        ripper.sites._api_json = boom
         logs = []
-        self.assertEqual(rr.sevenplus_episodes("x", logs.append), [])
+        self.assertEqual(ripper.sites.sevenplus_episodes("x", logs.append), [])
         self.assertTrue(logs)
 
     # -- 9Now ---------------------------------------------------------------
     def test_ninenow_episodes_from_tv_series_api(self):
-        rr._api_json = lambda url, headers=None, timeout=15: {
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {
             "data": {"getTvSeriesPage": {"sections": {"content": {"tabs": [{"cards": [
                 {"primaryTitle": {"metadata": [{"text": "Saturday 5 December"}]},
                  "primaryActions": [{"onClick": [{"data": {"a": "my-show/season-2026/episode-266"}}]}]},
@@ -805,14 +809,14 @@ class ShowListingTests(unittest.TestCase):
                 {"primaryTitle": {"metadata": [{"text": "Stray slug"}]},
                  "primaryActions": [{"onClick": [{"data": {"a": "other-show/season-1/episode-1"}}]}]},
             ]}]}}}}}
-        eps = rr.ninenow_episodes("my-show", lambda t: None)
+        eps = ripper.sites.ninenow_episodes("my-show", lambda t: None)
         self.assertEqual(eps, [("Saturday 5 December", "https://www.9now.com.au/my-show/season-2026/episode-266"),
                                ("Friday 4 December", "https://www.9now.com.au/my-show/season-2026/episode-265")])
 
     def test_ninenow_finds_slugs_outside_cards(self):
-        rr._api_json = lambda url, headers=None, timeout=15: {
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {
             "misc": {"latest": "my-show/season-3/episode-9"}}
-        eps = rr.ninenow_episodes("my-show", lambda t: None)
+        eps = ripper.sites.ninenow_episodes("my-show", lambda t: None)
         self.assertEqual(eps, [("episode-9", "https://www.9now.com.au/my-show/season-3/episode-9")])
 
     # -- SBS ----------------------------------------------------------------
@@ -829,8 +833,8 @@ class ShowListingTests(unittest.TestCase):
                                               {"mpxMediaID": 2172633667831, "title": "Unforced Error"}]},
                                 {"episodes": [{"mpxMediaID": 2172633667829, "title": "The Drop"}]}]}
 
-        rr._api_json = fake
-        eps = rr.sbs_episodes("tv-series", "my-show", lambda t: None)
+        ripper.sites._api_json = fake
+        eps = ripper.sites.sbs_episodes("tv-series", "my-show", lambda t: None)
         self.assertEqual(eps, [("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830"),
                                ("Unforced Error", "https://www.sbs.com.au/ondemand/video/2172633667831"),
                                ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829")])
@@ -845,14 +849,14 @@ class ShowListingTests(unittest.TestCase):
                 raise OSError("404")
             return {"featured": {"mpxMediaID": "2449014339963", "title": "Insight"}}
 
-        rr._api_json = fake
+        ripper.sites._api_json = fake
         logs = []
-        eps = rr.sbs_episodes("tv-program", "insight", logs.append)
+        eps = ripper.sites.sbs_episodes("tv-program", "insight", logs.append)
         self.assertEqual(eps, [("Insight", "https://www.sbs.com.au/ondemand/video/2449014339963")])
 
     def test_sbs_returns_empty_for_an_unknown_slug(self):
-        rr._api_json = lambda url, headers=None, timeout=15: {"items": []}
-        self.assertEqual(rr.sbs_episodes("tv-series", "who-is-this", lambda t: None), [])
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"items": []}
+        self.assertEqual(ripper.sites.sbs_episodes("tv-series", "who-is-this", lambda t: None), [])
 
     # -- iView --------------------------------------------------------------
     def test_iview_show_episodes_scrape_video_ids_and_titles(self):
@@ -864,7 +868,7 @@ class ShowListingTests(unittest.TestCase):
             '{\\"id\\":\\"RA2505V015S00\\",\\"key\\":\\"item-y\\",'
             '\\"title\\":\\"Gardening Australia\\",\\"subtitle\\":\\"\\"},'
             '{\\"id\\":\\"RA2505V014S00\\",\\"key\\":\\"item-z\\",\\"title\\":\\"Episode 14\\"}]}</script></html>')
-        eps = rr.iview_show_episodes("gardening-australia", lambda t: None)
+        eps = ripper.sites.iview_show_episodes("gardening-australia", lambda t: None)
         self.assertEqual(eps, [("Episode 16 Helping Hands", "https://iview.abc.net.au/video/RA2505V016S00"),
                                ("Gardening Australia", "https://iview.abc.net.au/video/RA2505V015S00"),
                                ("Episode 14", "https://iview.abc.net.au/video/RA2505V014S00")])
@@ -872,7 +876,7 @@ class ShowListingTests(unittest.TestCase):
     def test_iview_show_deduplicates_video_ids(self):
         ripper.net.fetch_text = lambda url, headers=None, timeout=30: (
             '<a href="/video/RA1">a</a><a href="/video/RA1">b</a><a href="/video/RA2">c</a>')
-        eps = rr.iview_show_episodes("x", lambda t: None)
+        eps = ripper.sites.iview_show_episodes("x", lambda t: None)
         self.assertEqual([e[1] for e in eps],
                          ["https://iview.abc.net.au/video/RA1", "https://iview.abc.net.au/video/RA2"])
 
@@ -924,12 +928,12 @@ class OpenUrlTests(unittest.TestCase):
         class FakeWebbrowser:
             open = staticmethod(lambda u: popen_calls.append(("webbrowser", u)) or True)
 
-        saved = (rr.firefox_exe, rr.subprocess, rr.webbrowser, rr.IS_WIN)
+        saved = (ripper.sites.firefox_exe, rr.subprocess, rr.webbrowser, rr.IS_WIN)
         self.addCleanup(setattr, rr, "firefox_exe", saved[0])
         self.addCleanup(setattr, rr, "subprocess", saved[1])
         self.addCleanup(setattr, rr, "webbrowser", saved[2])
         self.addCleanup(setattr, rr, "IS_WIN", saved[3])
-        rr.firefox_exe = lambda: firefox
+        ripper.sites.firefox_exe = lambda: firefox
         rr.subprocess = FakeSubprocess()
         rr.webbrowser = FakeWebbrowser()
         rr.IS_WIN = is_win
@@ -2006,7 +2010,7 @@ class DiagnoseLoginTests(unittest.TestCase):
             self.addCleanup(setattr, obj, nm, getattr(obj, nm))
         self.addCleanup(setattr, rr.simpledialog, "askstring", rr.simpledialog.askstring)
         ripper.tools.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
-        rr.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
+        ripper.sites.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
         rr.simpledialog.askstring = lambda *a, **kw: "https://10.com.au/tv-shows/x"
         rr.diagnose = lambda *a, **kw: "C:\\report.zip"
         logged = []
@@ -2040,9 +2044,9 @@ class SevenListingTests(unittest.TestCase):
             return {"items": [{"contentLink": {"url": "/x?episode-id=ABC01-001"}, "title": "Episode 1"},
                               {"contentLink": {"url": "/x?episode-id=ABC01-002"}, "title": "Episode 2"}]}
 
-        self.addCleanup(setattr, rr, "_api_json", rr._api_json)
-        rr._api_json = fake_api
-        eps = rr.sevenplus_episodes("some-show")
+        self.addCleanup(setattr, rr, "_api_json", ripper.sites._api_json)
+        ripper.sites._api_json = fake_api
+        eps = ripper.sites.sevenplus_episodes("some-show")
         self.assertEqual(eps, [("Episode 1", "https://7plus.com.au/some-show?episode-id=ABC01-001"),
                                ("Episode 2", "https://7plus.com.au/some-show?episode-id=ABC01-002")])
         q = rr.urllib.parse.unquote(seen[0].split("?", 1)[1])
@@ -2683,12 +2687,12 @@ class LoginConfigLifetimeTests(unittest.TestCase):
         self.addCleanup(setattr, tempfile, "gettempdir", self.saved_gtd)
 
     def test_the_config_is_deleted_when_the_run_ends(self):
-        args = rr.login_args("user@example.com", "secret-pw")
+        args = ripper.sites.login_args("user@example.com", "secret-pw")
         path = args[1]
         self.assertTrue(os.path.isfile(path))
-        rr.drop_login_configs()
+        ripper.sites.drop_login_configs()
         self.assertFalse(os.path.exists(path))
-        rr.drop_login_configs()  # a second call must not raise
+        ripper.sites.drop_login_configs()  # a second call must not raise
 
     def test_the_run_deletes_its_login_config_even_when_yt_dlp_crashes(self):
         class FakeProc:
@@ -2700,7 +2704,7 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                               log=lambda t: None, proc=None,
                               _set_proc=lambda p: setattr(app, "proc", p))
         app.ui = rr.App.ui.__get__(app)
-        args = rr.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
+        args = ripper.sites.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
         saved_popen = ripper.tools.popen
         ripper.tools.popen = lambda a, **k: FakeProc()
         self.addCleanup(setattr, rr, "popen", saved_popen)
@@ -2716,16 +2720,16 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                 f.write("--username=x\n")
         two_hours_ago = time.time() - 2 * 3600
         os.utime(old, (two_hours_ago, two_hours_ago))
-        rr._sweep_login_configs()
+        ripper.sites._sweep_login_configs()
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.isfile(fresh))
 
     def test_the_exit_sweep_removes_everything_registered(self):
-        paths = [rr.login_args("u", "p")[1] for _ in range(2)]
-        rr._sweep_login_configs(own=True)
+        paths = [ripper.sites.login_args("u", "p")[1] for _ in range(2)]
+        ripper.sites._sweep_login_configs(own=True)
         for p in paths:
             self.assertFalse(os.path.exists(p))
-        self.assertEqual(rr._LOGIN_CONFIGS, [])
+        self.assertEqual(ripper.sites._LOGIN_CONFIGS, [])
 
 
 class SavedLoginTests(unittest.TestCase):
@@ -2734,55 +2738,55 @@ class SavedLoginTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.LOGINS_FILE, rr.IS_WIN, rr._dpapi)
-        rr.LOGINS_FILE = os.path.join(self.tmp, "logins.dat")
+        self.saved = (ripper.sites.LOGINS_FILE, rr.IS_WIN, ripper.sites._dpapi)
+        ripper.sites.LOGINS_FILE = os.path.join(self.tmp, "logins.dat")
         for name, val in zip(("LOGINS_FILE", "IS_WIN", "_dpapi"), self.saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
         rr.IS_WIN = True
-        rr._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
+        ripper.sites._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
 
     def test_a_readable_login_comes_back_as_user_password(self):
-        rr.save_login("10.com.au", "me@example.com", "Secret")
-        self.assertEqual(rr.saved_login("10.com.au"), ("me@example.com", "secret"))
+        ripper.sites.save_login("10.com.au", "me@example.com", "Secret")
+        self.assertEqual(ripper.sites.saved_login("10.com.au"), ("me@example.com", "secret"))
 
     def test_an_undecryptable_login_reports_other_pc(self):
-        rr.save_login("10.com.au", "me@example.com", "Secret")
+        ripper.sites.save_login("10.com.au", "me@example.com", "Secret")
 
         def broken_dpapi(data, protect):
             raise OSError("Windows couldn't decrypt the password")
 
-        rr._dpapi = broken_dpapi
-        self.assertEqual(rr.saved_login("10.com.au"), "other-pc")
+        ripper.sites._dpapi = broken_dpapi
+        self.assertEqual(ripper.sites.saved_login("10.com.au"), "other-pc")
 
     def test_save_login_records_which_pc_it_was_saved_on(self):
-        rr.save_login("10.com.au", "me@example.com", "Secret")
-        with open(rr.LOGINS_FILE, encoding="utf-8") as f:
+        ripper.sites.save_login("10.com.au", "me@example.com", "Secret")
+        with open(ripper.sites.LOGINS_FILE, encoding="utf-8") as f:
             entry = json.load(f)["10.com.au"]
         self.assertEqual(entry["pc"], platform.node())
         self.assertEqual(entry["saved"], time.strftime("%Y-%m-%d"))
 
     def test_usable_login_turns_other_pc_into_none_with_a_message(self):
-        rr.save_login("10.com.au", "me@example.com", "Secret")
+        ripper.sites.save_login("10.com.au", "me@example.com", "Secret")
 
         def broken_dpapi(data, protect):
             raise OSError("Windows couldn't decrypt the password")
 
-        rr._dpapi = broken_dpapi
+        ripper.sites._dpapi = broken_dpapi
         notes = []
-        self.assertIsNone(rr.saved_login_usable("10.com.au", notes.append))
+        self.assertIsNone(ripper.sites.saved_login_usable("10.com.au", notes.append))
         self.assertTrue(any("saved on a different PC" in n and "please sign in again" in n
                             for n in notes))
         self.assertTrue(any("10 login" in n for n in notes))  # the site's short label
         self.assertTrue(any(platform.node() in n for n in notes))  # ...and which PC saved it
         # a site that's still readable passes straight through
-        rr._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
-        self.assertEqual(rr.saved_login_usable("10.com.au", notes.append),
+        ripper.sites._dpapi = lambda data, protect: (data.upper() if protect else data.lower())
+        self.assertEqual(ripper.sites.saved_login_usable("10.com.au", notes.append),
                          ("me@example.com", "secret"))
 
     def test_no_login_at_all_is_none_without_noise(self):
         notes = []
-        self.assertIsNone(rr.saved_login_usable("10.com.au", notes.append))
+        self.assertIsNone(ripper.sites.saved_login_usable("10.com.au", notes.append))
         self.assertEqual(notes, [])
 
 
@@ -2844,7 +2848,7 @@ class WebSearchTitleTests(unittest.TestCase):
         self.addCleanup(setattr, rr, "fetch_text", self._saved)
 
     def test_titles_split_on_real_dashes(self):
-        self.assertEqual(rr.web_search("bluey", "ABC iView"), [
+        self.assertEqual(ripper.sites.web_search("bluey", "ABC iView"), [
             ("Bluey", "https://iview.abc.net.au/show/bluey"),
             ("Grill\u2019d", "https://iview.abc.net.au/show/grilld")])
 
@@ -3063,32 +3067,32 @@ class TenNewShapeTests(unittest.TestCase):
 
     def test_repair_maps_an_old_link_through_the_new_page(self):
         self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
-        self.assertEqual(rr.ten_repair_episode(
+        self.assertEqual(ripper.sites.ten_repair_episode(
             "https://10play.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs"),
             "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261202mopye")
 
     def test_repair_still_uses_an_old_shape_link_when_the_page_has_one(self):
         self._pages({"https://10.com.au/big-brother/episodes/season-2026":
                      r'{\"link\":\"/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs\"}'})
-        self.assertEqual(rr.ten_repair_episode(
+        self.assertEqual(ripper.sites.ten_repair_episode(
             "https://10play.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs"),
             "https://10.com.au/big-brother/episodes/season-2026/episode-33/tpv261202kvqrs")
 
     def test_repair_gives_up_when_the_page_has_no_such_episode(self):
         self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
-        self.assertIsNone(rr.ten_repair_episode(
+        self.assertIsNone(ripper.sites.ten_repair_episode(
             "https://10.com.au/big-brother/episodes/season-2026/episode-99/tpv999999zzzzz"))
 
     def test_show_seasons_come_from_the_season_picker_data(self):
         self._pages({"https://10.com.au/api/shows/big-brother": "",
                      "https://10.com.au/big-brother": SHOW_PAGE})
-        self.assertEqual(rr.ten_show_seasons("big-brother"),
+        self.assertEqual(ripper.sites.ten_show_seasons("big-brother"),
                          ["https://10.com.au/big-brother/episodes/season-2026",
                           "https://10.com.au/big-brother/episodes/season-2025"])
 
     def test_season_episodes_list_new_shape_addresses(self):
         self._pages({"https://10.com.au/big-brother/episodes/season-2026": SEASON_PAGE})
-        self.assertEqual(rr.ten_season_episodes("https://10.com.au/big-brother/episodes/season-2026"),
+        self.assertEqual(ripper.sites.ten_season_episodes("https://10.com.au/big-brother/episodes/season-2026"),
                          [("Ep.37", "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261207hralg"),
                           ("Ep.33", "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261202mopye")])
 
@@ -3099,7 +3103,7 @@ class TenNewShapeTests(unittest.TestCase):
             called.append(url)
             return SEASON_PAGE
         with mock.patch.object(rr, "_http_text", fake):
-            self.assertEqual(rr.ten_season_episodes(
+            self.assertEqual(ripper.sites.ten_season_episodes(
                 "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261207hralg"), [])
             self.assertEqual(called, [])
 
@@ -3682,7 +3686,7 @@ class NZSiteTests(unittest.TestCase):
 
     def test_harvest_reads_firefox_localstorage(self):
         import sqlite3
-        saved_profiles, saved_load, saved_save = rr.firefox_profiles, rr._load_json, rr._save_json
+        saved_profiles, saved_load, saved_save = ripper.sites.firefox_profiles, rr._load_json, rr._save_json
         self.addCleanup(setattr, rr, "firefox_profiles", saved_profiles)
         self.addCleanup(setattr, rr, "_load_json", saved_load)
         self.addCleanup(setattr, rr, "_save_json", saved_save)
@@ -3703,7 +3707,7 @@ class NZSiteTests(unittest.TestCase):
                         ("nz.co.tvnz.www.:https:443", "contactID", "contact-123"))
             con.commit()
             con.close()
-            rr.firefox_profiles = lambda root=None: [prof]
+            ripper.sites.firefox_profiles = lambda root=None: [prof]
             self.assertTrue(rr.tvnz_harvest_firefox())
         path = written.get(rr.TVNZ_TOKEN_FILE) or {}
         self.assertEqual(path.get("accessToken"), at)
@@ -3716,7 +3720,7 @@ class NZSiteTests(unittest.TestCase):
             con.execute("CREATE TABLE webappsstore2 (originAttributes, originKey, scope, key, value)")
             con.commit()
             con.close()
-            rr.firefox_profiles = lambda root=None: [prof]
+            ripper.sites.firefox_profiles = lambda root=None: [prof]
             self.assertFalse(rr.tvnz_harvest_firefox())
 
     # -- the ThreeNow play data ----------------------------------------------
@@ -3734,7 +3738,7 @@ class NZSiteTests(unittest.TestCase):
                              "kind": "captions"}]}
 
     def test_threenow_resolve_builds_the_protected_route(self):
-        saved_api, saved_open = rr._api_json, ripper.net.open_site
+        saved_api, saved_open = ripper.sites._api_json, ripper.net.open_site
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         calls = []
@@ -3744,7 +3748,7 @@ class NZSiteTests(unittest.TestCase):
             if "fullscreen.nz" in url:
                 return self.fullscreen_fixture()
             return self.brightcove_fixture()
-        rr._api_json = fake_api
+        ripper.sites._api_json = fake_api
 
         class FakeRead:
             def __init__(self, body):
@@ -3779,13 +3783,13 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["text_tracks"][0]["src"], "https://manifest.prod.boltdns.net/en.vtt")
 
     def test_threenow_resolve_takes_m_style_video_ids(self):
-        saved_api, saved_open = rr._api_json, ripper.net.open_site
+        saved_api, saved_open = ripper.sites._api_json, ripper.net.open_site
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         catalogue = {"name": "7 Days", "seasons": [{"seasonNumber": 19, "episodes": [
             {"videoId": "M112814-671", "externalMediaId": "6407856819999", "name": "Episode 19",
              "episode": 19, "showTitle": "7 Days", "expiryDate": "2029-01-01T00:00:00Z"}]}]}
-        rr._api_json = lambda url, headers=None, timeout=15: catalogue if "/shows/" in url \
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: catalogue if "/shows/" in url \
             else self.brightcove_fixture()
 
         class FakeRead:
@@ -3810,9 +3814,9 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["source"]["src"], "https://manifest.prod.boltdns.net/x/manifest.mpd")
 
     def test_threenow_resolve_words_a_gone_episode(self):
-        saved_api = rr._api_json
+        saved_api = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved_api)
-        rr._api_json = lambda url, headers=None, timeout=15: {"seasons": []}
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"seasons": []}
         with self.assertRaises(rr.NZError) as ctx:
             rr.threenow_resolve(
                 "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
@@ -3821,7 +3825,7 @@ class NZSiteTests(unittest.TestCase):
     # -- the TVNZ+ play chain -------------------------------------------------
     def fake_tvnz_chain(self, authorize_body=None):
         """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
-        saved_post, saved_open, saved_api = rr._tvnz_post, ripper.net.open_site, rr._api_json
+        saved_post, saved_open, saved_api = rr._tvnz_post, ripper.net.open_site, ripper.sites._api_json
         saved_hf, saved_hc = rr.tvnz_harvest_firefox, rr.tvnz_harvest_chromium
         self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
         self.addCleanup(setattr, ripper.net, "open_site", saved_open)
@@ -3853,7 +3857,7 @@ class NZSiteTests(unittest.TestCase):
         rr._tvnz_post = fake_post
         ripper.net.open_site = lambda req, timeout, *a, **kw: FakeJsonRead(json.dumps(
             {"access_token": "edge-token"}).encode())
-        rr._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {}}
         return state
 
     def test_tvnz_authorize_runs_the_whole_chain(self):
@@ -3940,10 +3944,10 @@ class NZSiteTests(unittest.TestCase):
         self.assertIn("run out", str(ctx.exception))
 
     def test_tvnz_resolve_uses_the_catalogue_for_names(self):
-        saved_api, saved_auth = rr._api_json, rr.tvnz_authorize
+        saved_api, saved_auth = ripper.sites._api_json, rr.tvnz_authorize
         self.addCleanup(setattr, rr, "_api_json", saved_api)
         self.addCleanup(setattr, rr, "tvnz_authorize", saved_auth)
-        rr._api_json = lambda url, headers=None, timeout=15: {"data": {
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {
             "lon": [{"n": "Flash"}], "lostl": [{"n": "Colin from Accounts"}],
             "snum": 1, "epnum": 1, "ed_dt": "2029-07-31T11:59:59Z"}}
         rr.tvnz_authorize = lambda cid, log=None: {
@@ -3960,7 +3964,7 @@ class NZSiteTests(unittest.TestCase):
 
     # -- the show listings ----------------------------------------------------
     def test_tvnz_show_listing_pages_through_and_skips_expired(self):
-        saved_api = rr._api_json
+        saved_api = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved_api)
 
         def fake_api(url, headers=None, timeout=15):
@@ -3975,15 +3979,15 @@ class NZSiteTests(unittest.TestCase):
                     {"nu": "ep-old", "lon": [{"n": "Old"}], "snum": 1, "epnum": 2,
                      "ed_dt": "2020-01-01T00:00:00Z"}]}
             return {"data": []}
-        rr._api_json = fake_api
+        ripper.sites._api_json = fake_api
         entries = rr.tvnz_show_episodes("colin-from-accounts")
         self.assertEqual(entries, [
             ("S01E01 - One", "https://www.tvnz.co.nz/player/tvepisode/ep-1", "1", "1")])
 
     def test_threenow_show_listing(self):
-        saved_api = rr._api_json
+        saved_api = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", saved_api)
-        rr._api_json = lambda url, headers=None, timeout=15: self.fullscreen_fixture()
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: self.fullscreen_fixture()
         entries = rr.threenow_show_episodes("179659", "the-blame")
         self.assertEqual(entries, [(
             "S01E01 - Episode 1",
@@ -4064,11 +4068,11 @@ class NZSiteTests(unittest.TestCase):
                 "licenseUrl": "https://go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense"
                               "?service=tvnz&version=1.0&ptoken=abc",
                 "edgeToken": "ET"}
-        saved = (rr.tvnz_authorize, rr._api_json)
+        saved = (rr.tvnz_authorize, ripper.sites._api_json)
         self.addCleanup(setattr, rr, "tvnz_authorize", saved[0])
         self.addCleanup(setattr, rr, "_api_json", saved[1])
         rr.tvnz_authorize = lambda content_id, log=None: play
-        rr._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {}}
         rec = rr.tvnz_resolve("https://www.tvnz.co.nz/player/tvepisode/taskmaster-nz-1")
         self.assertEqual(rec["licence_headers"], {"Authorization": "Bearer ET"})
         # the manifest and the licence host it learned both ride the NZ connection
@@ -5188,14 +5192,14 @@ class TestChromiumSignins(unittest.TestCase):
         return b"\x00\x00\x00\x00" + len(batch).to_bytes(2, "little") + b"\x01" + bytes(batch)
 
     def test_varint(self):
-        self.assertEqual(rr._varint(b"\x00", 0), (0, 1))
-        self.assertEqual(rr._varint(b"\xc6\x01", 0), (198, 2))
-        self.assertEqual(rr._varint(b"\x80\x80\x01", 0), (16384, 3))
+        self.assertEqual(ripper.sites._varint(b"\x00", 0), (0, 1))
+        self.assertEqual(ripper.sites._varint(b"\xc6\x01", 0), (198, 2))
+        self.assertEqual(ripper.sites._varint(b"\x80\x80\x01", 0), (16384, 3))
 
     def test_snappy_literals_and_back_copies(self):
-        self.assertEqual(rr._snappy_decompress(b"\x04\x0cABCD"), b"ABCD")
-        self.assertEqual(rr._snappy_decompress(b"\x08\x04AB\x09\x02"), b"ABABABAB")
-        self.assertEqual(rr._snappy_decompress(b"\xc6\x01\xf0E" + b"x" * 70), b"x" * 70)
+        self.assertEqual(ripper.sites._snappy_decompress(b"\x04\x0cABCD"), b"ABCD")
+        self.assertEqual(ripper.sites._snappy_decompress(b"\x08\x04AB\x09\x02"), b"ABABABAB")
+        self.assertEqual(ripper.sites._snappy_decompress(b"\xc6\x01\xf0E" + b"x" * 70), b"x" * 70)
 
     def test_leveldb_log_holds_the_writebatch(self):
         key = b"_https://www.tvnz.co.nz\x00\x01" + "accessToken".encode("utf-16-le")
@@ -5205,7 +5209,7 @@ class TestChromiumSignins(unittest.TestCase):
             path = os.path.join(d, "000003.log")
             with open(path, "wb") as f:
                 f.write(self._log_bytes([(key, val)]))
-            self.assertEqual(rr._leveldb_log(path), [(key, val)])
+            self.assertEqual(ripper.sites._leveldb_log(path), [(key, val)])
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -5218,7 +5222,7 @@ class TestChromiumSignins(unittest.TestCase):
                    (key("deviceref"), b"\x01" + "dev-9".encode("utf-16-le")),
                    (b"_https://www.msn.com\x00\x01" + "theme".encode("utf-16-le"), b"\x01x")]
         root = tempfile.mkdtemp()
-        saved = (rr._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        saved = (ripper.sites._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
         self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
         self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
         self.addCleanup(setattr, rr, "_save_json", saved[2])
@@ -5226,7 +5230,7 @@ class TestChromiumSignins(unittest.TestCase):
         os.makedirs(leveldb)
         with open(os.path.join(leveldb, "000003.log"), "wb") as f:
             f.write(self._log_bytes(entries))
-        rr._chromium_roots = lambda: [("edge", root)]
+        ripper.sites._chromium_roots = lambda: [("edge", root)]
         rr.TVNZ_TOKEN_FILE = os.path.join(root, "tvnz-signin.json")
         wrote = {}
         rr._save_json = lambda path, data: wrote.setdefault(path, data)
@@ -5238,11 +5242,11 @@ class TestChromiumSignins(unittest.TestCase):
         self.assertIn("expiresAt", tokens)
 
     def test_tvnz_harvest_chromium_says_no_without_a_signin(self):
-        saved = (rr._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
+        saved = (ripper.sites._chromium_roots, rr.TVNZ_TOKEN_FILE, rr._save_json)
         self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
         self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
         self.addCleanup(setattr, rr, "_save_json", saved[2])
-        rr._chromium_roots = lambda: []
+        ripper.sites._chromium_roots = lambda: []
         rr.TVNZ_TOKEN_FILE = "x.json"
         wrote = []
         rr._save_json = lambda path, data: wrote.append(path)
@@ -5262,81 +5266,81 @@ class TestChromiumSignins(unittest.TestCase):
                 ("7plus.com.au", "bare"), ("example.com", "x")])
             con.commit()
             con.close()
-            exact = rr.chromium_cookie_names(prof, "7plus.com.au", exact=True)
+            exact = ripper.sites.chromium_cookie_names(prof, "7plus.com.au", exact=True)
             self.assertEqual(sorted(exact), ["bare", "glt_abc"])
-            full = rr.chromium_cookie_names(prof, "7plus.com.au")
+            full = ripper.sites.chromium_cookie_names(prof, "7plus.com.au")
             self.assertEqual(sorted(full), ["anon", "bare", "glt_abc"])
         finally:
             shutil.rmtree(prof, ignore_errors=True)
 
     def test_chromium_signin_verdicts(self):
-        saved = (rr.chromium_profiles, rr.chromium_cookie_names)
+        saved = (ripper.sites.chromium_profiles, ripper.sites.chromium_cookie_names)
         self.addCleanup(setattr, rr, "chromium_profiles", saved[0])
         self.addCleanup(setattr, rr, "chromium_cookie_names", saved[1])
-        rr.chromium_profiles = lambda browser: ["P1", "P2"]
-        rr.chromium_cookie_names = lambda profile, domain, exact=False: (
+        ripper.sites.chromium_profiles = lambda browser: ["P1", "P2"]
+        ripper.sites.chromium_cookie_names = lambda profile, domain, exact=False: (
             ["glt_x"] if profile == "P1" else [])
-        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "ready")
-        rr.chromium_cookie_names = lambda profile, domain, exact=False: ["lang"]
-        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "visited")
-        rr.chromium_cookie_names = lambda profile, domain, exact=False: []
-        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "no")
-        rr.chromium_profiles = lambda browser: []
-        self.assertEqual(rr.chromium_signin("edge", "7plus.com.au"), "noprofile")
+        self.assertEqual(ripper.sites.chromium_signin("edge", "7plus.com.au"), "ready")
+        ripper.sites.chromium_cookie_names = lambda profile, domain, exact=False: ["lang"]
+        self.assertEqual(ripper.sites.chromium_signin("edge", "7plus.com.au"), "visited")
+        ripper.sites.chromium_cookie_names = lambda profile, domain, exact=False: []
+        self.assertEqual(ripper.sites.chromium_signin("edge", "7plus.com.au"), "no")
+        ripper.sites.chromium_profiles = lambda browser: []
+        self.assertEqual(ripper.sites.chromium_signin("edge", "7plus.com.au"), "noprofile")
 
     def test_signin_browser_prefers_firefox_then_edge_then_chrome(self):
-        saved = (rr.firefox_state, rr.chromium_signin)
+        saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
         self.addCleanup(setattr, rr, "firefox_state", saved[0])
         self.addCleanup(setattr, rr, "chromium_signin", saved[1])
-        rr.firefox_state = lambda domain: "no"
-        rr.chromium_signin = lambda browser, domain: "ready" if browser == "chrome" else "no"
-        self.assertEqual(rr.signin_browser("sbs.com.au"), ("chrome", "ready"))
-        rr.firefox_state = lambda domain: "ready"
-        self.assertEqual(rr.signin_browser("sbs.com.au"), ("firefox", "ready"))
-        rr.firefox_state = lambda domain: "close_firefox"
-        rr.chromium_signin = lambda browser, domain: "no"
-        self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "close_firefox"))
+        ripper.sites.firefox_state = lambda domain: "no"
+        ripper.sites.chromium_signin = lambda browser, domain: "ready" if browser == "chrome" else "no"
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au"), ("chrome", "ready"))
+        ripper.sites.firefox_state = lambda domain: "ready"
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au"), ("firefox", "ready"))
+        ripper.sites.firefox_state = lambda domain: "close_firefox"
+        ripper.sites.chromium_signin = lambda browser, domain: "no"
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au"), (None, "close_firefox"))
 
     def test_signin_order_orders_the_browsers(self):
-        self.assertEqual(rr.signin_order(None), ("firefox", "edge", "chrome"))
-        self.assertEqual(rr.signin_order("Auto (Firefox first)"), ("firefox", "edge", "chrome"))
-        self.assertEqual(rr.signin_order("Firefox"), ("firefox", "edge", "chrome"))
-        self.assertEqual(rr.signin_order("Edge"), ("edge", "firefox", "chrome"))
-        self.assertEqual(rr.signin_order("Chrome"), ("chrome", "firefox", "edge"))
-        self.assertEqual(rr.signin_order("Nonsense"), ("firefox", "edge", "chrome"))
+        self.assertEqual(ripper.sites.signin_order(None), ("firefox", "edge", "chrome"))
+        self.assertEqual(ripper.sites.signin_order("Auto (Firefox first)"), ("firefox", "edge", "chrome"))
+        self.assertEqual(ripper.sites.signin_order("Firefox"), ("firefox", "edge", "chrome"))
+        self.assertEqual(ripper.sites.signin_order("Edge"), ("edge", "firefox", "chrome"))
+        self.assertEqual(ripper.sites.signin_order("Chrome"), ("chrome", "firefox", "edge"))
+        self.assertEqual(ripper.sites.signin_order("Nonsense"), ("firefox", "edge", "chrome"))
 
     def test_the_signin_browser_setting_is_a_known_choice(self):
-        self.assertIn(rr.DEFAULTS["signin_browser"], rr.SIGNIN_BROWSER_CHOICES)
+        self.assertIn(rr.DEFAULTS["signin_browser"], ripper.sites.SIGNIN_BROWSER_CHOICES)
 
     def test_a_preferred_browser_is_asked_first_and_alone_when_it_wins(self):
-        saved = (rr.firefox_state, rr.chromium_signin)
+        saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
         self.addCleanup(setattr, rr, "firefox_state", saved[0])
         self.addCleanup(setattr, rr, "chromium_signin", saved[1])
         seen = []
-        rr.firefox_state = lambda domain: seen.append("firefox") or "no"
-        rr.chromium_signin = lambda browser, domain: seen.append(browser) or (
+        ripper.sites.firefox_state = lambda domain: seen.append("firefox") or "no"
+        ripper.sites.chromium_signin = lambda browser, domain: seen.append(browser) or (
             "ready" if browser == "edge" else "no")
-        self.assertEqual(rr.signin_browser("sbs.com.au", "Edge"), ("edge", "ready"))
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au", "Edge"), ("edge", "ready"))
         self.assertEqual(seen, ["edge"])
 
     def test_an_unsigned_preferred_browser_falls_back_to_the_others(self):
-        saved = (rr.firefox_state, rr.chromium_signin)
+        saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
         self.addCleanup(setattr, rr, "firefox_state", saved[0])
         self.addCleanup(setattr, rr, "chromium_signin", saved[1])
         seen = []
-        rr.firefox_state = lambda domain: seen.append("firefox") or "ready"
-        rr.chromium_signin = lambda browser, domain: seen.append(browser) or "no"
-        self.assertEqual(rr.signin_browser("sbs.com.au", "Chrome"), ("firefox", "ready"))
+        ripper.sites.firefox_state = lambda domain: seen.append("firefox") or "ready"
+        ripper.sites.chromium_signin = lambda browser, domain: seen.append(browser) or "no"
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au", "Chrome"), ("firefox", "ready"))
         self.assertEqual(seen, ["chrome", "firefox"])
 
     def test_the_first_browser_state_is_what_none_reports(self):
-        saved = (rr.firefox_state, rr.chromium_signin)
+        saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
         self.addCleanup(setattr, rr, "firefox_state", saved[0])
         self.addCleanup(setattr, rr, "chromium_signin", saved[1])
-        rr.firefox_state = lambda domain: "no"
-        rr.chromium_signin = lambda browser, domain: "no"
-        self.assertEqual(rr.signin_browser("sbs.com.au", "Chrome"), (None, "no"))
-        self.assertEqual(rr.signin_browser("sbs.com.au"), (None, "no"))
+        ripper.sites.firefox_state = lambda domain: "no"
+        ripper.sites.chromium_signin = lambda browser, domain: "no"
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au", "Chrome"), (None, "no"))
+        self.assertEqual(ripper.sites.signin_browser("sbs.com.au"), (None, "no"))
 
 
 class FriendlyErrorTests(unittest.TestCase):
@@ -6653,13 +6657,13 @@ class ThreenowHopTests(unittest.TestCase):
                                                  {"license_url": LICENCE}}}],
                     "text_tracks": []}
 
-        real_api, real_site = rr._api_json, ripper.net.open_site
-        rr._api_json, ripper.net.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
+        real_api, real_site = ripper.sites._api_json, ripper.net.open_site
+        ripper.sites._api_json, ripper.net.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
         try:
             out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                       "mac_sh_61183/v16", log=lambda t: None)
         finally:
-            rr._api_json, ripper.net.open_site = real_api, real_site
+            ripper.sites._api_json, ripper.net.open_site = real_api, real_site
         self.assertIn("[v5]", out["fname"])
         self.assertEqual(out["info"]["episode_number"], 5)
         self.assertTrue(played.get("mid5"))
@@ -6676,9 +6680,9 @@ class ThreeNowHopGateTests(unittest.TestCase):
              "episode": n, "showTitle": "7 Days"} for n in range(1, 20)]}]}
 
     def _route(self, fake_api):
-        real = rr._api_json
+        real = ripper.sites._api_json
         self.addCleanup(setattr, rr, "_api_json", real)
-        rr._api_json = fake_api
+        ripper.sites._api_json = fake_api
 
     def test_a_non_4xx_read_failure_does_not_hop(self):
         catalog = self._catalog()
@@ -6814,14 +6818,14 @@ class NudgesTests(unittest.TestCase):
         self.assertEqual(rr.tvnz_signin_expires_text(), "")
 
     def test_the_checkup_tells_you_to_refresh_when_its_soon(self):
-        real_sites, real_state = rr.SIGNIN_SITES, rr.signin_state
-        rr.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
-        rr.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
+        real_sites, real_state = ripper.sites.SIGNIN_SITES, ripper.sites.signin_state
+        ripper.sites.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
+        ripper.sites.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
         rr._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
         try:
             states = rr.checkup_signins()
         finally:
-            rr.SIGNIN_SITES, rr.signin_state = real_sites, real_state
+            ripper.sites.SIGNIN_SITES, ripper.sites.signin_state = real_sites, real_state
         self.assertTrue(any("runs out in about 1 h - sign in again to refresh it" in s
                             for s in states), states)
 
@@ -7101,8 +7105,8 @@ class CheckupTests(unittest.TestCase):
         self._patch("subprocess", SimpleNamespace(run=lambda a, **kw: SimpleNamespace(
             returncode=0, stdout="1.2.3 (2026-12-01)", stderr="")))
         self._patch("tools.tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
-        self._patch("signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
-        self._patch("saved_login_usable", lambda site, log=None: True)
+        self._patch("sites.signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
+        self._patch("sites.saved_login_usable", lambda site, log=None: True)
         self._patch("site_status", lambda target: ("fine", "answers quick"))
         self._patch("nz_connection_test",
                     lambda proxy=None: "The NZ connection works: 1.2.3.4 answers from New Zealand. "
@@ -7252,13 +7256,13 @@ class WatchAirTests(unittest.TestCase):
                 {"videoId": "v2", "airedDate": "2026-12-05T20:00:00+13:00"},
                 {"videoId": "v3", "availableDate": "not-a-date"},
                 {"videoId": "v4"}, {}]}]}
-        self._patch("_api_json", fake_api)
+        self._patch("sites._api_json", fake_api)
         self.assertEqual(rr.threenow_air_dates("179659"),
                          {"v1": "2026-12-20", "v2": "2026-12-05"})
 
         def dead(url, headers=None, timeout=15):
             raise urllib.error.URLError("no connection")
-        self._patch("_api_json", dead)
+        self._patch("sites._api_json", dead)
         self.assertEqual(rr.threenow_air_dates("179659"), {})  # failed read: yesterday's behavior
 
     def test_dates_and_notes_read_plainly(self):
@@ -7506,7 +7510,7 @@ class SiteStatusTests(unittest.TestCase):
 
     def test_every_supported_service_has_a_row(self):
         names = [t[0] for t in rr.STATUS_TARGETS]
-        for label, _, _ in rr.SIGNIN_SITES:
+        for label, _, _ in ripper.sites.SIGNIN_SITES:
             self.assertIn(label, names)
         self.assertIn("ThreeNow", names)
         self.assertEqual(len(names), len(set(names)))
@@ -7525,7 +7529,7 @@ class SigninStateTests(unittest.TestCase):
         rr.tvnz_signin_state = lambda: asked.append("state") or "idle"
         rr.tvnz_harvest_firefox = lambda log: asked.append("firefox") or {"token": "t"}
         rr.tvnz_harvest_chromium = lambda log: asked.append("chrome")
-        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
+        self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
         self.assertEqual(asked, ["state", "firefox"])  # firefox's tokens win, chrome never asked
 
     def test_tvnz_without_tokens_anywhere(self):
@@ -7536,19 +7540,19 @@ class SigninStateTests(unittest.TestCase):
         rr.tvnz_signin_state = lambda: "idle"
         rr.tvnz_harvest_firefox = lambda log: None
         rr.tvnz_harvest_chromium = lambda log: None
-        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "no"))
+        self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "no"))
         rr.tvnz_signin_state = lambda: "ready"  # tokens saved by an earlier harvest still count
-        self.assertEqual(rr.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
+        self.assertEqual(ripper.sites.signin_state("tvnz.co.nz"), ("tvnz", "ready"))
 
     def test_other_sites_go_through_the_browser_order(self):
-        saved = rr.signin_browser
+        saved = ripper.sites.signin_browser
         self.addCleanup(setattr, rr, "signin_browser", saved)
-        rr._FF_CACHE["sbs.com.au"] = (time.time(), "stale")
+        ripper.sites._FF_CACHE["sbs.com.au"] = (time.time(), "stale")
         seen = []
-        rr.signin_browser = lambda domain, pref=None: seen.append((domain, pref)) or ("edge", "ready")
-        self.assertEqual(rr.signin_state("sbs.com.au", "Edge"), ("edge", "ready"))
+        ripper.sites.signin_browser = lambda domain, pref=None: seen.append((domain, pref)) or ("edge", "ready")
+        self.assertEqual(ripper.sites.signin_state("sbs.com.au", "Edge"), ("edge", "ready"))
         self.assertEqual(seen, [("sbs.com.au", "Edge")])
-        self.assertNotIn("sbs.com.au", rr._FF_CACHE)  # a stale cached verdict is dropped first
+        self.assertNotIn("sbs.com.au", ripper.sites._FF_CACHE)  # a stale cached verdict is dropped first
 
 
 if __name__ == "__main__":
