@@ -338,13 +338,13 @@ class HexOrB64Tests(unittest.TestCase):
 
 class BuildAssetTests(unittest.TestCase):
     def test_version_resource_matches_app_version(self):
-        text = rr._version_resource()
+        text = ripper.tools._version_resource()
         self.assertIn(rr.VERSION, text)
         m = re.search(r"filevers=\(([^)]*)\)", text)
         self.assertEqual(len(m.group(1).split(",")), 4)
 
     def test_ico_structure(self):
-        data = rr._icon_ico(sizes=(16, 32))
+        data = ripper.tools._icon_ico(sizes=(16, 32))
         self.assertEqual(struct.unpack("<HHH", data[:6]), (0, 1, 2))
         off = 6
         for s in (16, 32):
@@ -357,7 +357,7 @@ class BuildAssetTests(unittest.TestCase):
             off += 16
 
     def test_crown_is_actually_drawn(self):
-        data = rr._icon_ico(sizes=(32,))
+        data = ripper.tools._icon_ico(sizes=(32,))
         size = struct.unpack("<I", data[14:18])[0]
         px = data[22 + 40:22 + size]
 
@@ -465,7 +465,7 @@ class SecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             z = self.make_zip([("a/b.txt", "hello"), ("c.txt", "world")], d)
             dest = os.path.join(d, "out")
-            rr.extract_zip_safe(z, dest)
+            ripper.tools.extract_zip_safe(z, dest)
             self.assertEqual(open(os.path.join(dest, "a", "b.txt"), encoding="utf-8").read(), "hello")
             self.assertEqual(open(os.path.join(dest, "c.txt"), encoding="utf-8").read(), "world")
 
@@ -475,45 +475,45 @@ class SecurityTests(unittest.TestCase):
                         ("/abs.txt", "x")):
                 z = self.make_zip([bad], d)
                 with self.assertRaises(RuntimeError, msg=bad):
-                    rr.extract_zip_safe(z, os.path.join(d, "out"))
+                    ripper.tools.extract_zip_safe(z, os.path.join(d, "out"))
                 self.assertFalse(os.path.exists(os.path.join(d, "evil.txt")))
 
     def test_extract_zip_safe_rejects_zip_bombs_by_declared_size(self):
         with tempfile.TemporaryDirectory() as d:
             z = self.make_zip([("big.txt", "x" * 100)], d)
             with self.assertRaises(RuntimeError):
-                rr.extract_zip_safe(z, os.path.join(d, "out"), max_total=10)
+                ripper.tools.extract_zip_safe(z, os.path.join(d, "out"), max_total=10)
 
     def test_zip_member_parts_shared_traversal_check(self):
         """The one traversal check the updater, the plugin installer and extract_zip_safe
         all share: safe members come back as their path parts, escape attempts as None."""
-        self.assertEqual(rr.zip_member_parts("a/b.txt"), ["a", "b.txt"])
-        self.assertEqual(rr.zip_member_parts("a\\b\\c.txt"), ["a", "b", "c.txt"])
-        self.assertEqual(rr.zip_member_parts("./a/./b.txt"), ["a", "b.txt"])
-        self.assertIsNone(rr.zip_member_parts("../evil.txt"))
-        self.assertIsNone(rr.zip_member_parts("a/../../evil.txt"))
-        self.assertIsNone(rr.zip_member_parts("a/../b.txt"))  # .. is rejected before normalizing
-        self.assertIsNone(rr.zip_member_parts("C:/evil.txt"))
-        self.assertIsNone(rr.zip_member_parts("/abs.txt"))
-        self.assertIsNone(rr.zip_member_parts(""))
+        self.assertEqual(ripper.tools.zip_member_parts("a/b.txt"), ["a", "b.txt"])
+        self.assertEqual(ripper.tools.zip_member_parts("a\\b\\c.txt"), ["a", "b", "c.txt"])
+        self.assertEqual(ripper.tools.zip_member_parts("./a/./b.txt"), ["a", "b.txt"])
+        self.assertIsNone(ripper.tools.zip_member_parts("../evil.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("a/../../evil.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("a/../b.txt"))  # .. is rejected before normalizing
+        self.assertIsNone(ripper.tools.zip_member_parts("C:/evil.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("/abs.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts(""))
 
     def test_checksum_from_sumfile(self):
         h = "a" * 64
-        self.assertEqual(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "%s  x.zip\n" % h), h)
-        self.assertEqual(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "%s *x.zip" % h.upper()), h)
-        self.assertEqual(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: h), h)
-        self.assertIsNone(rr.checksum_from_sumfile("u", "other.zip", fetcher=lambda u, timeout=30: "%s  x.zip\n" % h))
-        self.assertIsNone(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "nothex  x.zip\n"))
-        self.assertIsNone(rr.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: (_ for _ in ()).throw(OSError())))
+        self.assertEqual(ripper.tools.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "%s  x.zip\n" % h), h)
+        self.assertEqual(ripper.tools.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "%s *x.zip" % h.upper()), h)
+        self.assertEqual(ripper.tools.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: h), h)
+        self.assertIsNone(ripper.tools.checksum_from_sumfile("u", "other.zip", fetcher=lambda u, timeout=30: "%s  x.zip\n" % h))
+        self.assertIsNone(ripper.tools.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: "nothex  x.zip\n"))
+        self.assertIsNone(ripper.tools.checksum_from_sumfile("u", "x.zip", fetcher=lambda u, timeout=30: (_ for _ in ()).throw(OSError())))
 
     def test_sha_check(self):
-        self.assertTrue(rr._sha_check("a" * 64, "a" * 64, "thing"))
+        self.assertTrue(ripper.tools._sha_check("a" * 64, "a" * 64, "thing"))
         with self.assertRaises(RuntimeError):
-            rr._sha_check("a" * 64, "b" * 64, "thing")
-        self.assertFalse(rr._sha_check("a" * 64, "b" * 64, "thing", strict=False))
+            ripper.tools._sha_check("a" * 64, "b" * 64, "thing")
+        self.assertFalse(ripper.tools._sha_check("a" * 64, "b" * 64, "thing", strict=False))
 
     def test_pins_files_are_well_formed(self):
-        for pins in (rr._PYINSTALLER_PINS, rr._PYWIDEVINE_PINS):
+        for pins in (ripper.tools._PYINSTALLER_PINS, rr._PYWIDEVINE_PINS):
             for line in pins.strip().splitlines():
                 if line.startswith("--hash="):
                     self.assertRegex(line, r"^--hash=sha256:[0-9a-f]{64}$")
@@ -521,7 +521,7 @@ class SecurityTests(unittest.TestCase):
                     self.assertRegex(line, r"^[\w.-]+==[\d.]+(?: --hash=sha256:[0-9a-f]{64})+$")
         self.assertIn("pywidevine==1.9.0", rr._PYWIDEVINE_PINS)
         self.assertIn("construct==2.8.8", rr._PYWIDEVINE_PINS)
-        self.assertRegex(rr.SEVENZIP_SHA256, r"^[0-9a-f]{64}$")
+        self.assertRegex(ripper.tools.SEVENZIP_SHA256, r"^[0-9a-f]{64}$")
 
     def test_defender_exclusion_is_gone(self):
         self.assertFalse(hasattr(rr, "defender_exclusion_command"))
@@ -605,10 +605,10 @@ class EngineDownloadTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.ENGINE_DIR, rr.ENGINE_DOWNLOADS, ripper.net.fetch, rr.sha256_of)
+        self.saved = (rr.ENGINE_DIR, ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch, ripper.tools.sha256_of)
         rr.ENGINE_DIR = self.tmp
         self.fetched = []
-        for name, val in zip(("ENGINE_DIR", "ENGINE_DOWNLOADS", "net.fetch", "sha256_of"), self.saved):
+        for name, val in zip(("ENGINE_DIR", "tools.ENGINE_DOWNLOADS", "net.fetch", "tools.sha256_of"), self.saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
@@ -621,9 +621,9 @@ class EngineDownloadTests(unittest.TestCase):
 
     def test_missing_engine_is_downloaded_and_verified(self):
         data = b"MZ engine bytes"
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", hashlib.sha256(data).hexdigest())}
-        ripper.net.fetch, rr.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
-        got = rr.ensure_engines(lambda t: None)
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", hashlib.sha256(data).hexdigest())}
+        ripper.net.fetch, ripper.tools.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
+        got = ripper.tools.ensure_engines(lambda t: None)
         self.assertEqual(got, ["yt-dlp-modified.exe"])
         self.assertEqual(self.fetched, ["https://x/e.exe"])
         with open(os.path.join(self.tmp, "yt-dlp-modified.exe"), "rb") as f:
@@ -631,18 +631,18 @@ class EngineDownloadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe.download")))
 
     def test_checksum_mismatch_deletes_the_file_and_fails(self):
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
-        ripper.net.fetch, rr.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
+        ripper.net.fetch, ripper.tools.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
         with self.assertRaises(RuntimeError) as cm:
-            rr.ensure_engines(lambda t: None)
+            ripper.tools.ensure_engines(lambda t: None)
         self.assertIn("doesn't match the pinned checksum", str(cm.exception))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "yt-dlp-modified.exe.download")))
 
     def test_empty_url_means_supply_by_hand(self):
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
         notes = []
-        got = rr.ensure_engines(notes.append)
+        got = ripper.tools.ensure_engines(notes.append)
         self.assertEqual(got, [])
         self.assertEqual(self.fetched, [])
         self.assertTrue(any("by hand" in n for n in notes))
@@ -650,8 +650,8 @@ class EngineDownloadTests(unittest.TestCase):
     def test_an_engine_already_on_disk_is_not_downloaded_again(self):
         with open(os.path.join(self.tmp, "yt-dlp-modified.exe"), "wb") as f:
             f.write(b"already here")
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
-        got = rr.ensure_engines(lambda t: None)
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
+        got = ripper.tools.ensure_engines(lambda t: None)
         self.assertEqual(got, [])
         self.assertEqual(self.fetched, [])
 
@@ -910,7 +910,7 @@ class OpenUrlTests(unittest.TestCase):
             raise self.ERROR
 
     def run_open(self, winreg=None, firefox=None, popen=None, url="https://example.com/bug", is_win=True):
-        """Drive rr.open_url with a fake registry, Firefox and process spawner."""
+        """Drive ripper.tools.open_url with a fake registry, Firefox and process spawner."""
         popen_calls = []
 
         def default_popen(*a, **k):
@@ -944,7 +944,7 @@ class OpenUrlTests(unittest.TestCase):
                 return real_import(name, *a, **k)
             builtins.__import__ = fake_import
             self.addCleanup(setattr, builtins, "__import__", real_import)
-        return rr.open_url(url), popen_calls
+        return ripper.tools.open_url(url), popen_calls
 
     def test_uses_the_registered_default_browser_with_the_url(self):
         ok, calls = self.run_open(winreg=self._FakeWinreg())
@@ -2000,10 +2000,12 @@ class DiagnoseLoginTests(unittest.TestCase):
         swallows callback errors, so the Diagnose button silently did nothing."""
         import types
         calls = []
-        for attr in ("saved_login_usable", "tool_path", "diagnose"):
-            self.addCleanup(setattr, rr, attr, getattr(rr, attr))
+        for attr in ("saved_login_usable", "tools.tool_path", "diagnose"):
+            mod, _, nm = attr.rpartition(".")
+            obj = getattr(ripper, mod) if mod else rr
+            self.addCleanup(setattr, obj, nm, getattr(obj, nm))
         self.addCleanup(setattr, rr.simpledialog, "askstring", rr.simpledialog.askstring)
-        rr.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
+        ripper.tools.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
         rr.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
         rr.simpledialog.askstring = lambda *a, **kw: "https://10.com.au/tv-shows/x"
         rr.diagnose = lambda *a, **kw: "C:\\report.zip"
@@ -2263,7 +2265,7 @@ class InstallSelfCheckTests(unittest.TestCase):
         self.ship("bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py", "x = 1")
         self.engines_file = os.path.join(self.base, "engines.json")
         with open(self.engines_file, "w", encoding="utf-8") as f:
-            json.dump(rr.DEFAULT_ENGINES, f)
+            json.dump(ripper.tools.DEFAULT_ENGINES, f)
 
     def ship(self, rel, text):
         p = os.path.join(self.base, *rel.split("/"))
@@ -2290,7 +2292,7 @@ class InstallSelfCheckTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.path("queue.json.broken")))
         self.assertFalse(os.path.exists(self.path("settings.json")))
         with open(self.engines_file, encoding="utf-8") as f:
-            self.assertEqual(json.load(f), rr.DEFAULT_ENGINES)
+            self.assertEqual(json.load(f), ripper.tools.DEFAULT_ENGINES)
         self.assertEqual(sum("didn't parse" in n for n in notes), 3)
 
     def test_zero_byte_tool_stub_is_deleted(self):
@@ -2329,11 +2331,11 @@ class InstallSelfCheckTests(unittest.TestCase):
             with open(dest, "wb") as f:
                 f.write(data)
 
-        saved = (rr.ENGINE_DOWNLOADS, ripper.net.fetch)
-        for name, val in zip(("ENGINE_DOWNLOADS", "net.fetch"), saved):
+        saved = (ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch)
+        for name, val in zip(("tools.ENGINE_DOWNLOADS", "net.fetch"), saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://example/modified.exe",
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://example/modified.exe",
                                                        hashlib.sha256(data).hexdigest())}
         ripper.net.fetch = fake_fetch
         notes = []
@@ -2344,11 +2346,11 @@ class InstallSelfCheckTests(unittest.TestCase):
 
     def test_missing_engine_without_a_url_only_gets_a_note(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
-        saved = (rr.ENGINE_DOWNLOADS, ripper.net.fetch)
-        for name, val in zip(("ENGINE_DOWNLOADS", "net.fetch"), saved):
+        saved = (ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch)
+        for name, val in zip(("tools.ENGINE_DOWNLOADS", "net.fetch"), saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
-        rr.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
+        ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
         fetched = []
 
         def fake_fetch(url, dest, log):
@@ -2514,9 +2516,9 @@ class UpdateChecksumTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.APP_UPDATE_DIR, ripper.net.fetch, rr.checksum_from_sumfile)
+        self.saved = (rr.APP_UPDATE_DIR, ripper.net.fetch, ripper.tools.checksum_from_sumfile)
         rr.APP_UPDATE_DIR = self.tmp
-        for name, val in zip(("APP_UPDATE_DIR", "net.fetch", "checksum_from_sumfile"), self.saved):
+        for name, val in zip(("APP_UPDATE_DIR", "net.fetch", "tools.checksum_from_sumfile"), self.saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
@@ -2529,7 +2531,7 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        ripper.net.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.net.fetch, ripper.tools.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
             rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
                                   lambda t: None)
@@ -2540,7 +2542,7 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        ripper.net.fetch, rr.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.net.fetch, ripper.tools.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
             rr.prepare_app_update({"zip": "https://example/RoyalRipper-v9.9.9.zip", "version": "9.9.9",
                                    "prerelease": True}, lambda t: None)
@@ -2551,7 +2553,7 @@ class UpdateChecksumTests(unittest.TestCase):
             self._zip(dest)
 
         ripper.net.fetch = fetch
-        rr.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
+        ripper.tools.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
             open(os.path.join(self.tmp, "release.zip"), "rb").read()).hexdigest()
         notes = []
         script = rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
@@ -2560,21 +2562,21 @@ class UpdateChecksumTests(unittest.TestCase):
         self.assertTrue(any("SHA-256 verified" in n for n in notes))
 
     def test_verify_download_warns_when_no_checksum_is_published(self):
-        rr.checksum_from_sumfile = lambda *a, **k: None
+        ripper.tools.checksum_from_sumfile = lambda *a, **k: None
         path = os.path.join(self.tmp, "tool.exe")
         with open(path, "wb") as f:
             f.write(b"tool")
         notes = []
-        rr.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", notes.append, "yt-dlp")
+        ripper.tools.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", notes.append, "yt-dlp")
         self.assertTrue(any("WARNING" in n and "no checksum file" in n for n in notes))
 
     def test_verify_download_fails_on_a_mismatch(self):
-        rr.checksum_from_sumfile = lambda *a, **k: "f" * 64
+        ripper.tools.checksum_from_sumfile = lambda *a, **k: "f" * 64
         path = os.path.join(self.tmp, "tool.exe")
         with open(path, "wb") as f:
             f.write(b"tool")
         with self.assertRaises(RuntimeError):
-            rr.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", lambda t: None, "yt-dlp")
+            ripper.tools.verify_download(path, "https://example/SHA2-256SUMS", "tool.exe", lambda t: None, "yt-dlp")
 
 
 class BetaUpdateTests(unittest.TestCase):
@@ -2699,8 +2701,8 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                               _set_proc=lambda p: setattr(app, "proc", p))
         app.ui = rr.App.ui.__get__(app)
         args = rr.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
-        saved_popen = rr.popen
-        rr.popen = lambda a, **k: FakeProc()
+        saved_popen = ripper.tools.popen
+        ripper.tools.popen = lambda a, **k: FakeProc()
         self.addCleanup(setattr, rr, "popen", saved_popen)
         code, errors = rr.App._run_ytdlp(app, args, "i1", {"mode": "Video", "quality": "Best"})
         self.assertEqual((code, errors), (0, 0))
@@ -2921,13 +2923,13 @@ class RetryAndVerifyTests(unittest.TestCase):
             self.assertFalse(rr.keeps_item_line(dropped), dropped)
 
     def test_verify_media_without_ffprobe_is_silent(self):
-        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
-        rr.tool_path = lambda name: None
+        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
+        ripper.tools.tool_path = lambda name: None
         self.assertEqual(rr.verify_media(["x.mp4", "y.mkv"]), [])
 
     def test_verify_media_flags_broken_and_missing_files(self):
-        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
-        rr.tool_path = lambda name: r"C:\definitely\not\here\ffprobe.exe"
+        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
+        ripper.tools.tool_path = lambda name: r"C:\definitely\not\here\ffprobe.exe"
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "broken.mkv")
             with open(p, "wb") as f:
@@ -2938,7 +2940,7 @@ class RetryAndVerifyTests(unittest.TestCase):
         self.assertEqual([os.path.basename(b) for b in bad], ["broken.mkv", "gone.mp4"])
 
     def test_verify_media_passes_a_real_file(self):
-        ffmpeg = rr.tool_path("ffmpeg")
+        ffmpeg = ripper.tools.tool_path("ffmpeg")
         if not ffmpeg:
             self.skipTest("no local ffmpeg")
         with tempfile.TemporaryDirectory() as tmp:
@@ -2963,7 +2965,7 @@ class SidecarSrtTests(unittest.TestCase):
 
     def _mk_mp4(self, tmp, langs=("eng",)):
         """A tiny mp4 (testsrc + sine) with mov_text subtitle track(s), or skip."""
-        ffmpeg = rr.tool_path("ffmpeg")
+        ffmpeg = ripper.tools.tool_path("ffmpeg")
         if not ffmpeg:
             self.skipTest("no local ffmpeg")
         out = os.path.join(tmp, "Show S01E01 - Ep [abc123].mp4")
@@ -3016,9 +3018,9 @@ class SidecarSrtTests(unittest.TestCase):
     def test_no_sidecar_without_ffprobe(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._mk_mp4(tmp)
-            real = rr.tool_path
+            real = ripper.tools.tool_path
             self.addCleanup(setattr, rr, "tool_path", real)
-            rr.tool_path = lambda name, _real=real: None if name == "ffprobe" else _real(name)
+            ripper.tools.tool_path = lambda name, _real=real: None if name == "ffprobe" else _real(name)
             self.assertEqual(rr.write_srt_sidecars(p), 0)
 
     def test_two_same_language_tracks_get_numbered_sidecars(self):
@@ -5686,11 +5688,11 @@ class ReceiptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="receipts-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.saved_base, self.saved_tool = rr.BASE_DIR, rr.tool_version
+        self.saved_base, self.saved_tool = rr.BASE_DIR, ripper.tools.tool_version
         self.addCleanup(setattr, rr, "BASE_DIR", self.saved_base)
-        self.addCleanup(setattr, rr, "tool_version", self.saved_tool)
+        self.addCleanup(setattr, ripper.tools, "tool_version", self.saved_tool)
         rr.BASE_DIR = self.tmp
-        rr.tool_version = lambda name: "%s 6.6.6" % name
+        ripper.tools.tool_version = lambda name: "%s 6.6.6" % name
         self.logs = []
         self.app = SimpleNamespace(log=self.logs.append)
 
@@ -5876,8 +5878,8 @@ class DecodeVerifyTests(unittest.TestCase):
 
     def _kill(self):
         killed = []
-        self.addCleanup(setattr, rr, "kill_tree", rr.kill_tree)
-        rr.kill_tree = lambda p: killed.append(p)
+        self.addCleanup(setattr, rr, "kill_tree", ripper.tools.kill_tree)
+        ripper.tools.kill_tree = lambda p: killed.append(p)
         return killed
 
     def test_a_clean_run_verifies_and_the_command_shape_is_right(self):
@@ -5938,8 +5940,8 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertEqual(len(killed), 1)
 
     def test_no_ffmpeg_is_honest(self):
-        self.addCleanup(setattr, rr, "tool_path", rr.tool_path)
-        rr.tool_path = lambda name: None
+        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
+        ripper.tools.tool_path = lambda name: None
         ok, detail, _ = rr.decode_verified("e.mp4")
         self.assertFalse(ok)
         self.assertIn("ffmpeg is missing", detail)
@@ -6018,7 +6020,7 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertIn('text="Verify a finished download decodes (slower, thorough)"', src)
 
     def test_a_real_clean_file_verifies_and_a_corrupt_one_does_not(self):
-        ffmpeg = rr.tool_path("ffmpeg")
+        ffmpeg = ripper.tools.tool_path("ffmpeg")
         if not ffmpeg:
             self.skipTest("no local ffmpeg")
         with tempfile.TemporaryDirectory() as tmp:
@@ -6404,25 +6406,25 @@ class TrackLanguagesTests(unittest.TestCase):
     def test_audio_langs_reads_each_streams_language(self):
         fd, path = tempfile.mkstemp(suffix=".mp4")
         os.close(fd)
-        real_run, real_tool = rr.subprocess.run, rr.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
         rr.subprocess.run = lambda *a, **k: self._Res(stdout=self._probe([
             {"codec_type": "video", "tags": {"language": "und"}},
             {"codec_type": "audio", "tags": {"language": "mi"}},
             {"codec_type": "audio", "tags": {}}]))
-        rr.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        ripper.tools.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
         try:
             self.assertEqual(rr._audio_langs(path), ["mi", ""])
         finally:
-            rr.subprocess.run, rr.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
             os.remove(path)
 
     def test_audio_langs_stays_silent_without_ffprobe(self):
-        real_tool = rr.tool_path
-        rr.tool_path = lambda name: None
+        real_tool = ripper.tools.tool_path
+        ripper.tools.tool_path = lambda name: None
         try:
             self.assertEqual(rr._audio_langs("whatever.mp4"), [])
         finally:
-            rr.tool_path = real_tool
+            ripper.tools.tool_path = real_tool
 
     def test_the_mux_tags_each_audio_stream_with_its_own_language(self):
         d = tempfile.mkdtemp()
@@ -6433,7 +6435,7 @@ class TrackLanguagesTests(unittest.TestCase):
                                       {"codec_type": "audio", "tags": {"language": "und"}}]),
                   extra: self._probe([{"codec_type": "audio", "tags": {"language": "en"}}])}
         calls = []
-        real_run, real_tool = rr.subprocess.run, rr.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
 
         def fake_run(a, **k):
             calls.append(list(a))
@@ -6442,12 +6444,12 @@ class TrackLanguagesTests(unittest.TestCase):
             open(a[-1], "wb").close()  # the mux "succeeds"
             return self._Res()
 
-        rr.subprocess.run, rr.tool_path = fake_run, (
+        rr.subprocess.run, ripper.tools.tool_path = fake_run, (
             lambda name: "ffprobe" if name == "ffprobe" else None)
         try:
             rr.mux_pack("ffmpeg", [video, extra], [], out, {})
         finally:
-            rr.subprocess.run, rr.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
         mux = calls[-1]
         self.assertEqual(mux[mux.index("-metadata:s:a:0") + 1], "language=mi")
         self.assertEqual(mux[mux.index("-metadata:s:a:1") + 1], "language=eng")  # und falls back
@@ -6459,18 +6461,18 @@ class TrackLanguagesTests(unittest.TestCase):
         video = os.path.join(d, "video.mp4"); open(video, "wb").close()
         out = os.path.join(d, "final.mp4")
         calls = []
-        real_run, real_tool = rr.subprocess.run, rr.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
 
         def fake_run(a, **k):
             calls.append(list(a))
             open(a[-1], "wb").close()
             return self._Res()
 
-        rr.subprocess.run, rr.tool_path = fake_run, (lambda name: None)
+        rr.subprocess.run, ripper.tools.tool_path = fake_run, (lambda name: None)
         try:
             rr.mux_pack("ffmpeg", [video], [], out, {})
         finally:
-            rr.subprocess.run, rr.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
         mux = calls[-1]
         i = mux.index("-metadata:s:a")
         self.assertEqual(mux[i + 1], "language=eng")  # the old blanket stamp, kept as fallback
@@ -6479,11 +6481,11 @@ class TrackLanguagesTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         media = os.path.join(d, "video.mp4"); open(media, "wb").close()
         out = os.path.join(d, "final.mkv")
-        real_run, real_tracks, real_tool = rr.subprocess.run, rr._mkv_tracks, rr.tool_path
+        real_run, real_tracks, real_tool = rr.subprocess.run, rr._mkv_tracks, ripper.tools.tool_path
         rr._mkv_tracks = lambda m, f: [{"id": 0, "type": "video"},
                                        {"id": 1, "type": "audio"},
                                        {"id": 2, "type": "audio"}]
-        rr.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        ripper.tools.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
         calls = []
 
         def fake_run(a, **k):
@@ -6499,7 +6501,7 @@ class TrackLanguagesTests(unittest.TestCase):
         try:
             rr.mux_mkvmerge("mkvmerge", [media], [], out, {})
         finally:
-            rr.subprocess.run, rr._mkv_tracks, rr.tool_path = real_run, real_tracks, real_tool
+            rr.subprocess.run, rr._mkv_tracks, ripper.tools.tool_path = real_run, real_tracks, real_tool
         langs = [calls[-1][i + 1] for i, x in enumerate(calls[-1]) if x == "--language"]
         self.assertEqual(langs, ["0:und", "1:mi", "2:en"])
 
@@ -6883,7 +6885,7 @@ class SliceCrawlTests(unittest.TestCase):
 
     def _ffmpeg(self):
         """A fake decrypt: writes the merged file, remembers the argument list."""
-        self._patch("tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None)
+        self._patch("tools.tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None)
         runs = []
 
         def run(args, **kw):
@@ -7095,10 +7097,10 @@ class CheckupTests(unittest.TestCase):
         self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
 
     def test_the_default_list_runs_end_to_end_with_fakes(self):
-        self._patch("tool_path", lambda name: "X:\\bin\\%s.exe" % name)
+        self._patch("tools.tool_path", lambda name: "X:\\bin\\%s.exe" % name)
         self._patch("subprocess", SimpleNamespace(run=lambda a, **kw: SimpleNamespace(
             returncode=0, stdout="1.2.3 (2026-12-01)", stderr="")))
-        self._patch("tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
+        self._patch("tools.tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
         self._patch("signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
         self._patch("saved_login_usable", lambda site, log=None: True)
         self._patch("site_status", lambda target: ("fine", "answers quick"))
@@ -7132,7 +7134,7 @@ class CheckupTests(unittest.TestCase):
     def test_every_probe_failing_still_produces_the_full_report(self):
         def dead(*a, **kw):
             raise RuntimeError("no machine")
-        for name in ("tool_path", "tool_version", "signin_state", "saved_login_usable",
+        for name in ("tools.tool_path", "tools.tool_version", "signin_state", "saved_login_usable",
                      "site_status", "nz_connection_test", "paths.load_settings", "check_app_update"):
             self._patch(name, dead)
         self._patch("disk_free_gb", dead)
