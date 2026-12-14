@@ -1441,3 +1441,45 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   total 396 (main 81, paths 9, logs 4, net 17, tools 52, sites 62, nz 26, jobs
   81, library 24, plugins 10, update 12, checkup 18); GUI smoke == all good
   (window visible).
+
+
+### Step 11 - the ripper.gui package (commit e454eb0)
+- The App class (150 methods, ~4,500 lines) left royalripper.py and became eight
+  mixin modules under ripper/gui/: window (build/theme/DPI/log/pumps, plus the
+  ui_scale/_monitor_dpi_scale helper family moved out of main), queue (COLS, the
+  worker, _run_recipe, receipts/journal), dialogs, search, pick, plugins
+  (catalogue tab), library (history + watch tabs), updates (tool/app updates,
+  export/import, diagnostics buttons). ripper/gui/__init__.py assembles
+  class App(WindowMixin, QueueMixin, ...) and carries close_app + hard_exit;
+  clean_cdm_temp stayed in main per the plan.
+- Moves into existing modules: srt_sidecar_target, write_srt_sidecars and
+  parse_progress -> ripper/jobs.py. COLS is attached back as
+  QueueMixin.COLS at the end of queue.py (the original had it as a class
+  attribute).
+- Patch propagation: ripper.gui.__init__ had to be appended to ripper.MODULES
+  as well - close_app lives there, and without it tests patching rr.save_queue/
+  rr.kill_tree/rr.hard_exit never reached it. Worse, the first suite run died
+  mid-run with exit 0 (looked green): the un-patched hard_exit really called
+  os._exit(0) during CloseAppTests. close_app now calls
+  royalripper.hard_exit() through the front module so patches land.
+- queue.py briefly carried "App = QueueMixin" for the App._tls thread-local
+  reads; that collided with gui/__init__'s real App in share()'s
+  duplicate-name check, so the reads now say QueueMixin._tls (same object
+  through the MRO).
+- Test retargets: new _rr_src() helper in tests concatenates royalripper.py
+  with the gui modules (loader order) for the source-scan wiring tests
+  (receipts, decode-verify order, site-compare, audio prefs, only-new count,
+  slice-crawl order, watch air wiring, weather gate, menu labels, the CDN-spin
+  leg). The kwarg test now parses every file (main + ripper/*.py +
+  ripper/gui/*.py) both for the >= 393 def count and the bare-call keyword
+  sweep. 0 test counts lost: 526 before and after.
+- Every mixin imports its names explicitly; gui/queue.py lazily from-imports
+  the twelve protected-stream helpers from royalripper (which works because
+  main imports ripper.gui after the protected defs, right before def main).
+- Gates: suite 526 OK (skipped=6, ~67 s); pyflakes clean on all 23 files;
+  share census 0 everywhere incl. every gui module; kwarg total 396 (main 65,
+  paths 9, logs 4, net 17, tools 52, sites 62, nz 26, jobs 84, library 24,
+  plugins 10, update 12, checkup 18, gui/window 11, gui/__init__ 2); GUI
+  smoke == all good (visible window).
+- Also committed the previously untracked AGENTS.md, CLAUDE.md and
+  docs/PROPOSAL-module-split.md; stray e.mp4 and ripper/bin/ left out.
