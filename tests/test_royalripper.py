@@ -528,7 +528,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.3.2")
+        self.assertEqual(rr.VERSION, "1.4.0")
 
 
 class EngineDownloadTests(unittest.TestCase):
@@ -2540,25 +2540,25 @@ class BetaUpdateTests(unittest.TestCase):
 
     def test_on_offers_a_newer_prerelease(self):
         self.settings = {"beta_updates": True}
-        self.releases = [self._rel("v1.3.2"), self._rel("v1.4.0", prerelease=True)]
+        self.releases = [self._rel("v1.3.2"), self._rel("v1.5.0", prerelease=True)]
         info = rr.check_app_update()
-        self.assertEqual(info["version"], "1.4.0")
+        self.assertEqual(info["version"], "1.5.0")
         self.assertTrue(info["prerelease"])
-        self.assertEqual(info["zip"], "https://example/RoyalRipper-v1.4.0.zip")
+        self.assertEqual(info["zip"], "https://example/RoyalRipper-v1.5.0.zip")
         self.assertIn("/releases?per_page=20", self.urls[0])
-        self.assertEqual(info["notes"], "notes for v1.4.0")
+        self.assertEqual(info["notes"], "notes for v1.5.0")
 
     def test_on_prefers_a_newer_stable_over_the_prerelease(self):
         self.settings = {"beta_updates": True}
-        self.releases = [self._rel("v1.4.0", prerelease=True), self._rel("v1.4.1")]
+        self.releases = [self._rel("v1.5.0", prerelease=True), self._rel("v1.5.1")]
         info = rr.check_app_update()
-        self.assertEqual(info["version"], "1.4.1")
+        self.assertEqual(info["version"], "1.5.1")
         self.assertFalse(info["prerelease"])
 
     def test_drafts_are_never_offered(self):
         self.settings = {"beta_updates": True}
-        self.releases = [self._rel("v1.9.9", draft=True), self._rel("v1.4.0", prerelease=True)]
-        self.assertEqual(rr.check_app_update()["version"], "1.4.0")
+        self.releases = [self._rel("v1.9.9", draft=True), self._rel("v1.5.0", prerelease=True)]
+        self.assertEqual(rr.check_app_update()["version"], "1.5.0")
         self.settings = {"beta_updates": False}
         self.latest = self._rel("v1.9.9", draft=True)
         self.assertIsNone(rr.check_app_update())

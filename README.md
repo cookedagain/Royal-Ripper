@@ -113,7 +113,18 @@ Every release tells its own story in a "New in ..." section below, newest first 
   state - each line an OK / NOTE / FIX in plain words, with a Copy report button that
   scrubs emails, tokens and your user name first. It only looks; "Check the
   installation" stays the one that mends.
-- The offline suite stands at 469 green - 96 more tests than 1.3.2 shipped with.
+- **A beta channel.** Settings > General > "Get beta updates" (off by default) offers the
+  betas too: each one is a GitHub pre-release tagged with the plain next version number,
+  and the prompt (titled Beta) shows its release notes. A beta installs through the same
+  SHA-256SUMS.txt check as a stable, the app remembers it's running one (App checkup says
+  so), and turning the tick off returns you to the normal releases at the next stable
+  release.
+- **The built-in plugins own up to being built in.** The two plugins that ship with the app
+  (the SBS fix and the News24 / NZ On Screen / MAORI+ tack-ons) now say so on the Plugins
+  tab - "Royal Ripper (built in)" instead of a pretend repo name - record their author and
+  where their code came from in their source.json, and skip the GitHub updater (they update
+  when the app does).
+- The offline suite stands at 519 green - 146 more tests than 1.3.2 shipped with.
 
 ## New in 1.3.2
 
@@ -855,7 +866,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
-- **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, and Tools > "App checkup ...".
+- **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, Tools > "App checkup ...", an opt-in beta update channel, and the built-in plugins labelled "Royal Ripper (built in)".
 - **1.3.2** - pick the sign-in browser (and "Check all sites" honours it), a failed download can retry itself once, steady speed and ETA, licence-server rough patches worded honestly, the sidecar .srt tick, and the CDN's 403 refusal waves ridden out.
 - **1.3.1** - TVNZ+ and ThreeNow back (TVNZ+ needs your own NZ connection), protected TVNZ+ at real HD, the downloader steered properly, licence storms ridden out with banked keys, two protected downloads at once, and captions kept on the hosted route.
 - **1.2.3** - fixed 7plus and 9Now downloads dying at once (a mis-wired retry call), the call-keyword sweep so that class of slip can't ship again, and settings.json files that carry a BOM load normally.
