@@ -1,5 +1,5 @@
-# NZ On Screen extractor override for yt-dlp (MediaRipper bundle), 2026-12-09.
-# The site was rebuilt on a Brightcove player whose playback API is only
+# NZ On Screen extractor override for yt-dlp - part of Royal Ripper, shipped with 1.3.1.
+# Covers nzonscreen.com: the site was rebuilt on a Brightcove player whose playback API is only
 # reachable through NZ On Screen's own /api/v3/user/playback/<video id> POST,
 # which hands out a short-lived edge-auth Bearer token for the Brightcove
 # playback edge. Upstream NZOnScreenIE greps the removed data-video-config

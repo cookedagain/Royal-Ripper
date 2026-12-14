@@ -72,6 +72,9 @@ ARCHIVE_FILE = os.path.join(BASE_DIR, "archive.txt")
 LOG_DIR = os.path.join(BASE_DIR, "logs")  # one file per day, emails/tokens/usernames removed
 # The standalone yt-dlp auto-loads <its folder>/yt-dlp-plugins/<package>/yt_dlp_plugins/...
 PLUGIN_DIR = os.path.join(BIN_DIR, "yt-dlp-plugins")
+# How a plugin that arrived with the app is labelled on the Plugins tab. Its source.json
+# says "bundled": true, so the updater leaves it to the app updates instead of GitHub.
+BUNDLED_PLUGIN_SOURCE = "Royal Ripper (built in)"
 ENGINE_DIR = os.path.join(BIN_DIR, "engines")
 ENGINES_FILE = os.path.join(BASE_DIR, "engines.json")
 # Suggested site for a custom build, from a word in its file name.
@@ -9506,7 +9509,9 @@ def install_plugin(full_name, branch, log):
 
 
 def installed_plugins():
-    """[(folder name, repo, installed date)] for everything in the plugin folder."""
+    """[(folder name, source, installed date)] for everything in the plugin folder.
+    Plugins that arrived with the app (source.json says "bundled": true) are labelled
+    "Royal Ripper (built in)" - they update with the app, not from GitHub."""
     out = []
     if os.path.isdir(PLUGIN_DIR):
         for name in sorted(os.listdir(PLUGIN_DIR), key=str.lower):
@@ -9518,7 +9523,8 @@ def installed_plugins():
                     meta = json.load(f)
             except (OSError, ValueError):
                 meta = {}
-            out.append((name, meta.get("repo", "(added by hand)"), meta.get("installed", "")))
+            repo = BUNDLED_PLUGIN_SOURCE if meta.get("bundled") else meta.get("repo", "(added by hand)")
+            out.append((name, repo, meta.get("installed", "")))
     return out
 
 
@@ -10601,6 +10607,10 @@ class App:
         v = self._selected_installed()
         if not v:
             return
+        if v[1] == BUNDLED_PLUGIN_SOURCE:
+            return messagebox.showinfo(
+                APP_NAME, "%s is built in - it came with Royal Ripper, so it's updated when "
+                          "Royal Ripper is. There's nothing to update it from here." % v[0])
         if "/" not in v[1]:
             return messagebox.showinfo(APP_NAME, "That one didn't come from GitHub, so there's nothing to update it from.")
         full = v[1]

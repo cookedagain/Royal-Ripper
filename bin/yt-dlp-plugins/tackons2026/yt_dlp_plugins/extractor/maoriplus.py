@@ -1,5 +1,5 @@
-# MAORI+ extractor for yt-dlp (MediaRipper bundle), 2026-12-09.
-# maoritelevision.com was rebuilt as MAORI+ (a Next.js app platform). Show
+# MAORI+ extractor for yt-dlp - part of Royal Ripper, shipped with 1.3.1.
+# Covers maoritelevision.com: the site was rebuilt as MAORI+ (a Next.js app platform). Show
 # pages embed the whole episode list as brightcoveId fields in the Next.js
 # flight data, and the old MaoriTV Brightcove account + player still serve
 # those ids. Upstream MaoriTVIE greps a data-main-video-id attribute the new

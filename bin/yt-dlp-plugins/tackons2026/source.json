@@ -1,4 +1,7 @@
 {
-  "repo": "bundled: tack-on extractors (News24 / NZ On Screen / MAORI+)",
-  "installed": "2026-12-09"
+  "repo": "cookedagain/Royal-Ripper",
+  "path": "bin/yt-dlp-plugins/tackons2026",
+  "author": "Royal Ripper (written for this app)",
+  "installed": "2026-12-09",
+  "bundled": true
 }

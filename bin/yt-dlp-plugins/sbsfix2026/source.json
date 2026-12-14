@@ -1,4 +1,8 @@
 {
-  "repo": "bundled: SBS fix + browser-cookie sign-in",
-  "installed": "2026-11-17"
+  "repo": "cookedagain/Royal-Ripper",
+  "path": "bin/yt-dlp-plugins/sbsfix2026",
+  "author": "Royal Ripper (written for this app)",
+  "based_on": "user-tested experimental SBS extractor (17 Nov 2026)",
+  "installed": "2026-11-17",
+  "bundled": true
 }

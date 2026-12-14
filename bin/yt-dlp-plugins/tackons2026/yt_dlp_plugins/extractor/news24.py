@@ -1,5 +1,5 @@
-# News24 extractor for yt-dlp (MediaRipper bundle), 2026-12-09.
-# Sky News Australia rebranded to news24.com.au (July 2026): /video/ pages now
+# News24 extractor for yt-dlp - part of Royal Ripper, shipped with 1.3.1.
+# Covers news24.com.au: Sky News Australia rebranded to news24.com.au (July 2026): /video/ pages now
 # 302 to news24.com.au and carry a newscorpau avpVideoOptions blob holding
 # "<brightcove account>-<video id>" instead of the old embedcode= JS var. The
 # account's default player still serves the streams, so hand the pair to

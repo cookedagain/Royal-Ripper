@@ -2397,6 +2397,45 @@ class PluginSafetyTests(unittest.TestCase):
         self.assertEqual(kwargs.get("default"), "no")
         self.assertEqual(started, [])
 
+    def test_bundled_plugins_show_as_built_in(self):
+        bundled = os.path.join(self.tmp, "tackons2026")
+        os.makedirs(os.path.join(bundled, "yt_dlp_plugins"), exist_ok=True)
+        with open(os.path.join(bundled, "source.json"), "w", encoding="utf-8") as f:
+            json.dump({"repo": "cookedagain/Royal-Ripper", "installed": "2026-12-09", "bundled": True}, f)
+        other = os.path.join(self.tmp, "someone.else")
+        os.makedirs(os.path.join(other, "yt_dlp_plugins"), exist_ok=True)
+        with open(os.path.join(other, "source.json"), "w", encoding="utf-8") as f:
+            json.dump({"repo": "someone/else", "installed": "2026-12-01"}, f)
+        rows = {name: (repo, date) for name, repo, date in rr.installed_plugins()}
+        self.assertEqual(rows["tackons2026"], (rr.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
+        self.assertEqual(rows["someone.else"], ("someone/else", "2026-12-01"))
+
+    def test_bundled_plugins_are_never_offered_a_github_update(self):
+        bundled = os.path.join(self.tmp, "tackons2026")
+        os.makedirs(os.path.join(bundled, "yt_dlp_plugins"), exist_ok=True)
+        with open(os.path.join(bundled, "source.json"), "w", encoding="utf-8") as f:
+            json.dump({"repo": "cookedagain/Royal-Ripper", "bundled": True}, f)
+        shown = []
+
+        class FakeMB:
+            showinfo = staticmethod(lambda *a, **k: shown.append(a))
+            askyesno = staticmethod(lambda *a, **k: shown.append(("ask", a)))
+
+        saved = getattr(rr, "messagebox", None)
+        rr.messagebox = FakeMB
+        self.addCleanup(setattr, rr, "messagebox", saved)
+
+        def gh_json(url):
+            raise AssertionError("a bundled plugin must not be looked up on GitHub: " + url)
+
+        rr.gh_json = gh_json
+        app = SimpleNamespace(_selected_installed=lambda: ("tackons2026", rr.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
+        rr.App.plugin_update(app)
+        self.assertEqual(len(shown), 1)
+        msg = " ".join(str(x) for x in shown[0])
+        self.assertIn("built in", msg)
+        self.assertIn("updated when Royal Ripper", msg)
+
 
 class UpdateChecksumTests(unittest.TestCase):
     """App updates refuse to install without a checksum; third-party tools only WARN."""

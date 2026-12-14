@@ -1,5 +1,5 @@
-# SBS extractor override for yt-dlp.
-# Adapted from user-tested experimental SBS extractor (17 Nov 2026).
+# SBS extractor override for yt-dlp - part of Royal Ripper, shipped since 1.0.8.
+# Covers sbs.com.au on-demand. Adapted from user-tested experimental SBS extractor (17 Nov 2026).
 # Uses the yt-dlp plugin_name API to replace the built-in SBS extractor.
 # No credentials or downloaded video are bundled.
 #
