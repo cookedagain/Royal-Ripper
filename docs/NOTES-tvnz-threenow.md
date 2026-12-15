@@ -1937,3 +1937,76 @@ after the tree settled and passed).
 Post-fix verification: 5 consecutive full-suite runs per interpreter (3.14.6, 3.12.10,
 RR_TEST_BIN='Z:\\scratch rip\\bin'), all OK, 555 tests each. Pre-fix sweep was
 9/10 OK with the one failure explained above (and fixed, not retried away).
+
+## 2026-12-15 - final pre-release check on 50f54e7: exe build+smoke, leg B re-run, extended checklist (split branch)
+
+Owner's last check before release. Nothing merged/tagged/pushed; no release published.
+
+### 1. --build from a clean state, exe smoke, .exe-version
+- Clean state first (no exe/build/dist/spec/.exe-version in the tree), then
+  `C:/Python314/python.exe royalripper.py --build`: exit 0, "Self-check passed:
+  RoyalRipper.exe reports v1.4.0" (the build's own --version round-trip), and
+  bin/.exe-version written = 1.4.0 (19,397,358 bytes,
+  SHA-256 0A4EBF39C037A6705962562744B2D296EAF836E54D82C7DE93EF9C4EF7E1B470).
+- GUI smoke on the exe: started in a throwaway fixture folder (offline stamps so the
+  background threads stay quiet). Verified: process alive, the ONLY visible window is
+  titled "Royal Ripper v1.4.0" (EnumWindows - zero stray dialogs), the app log shows
+  "Royal Ripper v1.4.0 started" through "Setup finished - ready to download.", and no
+  Traceback/crashed line (the new thread hooks would have logged one). Exited cleanly
+  on CloseMainWindow.
+- **Artifacts removed afterwards at the owner's request** ("i dont want an exe built i
+  want it to stay as those bat files"): RoyalRipper.exe and bin/.exe-version deleted
+  from the working copy; git stays clean. The exe is a user option (build_exe.bat),
+  never shipped in the zip.
+
+### 2. Leg B re-run (v1.3.2 exe install -> real v1.3.2 updater -> make_release zip)
+Fresh v1.3.2 exe built from the v1.3.2 tree ("Self-check passed: RoyalRipper.exe
+reports v1.3.2"), installed as install-exe2 with a real v1.3.2 user state, the store
+plugin, and the bundled plugins. The real v1.3.2 updater code ran check_app_update +
+prepare_app_update against the local GitHub stand-in serving the make_release zip
+(sha256 976ed83a...). install-update.bat did the install; the new Update bat then
+topped up tools, rebuilt the exe, and started the app.
+- a) v1.3.2's check read VERSION = "1.4.0" from the zip's royalripper.py and accepted
+  the update (releases/latest + zip + SHA256SUMS.txt triplet in the server log).
+- b) user files byte-identical after the update EXCEPT bin/yt-dlp.exe and the six
+  bundled plugin files (the app updating its own shipped pieces - as in step 15);
+  settings.json, archive.txt, history.jsonl, watchlist.json, logins.dat, engines.json,
+  the store plugin, ffmpeg.exe, ffprobe.exe: all same.
+- c) the rebuilt exe starts: window title "Royal Ripper v1.4.0" (EnumWindows),
+  log "Royal Ripper v1.4.0 started" + "Ready.", bin/.exe-version = 1.4.0 (written by
+  the rebuild's own --version self-check).
+- d) the stale ripper/old_module.py + its __pycache__ entry dropped before the update
+  were pruned on first start; nothing outside ripper/ touched.
+- e) starting the updated app (main(), window withdrawn, messagebox recorded): ZERO
+  dialogs (_start_dialogs_exe2.json = []).
+- f) the store plugin still listed with its repo (someone/storeplug2026); the bundled
+  plugins show "Royal Ripper (built in)"; settings load via the updated code. (Probe
+  note: my watchlist/sites print read legacy v1.3.2 settings keys - 1.4.0 keeps the
+  watch list in watchlist.json and site toggles in recipes; settings.json itself was
+  byte-identical, see (b).)
+- g) second update in a row: 1.4.0's own check refuses the same release (None); a full
+  Update-bat re-run changed only the rebuilt exe and the runtime stamps
+  (.extras-tried, .last-ytdlp-update) - every user file identical.
+- h) prepare_app_update fetched SHA256SUMS.txt and verified the zip's SHA-256.
+- i) both launcher bats stamped `rem RoyalRipper-bat-version: 1.4.0`, BOM-free.
+
+### 3. Extended checklist lines (owner's additions)
+- share()/propagating __setattr__ gone: grep over royalripper.py + ripper/ = 0 hits
+  (`share(` appears only in a test comment); the guard exists:
+  SplitGuards.test_no_module_resurrects_the_shared_namespace (fails a module-level
+  __setattr__, a __class__ swap, or a write into another module's globals()).
+- All 15 `from royalripper import` names inside ripper/ (tools.py 1 lazy, gui/queue.py
+  14, gui/library.py 1) are defined in royalripper.py INSIDE the protected block
+  (lines 76-2989): seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs,
+  fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args,
+  nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached,
+  widevine_keys_patient, refresh_banked_keys, _PYWIDEVINE_PINS. Eight of them are the
+  R1 names; the rest are protected-route helpers that stayed with the block.
+- Import direction (from the actual top-level imports, AST): no ripper module imports
+  ripper.gui (only gui itself); update imports {library, net, paths, plugins, tools} -
+  NOT checkup (checkup imports update); paths imports no ripper module. Full graph
+  printed in the step report.
+- royalripper.py: 3052 lines total; protected block = lines 76-2989 (2914 lines);
+  138 lines outside it (loader header + main()).
+- split branch: 37 commits beyond main (d01c100 paths ... 50f54e7 NOTES), full
+  `git log --oneline main..split` in the step report.
