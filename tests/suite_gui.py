@@ -300,6 +300,21 @@ class SplitGuards(unittest.TestCase):
                     for a in node.names:
                         if a.name != "*" and a.name not in mods[target]:
                             bad.append("%s: from %s import %s" % (rel, node.module, a.name))
+        # the same for lazy `from royalripper import N` inside the package: N must be a
+        # top-level name of royalripper.py (found live in rehearsal: build_exe imported
+        # _PYWIDEVINE_PINS from royalripper after the split moved it to ripper.jobs)
+        with open(os.path.join(BASE, "royalripper.py"), encoding="utf-8") as f:
+            rr_names = top_names(ast.parse(f.read()))
+        for rel, _names in sorted(mods.items()):
+            with open(os.path.join(pkg, rel), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "royalripper":
+                    if node in [n for n in tree.body if isinstance(n, ast.ImportFrom)]:
+                        continue
+                    for a in node.names:
+                        if a.name != "*" and a.name not in rr_names:
+                            bad.append("%s: from royalripper import %s" % (rel, a.name))
         self.assertEqual(bad, [], "lazy imports that don't resolve: %s" % bad)
 
     def test_the_manifest_lists_every_ripper_module(self):
