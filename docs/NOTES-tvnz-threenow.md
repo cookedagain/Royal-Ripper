@@ -1710,3 +1710,70 @@ Gates at close of step 14 (both interpreters): suite 536/0F/0E/6 RR_TEST_BIN-ski
 unset, 536/0F/0E/0 skips with RR_TEST_BIN set; kwarg sweep OK: 65 module functions;
 GUI smoke == all good; protected hash d7cd4ce4... green; working-folder guard green.
 Committed on split; NOT merged/tagged/pushed.
+
+## 2026-12-15 - step 15: MANIFEST + stale-module pruning, and the REAL-code zip rehearsal (split branch)
+
+### Code (committed before the rehearsal)
+- `ripper/MANIFEST.txt`: every ripper/*.py this version ships (+ itself), one relative
+  path per line. `SplitGuards.test_the_manifest_lists_every_ripper_module` fails if the
+  MANIFEST drifts from the tree (a missing line would get the module deleted on the
+  user's PC).
+- `ripper/update.prune_stale_modules()`: on startup and `--update`, deletes ripper/*.py
+  (and their __pycache__ entries) not listed in the MANIFEST - what an update over an
+  older layout leaves behind. Never touches anything outside ripper/; no MANIFEST ->
+  prunes nothing. Tested by PruneStaleModulesTests x3 (stale module + pycache entry go,
+  shipped stay, nothing outside ripper/ touched, no-manifest no-op, empty __pycache__
+  dir tidied away).
+- `SHIPPED_FILES` gains "ripper/MANIFEST.txt" (the self-check now verifies the update
+  shipped it); InstallSelfCheckTests' fake install ships it too.
+- `build_exe` entry script fixed: post-split `os.path.abspath(__file__)` pointed at
+  ripper/tools.py - now explicitly `royalripper.py`.
+
+### Two real 1.4.0 bugs the rehearsal caught (both fixed + regression-tested)
+1. `install_extras` (startup extras thread) did `from ripper.paths import
+   stamp_age, write_stamp` - step 14 had moved them to ripper.library. The ImportError
+   only fired in the background thread on a real machine (invisible to the
+   fresh-import gate) and killed the extras install.
+2. `build_exe` did `from royalripper import _PYWIDEVINE_PINS` - the split moved the
+   pins to ripper.jobs, so EVERY --build / Update-bat rebuild failed with ImportError
+   and left the exe deleted. (Found when rehearsal B's rebuild produced no exe.)
+   -> New guard: `SplitGuards.test_every_lazy_import_resolves` statically validates
+   every lazy `from ripper.X import N` (package __init__ targets included) AND every
+   lazy `from royalripper import N` against the main module's top-level names.
+
+### The rehearsal itself (owner spec a-i), REAL v1.3.2 code, no simulation
+- Start point: the actual v1.3.2 release zip from GitHub, extracted into a temp user
+  install (settings.json, archive.txt, history.jsonl, watchlist.json, logins.dat,
+  bin/engines.json, yt-dlp/ffmpeg/ffprobe, a store plugin `storeplug2026`, and the
+  bundled sbsfix2026/tackons2026). GitHub stood in on 127.0.0.1:8765 (releases/latest
+  JSON + zip + SHA256SUMS.txt served locally); the zip was built with
+  `git archive --prefix=RoyalRipper/` from the split HEAD (v1.3.2 layout + ripper/).
+- The updater code run was v1.3.2's OWN check_app_update -> prepare_app_update ->
+  install-update.bat -> Update RoyalRipper.bat -> `royalripper.py --update`, twice per
+  leg, once from the .py and once from a real RoyalRipper.exe (v1.3.2 built by
+  `--build`, Update bat rebuilt it from 1.4.0).
+- a) v1.3.2's version check read VERSION = "1.4.0" from the zip's royalripper.py and
+  accepted the update (both legs; http.server log shows releases/latest + zip + sum).
+- b) user files byte-identical after both updates and the second runs: settings.json,
+  archive.txt, history.jsonl, watchlist.json, logins.dat, engines.json, the store
+  plugin (SHA-256 before/after). ffmpeg/ffprobe unchanged; yt-dlp.exe and the BUNDLED
+  plugin files changed (the app updating its own shipped pieces - expected).
+- c) the app started from the .py (RoyalRipper.bat -> "Royal Ripper v1.4.0 started /
+  Ready" in the install's log) and from the rebuilt exe (RoyalRipper.exe process,
+  window title "Royal Ripper v1.4.0", bin/.exe-version = 1.4.0 written by the build's
+  own --version self-check).
+- d) ripper/old_module.py + its __pycache__ entry, dropped before the update, were
+  deleted on first start by the MANIFEST prune; nothing outside ripper/ touched.
+- e) starting the updated app (main(), window withdrawn, messagebox recorded as in
+  the smoke test) showed ZERO dialogs on both legs.
+- f) the store plugin still listed with its repo (someone/storeplug2026); the bundled
+  plugins show "Royal Ripper (built in)"; settings load via the updated code.
+- g) second update in a row: 1.4.0's own check refuses the same release (None) and a
+  full Update-bat re-run changed nothing further (same hash set as after run 1).
+- h) prepare_app_update fetched SHA256SUMS.txt and verified the zip's SHA-256.
+- i) both launcher bats stamped `rem RoyalRipper-bat-version: 1.4.0` after the update.
+
+### Suite count
+536 -> 541 (+5: MANIFEST drift guard, lazy-import guard, PruneStaleModulesTests x3).
+All gates green on 3.14 and 3.12.10 (see the step-15 report table).
+Not merged/tagged/pushed; no release published.
