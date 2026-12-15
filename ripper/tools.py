@@ -318,7 +318,7 @@ EXTRA_RETRY_FILE = os.path.join(BIN_DIR, ".extras-tried")
 
 def install_extras(log, force=False):
     """The pack's extra tools, fetched quietly in the background (retried at most once a day)."""
-    from ripper.paths import stamp_age, write_stamp
+    from ripper.library import stamp_age, write_stamp  # lazy: library imports tools at import time
     if not IS_WIN:
         return
     if not force and stamp_age(EXTRA_RETRY_FILE) < 20 * 3600:

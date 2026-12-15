@@ -32,6 +32,7 @@ class InstallSelfCheckTests(unittest.TestCase):
         marker = "rem RoyalRipper-bat-version: %s\r\n" % rr.VERSION
         self.ship("RoyalRipper.bat", "@echo off\r\n" + marker)
         self.ship("Update RoyalRipper.bat", "@echo off\r\n" + marker)
+        self.ship("ripper/MANIFEST.txt", "# rehearsal manifest\n")
         self.ship("RoyalRipper-AV-fix.bat", "@echo off\r\n")
         self.ship("bin/engines/yt-dlp-iView-beta.exe", "MZ-iView")
         self.ship("bin/engines/yt-dlp-modified.exe", "MZ-mod")

@@ -244,6 +244,64 @@ class SplitGuards(unittest.TestCase):
         self.assertEqual(frozen_branch(old_src), frozen_branch(new_src),
                          "the frozen-exe branch of _base_dir changed")
 
+    def test_every_lazy_import_resolves(self):
+        # Every function-level (lazy) `from ripper.X import N` must have N defined at
+        # module level of ripper.X. Found live in rehearsal (2026-12-15): install_extras
+        # imported stamp_age/write_stamp from ripper.paths after step 14 moved them to
+        # ripper.library - the import only fired in a background thread on a real
+        # machine, invisible to the fresh-import gate, and killed the extras install.
+        import ast
+        def top_names(tree):
+            names = set()
+            for n in tree.body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(n.name)
+                elif isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        for x in ast.walk(t):
+                            if isinstance(x, ast.Name):
+                                names.add(x.id)
+                elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                    names.add(n.target.id)
+                elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                    for a in n.names:
+                        names.add((a.asname or a.name).split(".")[0])
+                elif isinstance(n, (ast.If, ast.Try)):
+                    for sub in ast.walk(n):
+                        if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                            for a in sub.names:
+                                names.add((a.asname or a.name).split(".")[0])
+            return names
+        mods = {}
+        pkg = os.path.join(BASE, "ripper")
+        for dirpath, dirnames, filenames in os.walk(pkg):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for fn in filenames:
+                if fn.endswith(".py"):
+                    rel = os.path.relpath(os.path.join(dirpath, fn), pkg).replace("\\", "/")
+                    with open(os.path.join(dirpath, fn), encoding="utf-8") as f:
+                        mods[rel] = top_names(ast.parse(f.read()))
+        bad = []
+        for rel, _names in sorted(mods.items()):
+            with open(os.path.join(pkg, rel), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            top_imports = [n for n in tree.body if isinstance(n, ast.ImportFrom)]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("ripper"):
+                    if node in top_imports:
+                        continue
+                    target = node.module[len("ripper."):].replace(".", "/") + ".py"
+                    if not target.endswith("/__init__.py") and target not in mods:
+                        # a package import (from ripper.gui import ...) reads its __init__
+                        target = target[:-3] + "/__init__.py"
+                    if target == rel:  # the package's own __init__ (from ripper.gui import ...)
+                        continue
+                    self.assertIn(target, mods, "lazy import names an unknown module: %s -> %s" % (rel, target))
+                    for a in node.names:
+                        if a.name != "*" and a.name not in mods[target]:
+                            bad.append("%s: from %s import %s" % (rel, node.module, a.name))
+        self.assertEqual(bad, [], "lazy imports that don't resolve: %s" % bad)
+
     def test_the_manifest_lists_every_ripper_module(self):
         # ripper/MANIFEST.txt must name exactly the ripper/*.py files in the tree
         # (plus itself): a new module without a MANIFEST line would be deleted by
