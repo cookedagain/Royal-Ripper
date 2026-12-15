@@ -124,11 +124,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   tab - "Royal Ripper (built in)" instead of a pretend repo name - record their author and
   where their code came from in their source.json, and skip the GitHub updater (they update
   when the app does).
-- **RoyalRipper-AV-fix.bat ships with 1.4.0** (beside the zip on the release page, not
-  inside it - one antivirus's own heuristic flags it in an archive). If you ran the
-  antivirus fix from an older version, run `RoyalRipper-AV-fix.bat remove` once to clear
-  the old folder-wide exclusion, then run it again from the new folder to re-add the fix
-  for this version's exe.
+- **RoyalRipper-AV-fix.bat ships with 1.4.0** as a separate download on the
+  [GitHub release page](../../releases) - the in-app updater only brings the zip (the bat
+  travels beside it, not inside it: one antivirus's own heuristic flags it in an archive).
+  If you ran the antivirus fix from an older version, run `RoyalRipper-AV-fix.bat remove`
+  once to clear the old folder-wide exclusion, then run it again from the new folder to
+  re-add the fix for this version's exe.
 - The offline suite stands at 519 green - 146 more tests than 1.3.2 shipped with.
 
 ## New in 1.3.2

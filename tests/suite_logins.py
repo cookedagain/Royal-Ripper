@@ -3,8 +3,10 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 from tests._common import (  # noqa: F401
+    BASE,
     FOLDER_SNAPSHOT,
     SimpleNamespace,
+    WRITE_TRACK,
     folder_snapshot,
     json,
     os,
@@ -488,17 +490,57 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertIsNone(ripper.logs.friendly_error(["nothing recognisable here"]))
 
 
+class WriteTrackerTests(unittest.TestCase):
+    """WRITE_TRACK must record what the suite's own process writes inside the working
+    folder (outside tests/), and nothing else - the Zz guard below fails only on this
+    record, so an editor saving a doc while the suite runs no longer fails the suite."""
+    def test_the_tracker_records_writes_in_scope_and_restores_clean(self):
+        saved = list(WRITE_TRACK)
+        self.addCleanup(WRITE_TRACK.__setitem__, slice(None), saved)  # restore for the Zz guard
+        # a write inside the working folder is recorded
+        probe = os.path.join(BASE, "_tracker_probe.tmp")
+        self.addCleanup(lambda: os.path.exists(probe) and os.remove(probe))
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("probe")
+        self.assertIn("_tracker_probe.tmp", WRITE_TRACK)
+        # a write inside tests/ is not recorded (tests may write there)
+        tprobe = os.path.join(BASE, "tests", "_tracker_probe_tests.tmp")
+        self.addCleanup(lambda: os.path.exists(tprobe) and os.remove(tprobe))
+        with open(tprobe, "w", encoding="utf-8") as f:
+            f.write("probe")
+        self.assertNotIn("tests/_tracker_probe_tests.tmp", WRITE_TRACK)
+        # a write outside the working folder (temp) is not recorded
+        with tempfile.NamedTemporaryFile("w", suffix=".tmp", delete=False) as f:
+            outside = f.name
+        self.addCleanup(lambda: os.path.exists(outside) and os.remove(outside))
+        self.assertNotIn(outside.replace(os.sep, "/"), WRITE_TRACK)
+        # a rename is recorded under its destination
+        os.rename(probe, probe + ".2")
+        self.addCleanup(lambda: os.path.exists(probe + ".2") and os.remove(probe + ".2"))
+        self.assertIn("_tracker_probe.tmp.2", WRITE_TRACK)
+
+
 class ZzWorkingFolderUntouchedTests(unittest.TestCase):
     """Runs last (Z sorts after every other class, logins is the gate's last module):
     no test may have created, deleted or changed anything outside tests/ in the
     real app folder. The plugin-dialogs bug installed a fixture plugin into the
-    live bin/yt-dlp-plugins - this guard makes a leak fail the suite."""
+    live bin/yt-dlp-plugins - this guard makes a leak fail the suite.
+
+    The check is the suite process's own write record (WRITE_TRACK, built by the
+    open/os wrappers in tests/_common.py), not a folder-snapshot diff: a snapshot
+    cannot tell who wrote, so anything saved into the working folder WHILE the suite
+    ran (an editor, the app itself) used to fail the suite (2026-12-15)."""
     def test_nothing_outside_tests_was_created_or_changed(self):
         now = folder_snapshot()
         created = sorted(set(now) - set(FOLDER_SNAPSHOT))
         removed = sorted(set(FOLDER_SNAPSHOT) - set(now))
         changed = sorted(k for k in set(FOLDER_SNAPSHOT) & set(now)
                          if FOLDER_SNAPSHOT[k] != now[k])
-        self.assertEqual((created, removed, changed), ([], [], []),
-                         "the suite touched the working folder: created=%s removed=%s "
-                         "changed=%s" % (created, removed, changed))
+        self.assertEqual(WRITE_TRACK, [],
+                         "the suite wrote into the working folder: %s"
+                         % WRITE_TRACK)
+        # tree drift with an empty write record = someone else wrote mid-run; not
+        # the suite's fault, so it passes - but say so on stdout for the record.
+        if created or removed or changed:
+            print("  (working folder changed during the run by another writer: "
+                  "created=%s removed=%s changed=%s)" % (created, removed, changed))

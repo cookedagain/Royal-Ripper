@@ -86,6 +86,7 @@ __all__ = [
     'zipfile',
     'FOLDER_SNAPSHOT',
     'folder_snapshot',
+    'WRITE_TRACK',
 ]
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -111,6 +112,66 @@ def folder_snapshot():
 
 
 FOLDER_SNAPSHOT = folder_snapshot()  # taken before any test runs
+
+# ---- write attribution for ZzWorkingFolderUntouchedTests --------------------------
+# The old guard compared two folder snapshots (suite start vs suite end), so ANY file
+# written inside the working folder mid-run - by an editor saving a doc, the user
+# running the app, anything - was reported as "the suite touched the working folder"
+# (found live 2026-12-15: docs written while a suite run was in flight failed it).
+# A snapshot diff cannot tell WHO wrote; this tracker can: it wraps the writing
+# functions (builtins.open, the os file ops) and records what THIS process writes
+# inside the working folder but outside tests/. The guard fails only on that record.
+WRITE_TRACK = []  # relpaths written by the suite process, in first-write order
+
+
+def _install_write_tracker():
+    def _rel(p):
+        try:
+            rp = os.path.relpath(os.fspath(p), BASE)
+        except (TypeError, ValueError, OSError):
+            return None
+        rp = rp.replace(os.sep, "/")
+        if not rp or rp.startswith("..") or rp == "tests" or rp.startswith("tests/"):
+            return None
+        return rp
+
+    def _record(p):
+        try:
+            rp = _rel(p)
+            if rp and not rp.endswith(".pyc") and "__pycache__/" not in rp \
+                    and rp != "__pycache__":
+                if rp not in WRITE_TRACK:
+                    WRITE_TRACK.append(rp)
+        except Exception:
+            pass  # the tracker must never break a passing write
+
+    _open = builtins.open
+
+    def tracked_open(file, mode="r", *a, **k):
+        if any(c in (mode or "r") for c in "wax+"):
+            _record(file)
+        return _open(file, mode, *a, **k)
+
+    builtins.open = tracked_open
+
+    for name, args in (("remove", (0,)), ("unlink", (0,)), ("rename", (0, 1)),
+                       ("replace", (0, 1)), ("mkdir", (0,)), ("makedirs", (0,)),
+                       ("rmdir", (0,)), ("utime", (0,)), ("chmod", (0,)),
+                       ("truncate", (0,))):
+        real = getattr(os, name, None)
+        if real is None:
+            continue
+
+        def tracked(*a, _real=real, _args=args, **k):
+            for i in _args:
+                if i < len(a):
+                    _record(a[i])
+            return _real(*a, **k)
+
+        setattr(os, name, tracked)
+
+
+_install_write_tracker()
 
 
 def _block_real_network():
