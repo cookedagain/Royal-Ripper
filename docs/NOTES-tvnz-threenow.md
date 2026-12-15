@@ -1881,3 +1881,59 @@ it again from the new folder.
 - logs/rel140/ holds the make_release zip + SHA256SUMS.txt built from this HEAD
   (sha256 976ed83a848984330198a31be021f5b8a2c83288d736354f9e251b5240e4e999); the real
   release zip is built fresh at publish time.
+
+## 2026-12-15 - step 16: ARCHITECTURE.md, RELEASING.md, README AV-fix wording, and the folder-guard attribution fix (split branch)
+
+### Step 16: docs/ARCHITECTURE.md
+Written as the plan's step 16 required - "lazy upward imports for docs/ARCHITECTURE.md,
+one line each", plus the rest of what an agent (or the owner) needs to navigate the
+split tree:
+- the loader's four jobs: the front-door `sys.modules.setdefault`, the literal VERSION
+  line (updater regex + findstr both read it), the R1 protected block verbatim, main();
+- the module table (11 content modules + gui/), import-order = ripper.MODULES;
+- the import graph and **all six lazy upward imports** with their one-line reasons:
+  net->nz (proxy_for), tools->sites (open_path browser launch / clean_mac_junk),
+  tools->plugins (_gh_asset_ref/_github_asset), tools->library (install_extras stamps;
+  the fifth edge step 14 listed missed this one - found and verified here),
+  sites->nz (the shared sign-in checker), nz->library (episode resolvers);
+- one-home+setter globals (USE_NIGHTLY, USE_SYSTEM_CERTS, SWITCH_TO_NIGHTLY), the
+  MANIFEST prune, tests layout, pointer to RELEASING.md.
+
+### docs/RELEASING.md (owner item)
+The release steps in order: merge split->main after owner approval; tag v1.4.0; build
+the zip from the tagged commit with tools/make_release.py (explicit ship list, launcher
+stamps, AV-fix beside the zip); VT-scan the EXACT zip that ships; upload zip +
+SHA256SUMS.txt + RoyalRipper-AV-fix.bat as three assets on the same release page; then
+verify from a 1.3.x install (the rehearsal checks a-i are the checklist). Plus a
+pre-flight list (VERSION literals agree, README section present, bats BOM-free,
+MANIFEST matches the tree).
+
+### README (owner item)
+The "New in 1.4.0" AV-fix line now says RoyalRipper-AV-fix.bat is a separate download
+on the GitHub release page, because the in-app updater only brings the zip.
+
+### logs/ in .gitignore (owner item)
+Confirmed: line 8 of .gitignore, under the "runtime folders" comment.
+
+### The folder guard's false positive, found by the 10-run sweep and FIXED
+The owner asked for 5 consecutive full-suite runs per interpreter. First 3.14 run:
+FAILED - ZzWorkingFolderUntouchedTests listed created=[docs\\ARCHITECTURE.md,
+docs\\RELEASING.md] changed=[README.md]. Not app flakiness and not retryable luck:
+the guard compared a tree snapshot taken at suite start with one at suite end, so
+ANY file written inside the working folder mid-run counted as the suite's doing -
+and the step-16 docs were written while that run was in flight (runs 2-5 started
+after the tree settled and passed).
+- **The fix**: tests/_common.py now wraps builtins.open and the os file ops
+  (remove/unlink/rename/replace/mkdir/makedirs/rmdir/utime/chmod/truncate) and records
+  what the SUITE'S OWN PROCESS writes inside the working folder but outside tests/
+  (WRITE_TRACK). The guard fails only on that record; tree drift with an empty record
+  (another writer) passes, with a one-line note on stdout. A snapshot can't tell who
+  wrote; the write record can.
+- WriteTrackerTests proves the tracker: records a BASE write, ignores tests/ and
+  temp writes, records a rename's destination, and restores the record so the Zz
+  guard still sees a clean slate. Suite: 554 -> 555.
+
+### Gates
+Post-fix verification: 5 consecutive full-suite runs per interpreter (3.14.6, 3.12.10,
+RR_TEST_BIN='Z:\\scratch rip\\bin'), all OK, 555 tests each. Pre-fix sweep was
+9/10 OK with the one failure explained above (and fixed, not retried away).
