@@ -272,6 +272,58 @@ def headless_update(full=False, log=print):
         log("  %-12s %s" % (label, "ok" if tool_path(name) else "MISSING"))
 
 
+# ------------------------------------------------------------ 1.4.0: stale-module pruning (the MANIFEST)
+def prune_stale_modules(log=lambda t: None):
+    """Delete ripper/*.py files (and their __pycache__ entries) that this version
+    doesn't ship, per ripper/MANIFEST.txt - what an update over an older layout
+    leaves behind. Never touches anything outside ripper/. -> what was removed."""
+    pkg = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(pkg, "MANIFEST.txt")
+    if not os.path.isfile(manifest):
+        return []  # no manifest (a hand-copied ripper/): prune nothing rather than guess
+    with open(manifest, encoding="utf-8") as f:
+        keep = set()
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                keep.add(line.replace("\\", "/"))
+    removed = []
+
+    def rel_of(p):
+        return os.path.relpath(p, pkg).replace("\\", "/")
+
+    for dirpath, dirnames, filenames in os.walk(pkg):
+        for fn in filenames:
+            rel = rel_of(os.path.join(dirpath, fn))
+            if rel == "MANIFEST.txt" or not fn.endswith(".py"):
+                continue
+            if rel not in keep:
+                try:
+                    os.remove(os.path.join(dirpath, fn))
+                    removed.append(rel)
+                except OSError as e:
+                    log("Couldn't remove the stale module %s (%s)" % (rel, e))
+        # __pycache__ entries whose .py is gone (a stale module's cached bytecode)
+        cache = os.path.join(dirpath, "__pycache__")
+        if os.path.isdir(cache):
+            for fn in os.listdir(cache):
+                stem = fn.split(".", 1)[0] + ".py"
+                if not os.path.isfile(os.path.join(dirpath, stem)):
+                    try:
+                        os.remove(os.path.join(cache, fn))
+                        removed.append(rel_of(os.path.join(cache, fn)))
+                    except OSError:
+                        pass
+            try:
+                if not os.listdir(cache):
+                    os.rmdir(cache)
+            except OSError:
+                pass
+    if removed:
+        log("Removed stale modules left by an older version: %s" % ", ".join(sorted(removed)))
+    return removed
+
+
 # ------------------------------------------------------------ 1.1.7: install self-check
 # A botched unzip, an over-eager antivirus or a launcher left over from an older version can
 # leave an install that starts but misbehaves. On the first start of every new version (and
@@ -285,6 +337,7 @@ APP_BATS = ("RoyalRipper.bat", "Update RoyalRipper.bat")
 # (The AV-fix script ships beside the zip as a release asset: its Defender commands tripped
 # one antivirus's own heuristic when it rode inside the archive.)
 SHIPPED_FILES = ("RoyalRipper.bat", "Update RoyalRipper.bat",
+                 "ripper/MANIFEST.txt",
                  "bin/yt-dlp-plugins/sbsfix2026/source.json",
                  "bin/yt-dlp-plugins/sbsfix2026/yt_dlp_plugins/extractor/sbsfix.py")
 def _install_check_due():

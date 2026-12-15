@@ -62,7 +62,7 @@ from ripper.net import open_site, proxy_for, url_host
 from ripper.tools import (TK_HINT, build_exe, clean_mac_junk, remove_retired_tools, tool_path)
 from ripper.sites import BROWSER_UA, _api_json
 from ripper.nz import (NZError, THREENOW_API, THREENOW_EPISODE, TVNZGeoError, TVNZSigninError, TVNZ_API_PASSWORD, TVNZ_API_USER, TVNZ_CDN, TVNZ_DEVICE_FILE, TVNZ_EDGE, TVNZ_EPISODE, TVNZ_EV, TVNZ_QUERY, _NZ_STREAM_HOSTS, _nz_expired, _nz_num, _nz_text_tracks, _threenow_hop, _threenow_playback, _tvnz_clean_manifest_url, _tvnz_device_jwt, _tvnz_post, _tvnz_tokens, nz_proxy_for, tvnz_harvest_chromium, tvnz_harvest_firefox, tvnz_signin_state)
-from ripper.update import headless_update, migrate_old_install
+from ripper.update import headless_update, migrate_old_install, prune_stale_modules
 from ripper.jobs import srt_cues, wait_site_calm
 
 
@@ -2975,6 +2975,7 @@ def main():
         return
     if "--update" in sys.argv:  # used by the Update bat
         clean_mac_junk(BASE_DIR, print)
+        prune_stale_modules(print)
         headless_update(full="--full" in sys.argv)
         return
     if "--version" in sys.argv:  # build self-check; windowed exes have no stdout
@@ -3002,6 +3003,7 @@ def main():
     except Exception:
         pass
     remove_retired_tools()
+    prune_stale_modules()
     clean_cdm_temp()
     if IS_WIN:
         try:  # crisp text on high-DPI screens: per-monitor v2, with fallbacks for older Windows

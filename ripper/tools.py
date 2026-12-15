@@ -1068,7 +1068,7 @@ def build_exe(log):
                   [py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
                    "--log-level", "WARN", "--name", APP_ID, "--distpath", os.path.join(work, "dist"),
                    "--workpath", os.path.join(work, "build"), "--specpath", work] + extras +
-                  [os.path.abspath(__file__)], log)
+                  [os.path.join(BASE_DIR, "royalripper.py")], log)
         dist = os.path.join(work, "dist")
         app = os.path.join(dist, APP_ID + ".app")
         exe = app if IS_MAC and os.path.isdir(app) else os.path.join(dist, APP_ID + EXE)

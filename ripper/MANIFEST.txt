@@ -1,0 +1,28 @@
+# Royal Ripper's ripper/ package, exactly as this version ships it.
+# One relative path per line; '/' separators. On startup the app deletes any
+# ripper/*.py that isn't listed here (a stale module left behind by an update
+# over an older layout) - and nothing outside ripper/.
+# Regenerate whenever a module is added or renamed, and keep it in step with
+# the release zip (SplitGuards fails the suite if the two ever drift apart).
+MANIFEST.txt
+__init__.py
+checkup.py
+gui/__init__.py
+gui/dialogs.py
+gui/library.py
+gui/pick.py
+gui/plugins.py
+gui/queue.py
+gui/search.py
+gui/updates.py
+gui/window.py
+jobs.py
+library.py
+logs.py
+net.py
+nz.py
+paths.py
+plugins.py
+sites.py
+tools.py
+update.py

@@ -561,3 +561,60 @@ class PluginStartupQuietTests(unittest.TestCase):
         rr.App._auto_app_check(app)  # stamp is fresh -> just reschedules
         self.assertEqual(self.dialogs, [])
         self.assertEqual(self.installs, [])
+
+
+class PruneStaleModulesTests(unittest.TestCase):
+    """ripper/MANIFEST.txt names every module this version ships: on startup the app
+    deletes ripper/*.py an older layout left behind (and its __pycache__ entry),
+    and nothing outside ripper/ is touched."""
+    def _tree(self):
+        root = tempfile.mkdtemp(prefix="prune-")
+        self.addCleanup(shutil.rmtree, root, True)
+        pkg = os.path.join(root, "ripper")
+        os.makedirs(os.path.join(pkg, "gui"))
+        with open(os.path.join(pkg, "MANIFEST.txt"), "w", encoding="utf-8") as f:
+            f.write("# comment line stays a comment\nMANIFEST.txt\n__init__.py\npaths.py\ngui/window.py\n")
+        for rel in ("__init__.py", "paths.py", "gui/window.py", "old_module.py"):
+            with open(os.path.join(pkg, rel.replace("/", os.sep)), "w", encoding="utf-8") as f:
+                f.write("# module\n")
+        cache = os.path.join(pkg, "__pycache__")
+        os.makedirs(cache)
+        for name in ("paths.cpython-312.pyc", "old_module.cpython-312.pyc"):
+            with open(os.path.join(cache, name), "w", encoding="utf-8") as f:
+                f.write("x")
+        with open(os.path.join(root, "settings.json"), "w", encoding="utf-8") as f:
+            f.write("{}")  # outside ripper/: must survive
+        return root, pkg, cache
+
+    def _prune(self, pkg):
+        saved = ripper.update.__file__
+        ripper.update.__file__ = os.path.join(pkg, "update.py")
+        self.addCleanup(setattr, ripper.update, "__file__", saved)
+        return ripper.update.prune_stale_modules(lambda t: None)
+
+    def test_stale_module_and_its_pycache_entry_go_the_shipped_stay(self):
+        root, pkg, cache = self._tree()
+        removed = self._prune(pkg)
+        self.assertEqual(sorted(removed), ["__pycache__/old_module.cpython-312.pyc", "old_module.py"])
+        self.assertFalse(os.path.exists(os.path.join(pkg, "old_module.py")))
+        self.assertFalse(os.path.exists(os.path.join(cache, "old_module.cpython-312.pyc")))
+        # shipped modules and their pycache stay; MANIFEST.txt stays
+        self.assertTrue(os.path.isfile(os.path.join(pkg, "paths.py")))
+        self.assertTrue(os.path.isfile(os.path.join(cache, "paths.cpython-312.pyc")))
+        self.assertTrue(os.path.isfile(os.path.join(pkg, "MANIFEST.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(pkg, "gui", "window.py")))
+        # nothing outside ripper/ was touched
+        self.assertTrue(os.path.isfile(os.path.join(root, "settings.json")))
+
+    def test_no_manifest_means_prune_nothing(self):
+        root, pkg, cache = self._tree()
+        os.remove(os.path.join(pkg, "MANIFEST.txt"))
+        self.assertEqual(self._prune(pkg), [])
+        self.assertTrue(os.path.isfile(os.path.join(pkg, "old_module.py")))
+        self.assertTrue(os.path.isfile(os.path.join(root, "settings.json")))
+
+    def test_an_empty_pycache_dir_is_tidyed_away(self):
+        root, pkg, cache = self._tree()
+        os.remove(os.path.join(cache, "paths.cpython-312.pyc"))
+        self._prune(pkg)
+        self.assertFalse(os.path.isdir(cache))  # empty after the stale entry went

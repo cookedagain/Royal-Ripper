@@ -244,7 +244,21 @@ class SplitGuards(unittest.TestCase):
         self.assertEqual(frozen_branch(old_src), frozen_branch(new_src),
                          "the frozen-exe branch of _base_dir changed")
 
-
+    def test_the_manifest_lists_every_ripper_module(self):
+        # ripper/MANIFEST.txt must name exactly the ripper/*.py files in the tree
+        # (plus itself): a new module without a MANIFEST line would be deleted by
+        # the startup prune on the user's PC the moment this version installs.
+        manifest = os.path.join(BASE, "ripper", "MANIFEST.txt")
+        with open(manifest, encoding="utf-8") as f:
+            listed = {l.strip().replace("\\", "/") for l in f
+                      if l.strip() and not l.strip().startswith("#")}
+        actual = set()
+        pkg = os.path.join(BASE, "ripper")
+        for dirpath, dirnames, filenames in os.walk(pkg):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]  # runtime artifacts, not shipped
+            for fn in filenames:
+                actual.add(os.path.relpath(os.path.join(dirpath, fn), pkg).replace("\\", "/"))
+        self.assertEqual(listed, actual, "ripper/MANIFEST.txt drifted from the tree")
 
     def test_rr_patch_targets_exist(self):
         # Every rr.NAME the tests rebind must exist on the royalripper module and
