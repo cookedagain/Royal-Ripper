@@ -31,7 +31,9 @@ NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: no console flashing
 
 def _base_dir():
     if not getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.abspath(__file__))
+        # the folder that contains royalripper.py: this package's parent
+        # (paths.py sits in ripper/, one level below the app folder)
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     d = os.path.dirname(os.path.abspath(sys.executable))
     marker = ".app" + os.sep + "Contents" + os.sep + "MacOS"
     if IS_MAC and marker in d:  # inside RoyalRipper.app: use the folder the app sits in
@@ -124,6 +126,19 @@ CONTAINERS = ["mp4", "mkv", "webm"]
 AUDIO_FORMATS = ["mp3", "m4a", "opus", "flac", "wav"]
 BROWSERS = ["None", "firefox", "chrome", "chromium", "edge", "brave", "opera", "vivaldi"] + \
     (["safari"] if IS_MAC else [])
+# re-encoding / GUI choice lists (moved here from jobs.py and sites.py in the
+# split - load_settings validates against them and paths imports no ripper
+# modules, so they live at the bottom of the dependency graph)
+ENC_CODECS = ["H.264", "H.265 (HEVC)", "AV1"]
+ENC_QUALITY = ["High", "Balanced", "Small"]
+ENC_SPEED = ["Fast", "Balanced", "Smallest files"]
+ENC_RESIZE = ["Keep", "1080p", "720p", "576p", "Upscale to 1080p"]
+NFO_STYLES = ["Off", "Scene (text)", "Kodi / Jellyfin (XML)"]
+MIN_QUALITIES = ["Off", "540p", "720p", "1080p"]
+PARALLEL = ["1", "2", "3"]
+ENC_AUDIO = ["Copy", "AAC 192k", "AAC 128k", "Opus 128k"]
+GPU_VENDORS = ["NVIDIA", "AMD", "Intel"]
+SIGNIN_BROWSER_CHOICES = ("Auto (Firefox first)", "Firefox", "Edge", "Chrome")
 
 # subtitle/track language tables and the media file extensions - shared by the site,
 # library and jobs code, so they live beside the other settings constants.
@@ -214,11 +229,6 @@ def load_settings():
         pass
     if not os.path.isfile(SETTINGS_FILE):
         s["cfg_ver"] = DEFAULTS["cfg_ver"]
-    # the preference tables live in jobs/sites: imported lazily (jobs/sites
-    # import paths themselves, so module level would be circular)
-    from ripper.jobs import (ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE,
-                             ENC_SPEED, GPU_VENDORS, MIN_QUALITIES, NFO_STYLES, PARALLEL)
-    from ripper.sites import SIGNIN_BROWSER_CHOICES
     for k, choices in (("mode", ("Video", "Audio")), ("quality", QUALITIES), ("container", CONTAINERS),
                        ("audio_fmt", AUDIO_FORMATS), ("template", list(TEMPLATES)), ("frags", FRAGMENTS),
                        ("cookies", BROWSERS), ("signin_browser", SIGNIN_BROWSER_CHOICES),
@@ -240,8 +250,8 @@ def load_settings():
     return s
 
 
-# (the preference tables jobs/sites define are imported lazily by
-# load_settings above - jobs/sites import paths, so module level is circular)
+# the settings choice tables above (ENC_*, SIGNIN_BROWSER_CHOICES, ...) are
+# defined in this module so load_settings needs no other ripper module
 
 
 # ---- state-file and stamp helpers (moved from royalripper.py in the split;

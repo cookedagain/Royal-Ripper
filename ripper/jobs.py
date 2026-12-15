@@ -20,7 +20,9 @@ import urllib.request
 
 import ripper.nz
 from ripper.library import probe_media
-from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, EXE, LANG2, PROG_TAG,
+from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, ENC_CODECS,
+                          ENC_QUALITY, ENC_SPEED, EXE, LANG2,
+                          PROG_TAG,
                           FRAGMENTS, IS_WIN,
                           LANG3, LANG_NAMES, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE,
                           TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
@@ -905,15 +907,7 @@ def run_nm3u8_captured(args, on_text, on_pct, set_proc, on_tracks=None):
 # Off by default: streams are copied as they are (fastest, no quality loss). The CPU encoders
 # work on every PC; the graphics-card ones only where the card and its driver support them,
 # which detect_hardware() checks by actually test-encoding.
-ENC_CODECS = ["H.264", "H.265 (HEVC)", "AV1"]
-ENC_QUALITY = ["High", "Balanced", "Small"]
-ENC_SPEED = ["Fast", "Balanced", "Smallest files"]
-ENC_RESIZE = ["Keep", "1080p", "720p", "576p", "Upscale to 1080p"]
-NFO_STYLES = ["Off", "Scene (text)", "Kodi / Jellyfin (XML)"]
-MIN_QUALITIES = ["Off", "540p", "720p", "1080p"]
-PARALLEL = ["1", "2", "3"]
-ENC_AUDIO = ["Copy", "AAC 192k", "AAC 128k", "Opus 128k"]
-GPU_VENDORS = ["NVIDIA", "AMD", "Intel"]
+# (the ENC_* / GPU_VENDORS choice tables themselves live in ripper.paths now)
 ENCODERS = {"CPU": ("libx264", "libx265", "libsvtav1"),
             "NVIDIA": ("h264_nvenc", "hevc_nvenc", "av1_nvenc"),
             "AMD": ("h264_amf", "hevc_amf", "av1_amf"),

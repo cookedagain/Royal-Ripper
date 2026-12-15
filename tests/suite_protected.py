@@ -32,7 +32,7 @@ class BoltUrlTests(unittest.TestCase):
     def test_rejects_http_userinfo_wrong_host_wrong_path(self):
         self.assertFalse(rr.bolt_url("http://manifest.prod.boltdns.net/manifest/x", "/manifest/"))
         self.assertFalse(rr.bolt_url("https://user:pw@manifest.prod.boltdns.net/manifest/x", "/manifest/"))
-        self.assertFalse(rr.bolt_url("https://evil.example/manifest/x", "/manifest/"))
+        self.assertFalse(rr.bolt_url("https://RP.example/manifest/x", "/manifest/"))
         self.assertFalse(rr.bolt_url("https://manifest.prod.boltdns.net/other", "/manifest/"))
 
     def test_empty_and_broken_urls_are_false_not_crashes(self):
@@ -53,8 +53,8 @@ class ProtectedSourceTests(unittest.TestCase):
         self.assertIsNone(rr._find_protected_source(self.page_data(widevine=False)))
 
     def test_rejects_non_boltdns_src_and_licence(self):
-        self.assertIsNone(rr._find_protected_source(self.page_data(src="https://evil.example/x.mpd")))
-        self.assertIsNone(rr._find_protected_source(self.page_data(licence="https://evil.example/lic")))
+        self.assertIsNone(rr._find_protected_source(self.page_data(src="https://RP.example/x.mpd")))
+        self.assertIsNone(rr._find_protected_source(self.page_data(licence="https://RP.example/lic")))
 
     def test_finds_text_tracks_sibling(self):
         tt = rr._find_text_tracks(self.page_data())
@@ -137,7 +137,7 @@ class PlainRouteDrmFallbackTests(unittest.TestCase):
     def opts(self, **over):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        o = dict(rr.DEFAULTS, outdir=tmp)
+        o = dict(ripper.paths.DEFAULTS, outdir=tmp)
         o.update(over)
         return o
 
@@ -252,14 +252,14 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
             def read(self): return self.body
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
         def flaky(req, timeout, *a, **kw):
             calls.append(1)
             if len(calls) < 3:
                 raise http.client.IncompleteRead(b"ab", 10)
             return FakeReply(self.mpd)
-        ripper.net.open_site = flaky
+        rr.open_site = flaky
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 3)
@@ -270,12 +270,12 @@ class TvnzMpdFetchRetryTests(unittest.TestCase):
     def test_a_4xx_is_not_retried(self):
         import urllib.error
         calls = []
-        real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        real_open_site = rr.open_site
+        self.addCleanup(setattr, rr, "open_site", real_open_site)
         def gone(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
-        ripper.net.open_site = gone
+        rr.open_site = gone
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 1)
@@ -393,8 +393,8 @@ class TvnzPostRetryTests(unittest.TestCase):
     def test_a_dropped_connection_is_retried(self):
         import urllib.error
         calls = []
-        real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        real_open_site = ripper.nz.open_site
+        self.addCleanup(setattr, ripper.nz, "open_site", real_open_site)
 
         class FakeReply:
             def read(self):
@@ -412,7 +412,7 @@ class TvnzPostRetryTests(unittest.TestCase):
                 raise urllib.error.URLError("ssl: unexpected eof")
             return FakeReply()
 
-        ripper.net.open_site = flaky
+        ripper.nz.open_site = flaky
         self.assertEqual(ripper.nz._tvnz_post("https://x", {"a": 1}), {"ok": True})
         self.assertEqual(len(calls), 3)
 
@@ -420,14 +420,14 @@ class TvnzPostRetryTests(unittest.TestCase):
         import io
         import urllib.error
         calls = []
-        real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        real_open_site = ripper.nz.open_site
+        self.addCleanup(setattr, ripper.nz, "open_site", real_open_site)
 
         def denied(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b""))
 
-        ripper.net.open_site = denied
+        ripper.nz.open_site = denied
         with self.assertRaises(ripper.nz.NZError):
             ripper.nz._tvnz_post("https://x", {"a": 1})
         self.assertEqual(len(calls), 1)
@@ -593,7 +593,7 @@ class NmProtectedArgsTests(unittest.TestCase):
     manifests without roles, so other sites behave exactly as before."""
 
     def test_cap_drops_taller_heights_and_the_description_audio(self):
-        o = dict(rr.DEFAULTS, frags="32")
+        o = dict(ripper.paths.DEFAULTS, frags="32")
         got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", r"\\w", o,
                                    keys_file="k.txt", proxy="http://127.0.0.1:1",
                                    heights=[1080, 720, 576, 432, 360, 234], cap=720,
@@ -607,7 +607,7 @@ class NmProtectedArgsTests(unittest.TestCase):
         self.assertEqual(got[got.index("--custom-proxy") + 1], "http://127.0.0.1:1")
 
     def test_best_quality_drops_only_the_description_audio(self):
-        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(rr.DEFAULTS),
+        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(ripper.paths.DEFAULTS),
                                    heights=[1080, 720])
         self.assertNotIn("--drop-video", got)
         self.assertEqual(got[got.index("--drop-audio") + 1], "role=description:for=all")
@@ -617,7 +617,7 @@ class NmProtectedArgsTests(unittest.TestCase):
         self.assertEqual(got[got.index("--thread-count") + 1], "4")
 
     def test_no_heights_still_steers_the_audio(self):
-        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(rr.DEFAULTS))
+        got = rr.nm_protected_args("nm.exe", "https://x/v.mpd", "w", dict(ripper.paths.DEFAULTS))
         self.assertNotIn("--drop-video", got)
         self.assertIn("--drop-audio", got)
 
@@ -1013,7 +1013,7 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             calls, posts = [], []
-            with mock.patch.object(ripper.net, "open_site", self._ctx(1, calls)), \
+            with mock.patch.object(rr, "open_site", self._ctx(1, calls)), \
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
                     mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \
@@ -1030,7 +1030,7 @@ class TvnzEdgeTokenRetryTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             calls, posts = [], []
-            with mock.patch.object(ripper.net, "open_site", self._ctx(3, calls)), \
+            with mock.patch.object(rr, "open_site", self._ctx(3, calls)), \
                     mock.patch.object(rr, "_tvnz_tokens", self._patched(posts)["_tvnz_tokens"]), \
                     mock.patch.object(rr, "_tvnz_post", self._patched(posts)["_tvnz_post"]), \
                     mock.patch.object(rr, "_tvnz_device_jwt", self._patched(posts)["_tvnz_device_jwt"]), \

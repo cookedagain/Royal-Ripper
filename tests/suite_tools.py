@@ -31,10 +31,10 @@ class EngineDownloadTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.ENGINE_DIR, ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch, ripper.tools.sha256_of)
-        rr.ENGINE_DIR = self.tmp
+        self.saved = (ripper.tools.ENGINE_DIR, ripper.tools.ENGINE_DOWNLOADS, ripper.tools.fetch, ripper.tools.sha256_of)
+        ripper.tools.ENGINE_DIR = self.tmp
         self.fetched = []
-        for name, val in zip(("ENGINE_DIR", "tools.ENGINE_DOWNLOADS", "net.fetch", "tools.sha256_of"), self.saved):
+        for name, val in zip(("tools.ENGINE_DIR", "tools.ENGINE_DOWNLOADS", "tools.fetch", "tools.sha256_of"), self.saved):
             mod, _, attr = name.rpartition(".")
             self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
 
@@ -48,7 +48,7 @@ class EngineDownloadTests(unittest.TestCase):
     def test_missing_engine_is_downloaded_and_verified(self):
         data = b"MZ engine bytes"
         ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", hashlib.sha256(data).hexdigest())}
-        ripper.net.fetch, ripper.tools.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
+        ripper.tools.fetch, ripper.tools.sha256_of = self.fake_fetch(data), lambda p: hashlib.sha256(data).hexdigest()
         got = ripper.tools.ensure_engines(lambda t: None)
         self.assertEqual(got, ["yt-dlp-modified.exe"])
         self.assertEqual(self.fetched, ["https://x/e.exe"])
@@ -58,7 +58,7 @@ class EngineDownloadTests(unittest.TestCase):
 
     def test_checksum_mismatch_deletes_the_file_and_fails(self):
         ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://x/e.exe", "f" * 64)}
-        ripper.net.fetch, ripper.tools.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
+        ripper.tools.fetch, ripper.tools.sha256_of = self.fake_fetch(b"something else"), lambda p: "a" * 64
         with self.assertRaises(RuntimeError) as cm:
             ripper.tools.ensure_engines(lambda t: None)
         self.assertIn("doesn't match the pinned checksum", str(cm.exception))
@@ -82,7 +82,7 @@ class EngineDownloadTests(unittest.TestCase):
         self.assertEqual(self.fetched, [])
 
     def test_shipped_files_no_longer_include_the_engines(self):
-        self.assertFalse([f for f in rr.SHIPPED_FILES if "/engines/" in f])
+        self.assertFalse([f for f in ripper.update.SHIPPED_FILES if "/engines/" in f])
         self.assertIn("bin/engines/*.exe", open(os.path.join(BASE, ".gitignore"), encoding="utf-8").read())
 
 class AvFixBatTests(unittest.TestCase):
@@ -822,7 +822,7 @@ class NM3u8LogTests(unittest.TestCase):
         glued = ("20:30:41.253 INFO : Vid*CENC 1280x720 | 2992 Kbps | 096e | 375 Segments | ~12m30s"
                  "20:30:41.253 INFO : Vid*CENC 960x540 | 1196 Kbps | 1342 | 375 Segments | ~12m30s"
                  "20:30:41.254 INFO : Aud*CENC 759e | 125 Kbps | mp4a.40.2 | en | 379 Segments | ~12m31s")
-        out = rr.split_nm3u8_log(glued)
+        out = ripper.jobs.split_nm3u8_log(glued)
         self.assertEqual(len(out), 3)
         self.assertTrue(out[0].startswith("20:30:41.253 INFO : Vid*CENC 1280x720"))
         self.assertTrue(out[2].startswith("20:30:41.254 INFO : Aud*CENC"))
@@ -830,19 +830,19 @@ class NM3u8LogTests(unittest.TestCase):
     def test_entry_with_glued_bar_keeps_only_the_entry(self):
         line = ("20:30:41.661 WARN : Type: cenc" + self.BAR % "0/376 0.00% -0.00Bps --:--:--"
                 + self.AUD % "0/100 0.00% -    -    --:--:--")
-        self.assertEqual(rr.split_nm3u8_log(line), ["20:30:41.661 WARN : Type: cenc"])
+        self.assertEqual(ripper.jobs.split_nm3u8_log(line), ["20:30:41.661 WARN : Type: cenc"])
 
     def test_pure_bar_run_is_dropped(self):
         bars = (self.BAR % "12/376 3.19% 7.92MB/270.76MB1.31MBps00:02:55"
                 + self.AUD % "0/100 0.00%               -    -     --:--:--") * 40
-        self.assertEqual(rr.split_nm3u8_log(bars), [])
+        self.assertEqual(ripper.jobs.split_nm3u8_log(bars), [])
 
     def test_crash_text_glued_into_a_bar_survives(self):
         crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
                  "file because it is being used by another process.")
         line = (self.BAR % "65/380 17.11% 2.05MB/12.16MB131.58KBps00:01:21" + crash
                 + "20:31:05.000 INFO : [0x1]: Video, h264 (avc1), 1280x720")
-        out = rr.split_nm3u8_log(line)
+        out = ripper.jobs.split_nm3u8_log(line)
         self.assertEqual(len(out), 2)
         self.assertIn("Unhandled exception", out[0])
         self.assertIn("being used by another process", out[0])
@@ -851,7 +851,7 @@ class NM3u8LogTests(unittest.TestCase):
     def test_bare_crash_line_is_kept(self):
         crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
                  "file because it is being used by another process.")
-        self.assertEqual(rr.split_nm3u8_log(crash), [crash])
+        self.assertEqual(ripper.jobs.split_nm3u8_log(crash), [crash])
 
 class NmTracksTests(unittest.TestCase):
     """The queue row's live progress for N_m3u8DL-RE runs. The tool prints one bar
@@ -868,14 +868,14 @@ class NmTracksTests(unittest.TestCase):
              "0/100 0.00% -    -    --:--:--")
 
     def test_video_bar_drives_the_row(self):
-        tracks = rr.nm_tracks(self.GLUED)
+        tracks = ripper.jobs.nm_tracks(self.GLUED)
         self.assertEqual(dict((t[0], t[1:]) for t in tracks)["Vid"],
                          (12, 456, 2.63, "1.31MB/s", "00:02:52"))
         self.assertEqual(ripper.jobs.nm_row_text(tracks),
                          ("Downloading video 12/456", 2.63, "1.31MB/s", "00:02:52"))
 
     def test_idle_tracks_do_not_drag_the_row_to_zero(self):
-        tracks = rr.nm_tracks(self.GLUED)
+        tracks = ripper.jobs.nm_tracks(self.GLUED)
         self.assertEqual(dict((t[0], t[1:]) for t in tracks)["Aud"],
                          (0, 100, 0.0, "", ""))
 
@@ -884,7 +884,7 @@ class NmTracksTests(unittest.TestCase):
                 "456/456 100.00% -    -    --:--:--"
                 "Aud 128 Kbps | en | 2CH | Main   ------------------------------ "
                 "37/100 37.00% -0.66MBps00:00:04")
-        row = ripper.jobs.nm_row_text(rr.nm_tracks(bars))
+        row = ripper.jobs.nm_row_text(ripper.jobs.nm_tracks(bars))
         self.assertEqual(row, ("Downloading audio 37/100", 37.0, "0.66MB/s", "00:00:04"))
 
     def test_all_bars_done_means_merging(self):
@@ -892,20 +892,20 @@ class NmTracksTests(unittest.TestCase):
                 "456/456 100.00% -    -    --:--:--"
                 "Aud 128 Kbps | en | 2CH | Main   ------------------------------ "
                 "100/100 100.00% -    -    --:--:--")
-        self.assertEqual(ripper.jobs.nm_row_text(rr.nm_tracks(bars)), ("Merging segments", 100.0, "", ""))
+        self.assertEqual(ripper.jobs.nm_row_text(ripper.jobs.nm_tracks(bars)), ("Merging segments", 100.0, "", ""))
 
     def test_label_is_not_matched_mid_word(self):
         # "Subtitle" carries "Sub" inside it and a listing line carries "cencVid" -
         # neither may produce a phantom track
         bars = ("Sub en | wvtt | Subtitle         ------------------------------ "
                 "0/100 0.00% -    -    --:--:--")
-        self.assertEqual([t[0] for t in rr.nm_tracks(bars)], ["Sub"])
-        self.assertEqual(rr.nm_tracks("Type: cencVid 1280x720 | 2992 Kbps"), [])
+        self.assertEqual([t[0] for t in ripper.jobs.nm_tracks(bars)], ["Sub"])
+        self.assertEqual(ripper.jobs.nm_tracks("Type: cencVid 1280x720 | 2992 Kbps"), [])
 
     def test_just_started_speed_loses_its_minus(self):
         bars = ("Vid 1920x1080 | 4000 Kbps | Main ------------------------------ "
                 "1/456 0.22% -0.00Bps00:53:15")
-        tracks = rr.nm_tracks(bars)
+        tracks = ripper.jobs.nm_tracks(bars)
         self.assertEqual(tracks[0][4], "0.00B/s")
         self.assertEqual(tracks[0][5], "00:53:15")
 

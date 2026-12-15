@@ -57,20 +57,14 @@ ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
 ripper.MODULES.append(ripper.update)
 ripper.MODULES.append(ripper.checkup)
-from ripper.paths import (ARCHIVE_FILE, AUTO_RETRY_WAIT, BASE_DIR, BIN_DIR, BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, EXE, GITHUB_API, HISTORY_FILE, IS_WIN, NO_WINDOW, PLUGIN_DIR, SETTINGS_FILE, WEATHER_SPIN_CAP, _load_json, _save_json, load_settings, nice_name)
-
-
-from ripper.logs import friendly_error, is_noisy_warning, mask_args, scrub
-from ripper.net import (open_site, proxy_for, set_proxies, url_host)
+from ripper.paths import BASE_DIR, BIN_DIR, IS_WIN, NO_WINDOW, WEATHER_SPIN_CAP, _load_json, _save_json, nice_name
+from ripper.net import open_site, proxy_for, url_host
 from ripper.tools import (TK_HINT, build_exe, clean_mac_junk, remove_retired_tools, tool_path)
-from ripper.sites import (BROWSER_UA, _api_json)
+from ripper.sites import BROWSER_UA, _api_json
 from ripper.nz import (NZError, THREENOW_API, THREENOW_EPISODE, TVNZGeoError, TVNZSigninError, TVNZ_API_PASSWORD, TVNZ_API_USER, TVNZ_CDN, TVNZ_DEVICE_FILE, TVNZ_EDGE, TVNZ_EPISODE, TVNZ_EV, TVNZ_QUERY, _NZ_STREAM_HOSTS, _nz_expired, _nz_num, _nz_text_tracks, _threenow_hop, _threenow_playback, _tvnz_clean_manifest_url, _tvnz_device_jwt, _tvnz_post, _tvnz_tokens, nz_proxy_for, tvnz_harvest_chromium, tvnz_harvest_firefox, tvnz_signin_state)
-from ripper.plugins import (_repo_row, extract_plugin, gh_json, install_plugin, installed_plugins, plugin_folder)
-from ripper.update import (APP_REPO, APP_UPDATE_DIR, INSTALL_CHECK_FILE, SHIPPED_FILES, _install_check_due, check_app_update, headless_update, install_selfcheck, migrate_old_install, prepare_app_update)
-from ripper.checkup import (app_checkup, checkup_report_text, diagnose)
+from ripper.update import headless_update, migrate_old_install
+from ripper.jobs import srt_cues, wait_site_calm
 
-from ripper.library import (add_history, list_entries, load_history, load_watch, probe_media, save_watch, unseen_episodes)
-from ripper.jobs import (keeps_item_line, srt_cues, wait_site_calm)
 
 
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from
@@ -2939,7 +2933,7 @@ def nz_prot_pssh(prot, url, resolve, log=lambda t: None, stop=None, sleep=time.s
 
 # The knobs of the mapping, named so they read as policy:
 import ripper.gui
-from ripper.gui import App, close_app, hard_exit
+from ripper.gui import App, hard_exit
 ripper.MODULES.append(ripper.gui.window)
 ripper.MODULES.append(ripper.gui.queue)
 ripper.MODULES.append(ripper.gui.dialogs)
@@ -2949,7 +2943,6 @@ ripper.MODULES.append(ripper.gui.plugins)
 ripper.MODULES.append(ripper.gui.library)
 ripper.MODULES.append(ripper.gui.updates)
 ripper.MODULES.append(ripper.gui)  # close_app/hard_exit live here; patches must reach them
-_unused = (close_app, APP_UPDATE_DIR, ARCHIVE_FILE, AUTO_RETRY_WAIT, BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, EXE, GITHUB_API, HISTORY_FILE, PLUGIN_DIR, SETTINGS_FILE, _install_check_due, add_history, app_checkup, check_app_update, checkup_report_text, diagnose, friendly_error, gh_json, install_plugin, install_selfcheck, installed_plugins, is_noisy_warning, keeps_item_line, list_entries, load_history, load_settings, load_watch, mask_args, prepare_app_update, probe_media, save_watch, scrub, set_proxies, unseen_episodes, APP_REPO, INSTALL_CHECK_FILE, SHIPPED_FILES, _repo_row, plugin_folder, extract_plugin)
 
 
 
@@ -3029,14 +3022,6 @@ def main():
     App(root)
     root.mainloop()
     hard_exit()  # on_close already hard-exits; this covers any other mainloop exit
-
-
-# ---- the ripper loader + patch propagation (docs/PROPOSAL-module-split.md) --
-# The modules import what they use explicitly now; share() keeps only the
-# rr.<name> facade for the main module and the propagating module __setattr__,
-# so patching any module (royalripper.X = fake or ripper.<mod>.X = fake)
-# rebinds the name everywhere it is visible.
-ripper.share(sys.modules[__name__])
 
 
 if __name__ == "__main__":

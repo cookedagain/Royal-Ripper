@@ -16,7 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from ripper.paths import BASE_DIR, IS_MAC, IS_WIN
+from ripper.paths import BASE_DIR, IS_MAC, IS_WIN, SIGNIN_BROWSER_CHOICES
 from ripper.net import canonical_site, fetch_text, open_site, url_host, host_matches
 
 # ------------------------------------------------------------- site recipes
@@ -1013,7 +1013,7 @@ def firefox_state(domain):
 
 
 BROWSER_LABEL = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}
-SIGNIN_BROWSER_CHOICES = ("Auto (Firefox first)", "Firefox", "Edge", "Chrome")
+# SIGNIN_BROWSER_CHOICES lives in ripper.paths now (it is a settings choice list)
 
 
 def signin_order(pref=None):

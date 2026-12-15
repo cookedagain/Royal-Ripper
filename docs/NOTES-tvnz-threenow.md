@@ -1588,3 +1588,83 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
   pyflakes clean; GUI smoke == all good; fresh import of royalripper OK
   (VERSION 1.4.0). ripper/bin/ runtime junk that rode into the first commit
   was untracked again and .gitignore gained ripper/bin/.
+
+
+## 2026-12-15 - step 14 finished: retargets, plugin-dialog leak, guards (split branch)
+
+Continuation of the step-14 work on the `split` branch (all in `Z:\Royal-Ripper`).
+Suite went from 533/7F+9E/6 skips to **536/0F/0E/0 skips**.
+
+### The two popups the owner saw ("code written by evil" + "tackons2026 is built in")
+Root cause was the test suite, not the app - the dialogs are click-only in the app
+code (`ripper/gui/plugins.py`: `_plugin_install` asks, `plugin_update` explains
+built-in; nothing at startup or in the scheduled check walks installed plugins):
+
+- `tests/suite_updates.py::PluginSafetyTests` patched `ripper.gui.window.messagebox`,
+  but after the split `_plugin_install` reads `ripper.gui.plugins`' own
+  `from tkinter import messagebox` binding -> the REAL tkinter askyesno popped on
+  screen mid-suite with the fixture name. Also its cleanup restored `rr.messagebox`
+  (the wrong binding), leaving the fake behind and breaking later suites.
+- `PluginSafetyTests.setUp` patched only `ripper.paths.PLUGIN_DIR`; `ripper.plugins`
+  holds its own by-value `PLUGIN_DIR` -> `install_plugin("owner/repo")` wrote the
+  fixture plugin into the LIVE `bin\yt-dlp-plugins\owner.repo\` (deleted; guard
+  added below now fails the suite if anything leaks again).
+- `InstallSelfCheckTests`/`UpdateChecksumTests` had the same patch-wrong-binding
+  shape (`fetch` read by `ripper.tools.ensure_engines`, `APP_UPDATE_DIR` cleanup
+  restoring `rr.` instead of `ripper.update.`).
+- Same class of leak in `suite_gui` (`SigninStateTests`, `_probe` restoring `rr.`
+  instead of `ripper.nz`/`ripper.jobs`) and `suite_sites` (`_load_json`, `_api_json`)
+  - these made WeatherRetry/ChromiumSignins/SplitGuards fail order-dependently.
+- All "evil" fixture names renamed to "RP" on the owner's request.
+
+### Fixes and new guards
+- `tests/_common.py`: `folder_snapshot()` + `FOLDER_SNAPSHOT` (relpath -> size+mtime,
+  skipping .git/__pycache__/tests); new last-running test
+  `tests/suite_logins.py::ZzWorkingFolderUntouchedTests` fails the suite if anything
+  outside tests/ was created/changed. It caught two more leaks:
+  - `install_selfcheck(base=tmp)` still stamps the real `INSTALL_CHECK_FILE` ->
+    suite_net's BOM test now patches it into tmp.
+  - `e.mp4` in the repo root: the DecodeVerify popen fake wrote the streamhash
+    output to `a[-1]` unconditionally; now that real ffprobe is found, the duration
+    probe's Popen (last arg = "e.mp4") hit the fake -> 84-byte junk file created in
+    CWD. The fake now only writes when the invocation is the decode (`-hash` in
+    args). Stray `e.mp4` deleted.
+- The 6 skips ("no local ffmpeg") are gone: `suite_queue._point_bin_at_real_tools`
+  defaults RR_TEST_BIN to the runtime copy's bin and patches EVERY BIN_DIR holder
+  (post-split `tool_path` reads `ripper.tools`' own binding), so the ffmpeg-dependent
+  tests actually run (against `Z:\scratch rip\bin` tools). `test_no_sidecar_without_ffprobe`
+  also retargeted its tool_path patch to every holder.
+- New quietness tests (`suite_updates.py::PluginStartupQuietTests`): building the
+  plugins view with a bundled + outdated store plugin installed shows both with
+  ZERO dialogs and ZERO install_plugin calls; the scheduled `_auto_app_check` with a
+  fresh stamp is equally silent. Plus the "built in"/trust messages remain click-only
+  (existing PluginSafetyTests, now with correct bindings).
+- `docs/_gui_smoke121.py` reworked for the split tree: window withdrawn (never
+  visible), messagebox patched on EVERY holder and recorded, asserts on the recorded
+  calls (no error/warning pop-ups), VERSION/RECIPES/opts checks updated to 1.4.0 +
+  NZ. Verdict: `== all good`.
+
+### Import graph (item 3, reprinted; lazy edges in parens - no import-time cycle)
+- paths (nothing; holds the 10 preference tables incl. ARCHIVE_FILE/HISTORY_FILE)
+- logs -> paths
+- net -> paths (lazy: nz)
+- tools -> paths, logs (lazy: sites, plugins)
+- sites -> paths, net (lazy: nz)
+- nz -> paths, net, sites (lazy: library <- the approved nz->library edge)
+- library -> paths, net, tools, sites, nz, plugins
+- plugins -> paths, net, tools
+- jobs -> paths, net, tools, sites, nz, library, plugins
+- update -> paths, net, plugins, library, tools
+- checkup -> paths, logs, tools, sites, nz, jobs, net, library, plugins, update
+- gui/{window,queue,dialogs,search,pick,plugins,library,updates} -> the layers above
+- royalripper.py (main) -> paths, net, tools, sites, nz, update, jobs, gui
+Every lazy edge points from a lower layer to one defined later, so the import order
+paths -> logs -> net -> tools -> sites -> nz -> library/plugins -> jobs -> update ->
+checkup -> gui -> main is acyclic.
+
+### Counts
+- Suite: 536 tests (531 + path-constants test + folder guard + 2 startup-quiet
+  tests + reworded skip fixes); 0 failures, 0 errors, 0 skips on 3.14.
+- kwarg sweep: OK: 65 module functions. pyflakes clean on royalripper.py and every
+  tests/*.py + docs/_gui_smoke121.py.
+- `ripper/bin/` stays deleted; .gitignore entry removed.

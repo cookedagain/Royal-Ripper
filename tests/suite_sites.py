@@ -23,6 +23,38 @@ from tests._common import (  # noqa: F401
 )
 
 
+def _holders(name):
+    """Every loaded module (royalripper + ripper*) carrying `name` as an attribute."""
+    import sys as _s
+    objs = []
+    for modname, m in list(_s.modules.items()):
+        if modname == "royalripper" or modname == "ripper" or modname.startswith("ripper."):
+            if hasattr(m, name):
+                objs.append(m)
+    return objs
+
+
+def everywhere(name, value):
+    """Bind name=value on royalripper and every ripper module that carries the
+    name. The split imports helpers by value, so a fake must reach every module
+    whose code reads it (what the old shared-namespace patching did for free).
+    Returns the restore callable for addCleanup."""
+    objs = _holders(name)
+    seen, uniq = set(), []
+    for o in objs:
+        if id(o) not in seen:
+            seen.add(id(o))
+            uniq.append(o)
+    saved = [(o, getattr(o, name)) for o in uniq]
+    for o in uniq:
+        setattr(o, name, value)
+
+    def restore():
+        for o, v in saved:
+            setattr(o, name, v)
+    return restore
+
+
 class SbsLdJsonTests(unittest.TestCase):
     SHOW_PAGE = ('<html><script type="application/ld+json">{"mainEntity":{"@type":"TVSeries",'
                  '"name":"Alone Australia","url":"https://www.sbs.com.au/ondemand/tv-series/alone-australia",'
@@ -47,13 +79,13 @@ class SbsLdJsonTests(unittest.TestCase):
                   '</script></html>')
 
     def patch_open(self, fake):
-        saved = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", saved)
-        ripper.net.open_site = fake
+        saved = ripper.sites.open_site
+        self.addCleanup(setattr, ripper.sites, "open_site", saved)
+        ripper.sites.open_site = fake
 
     def patch_api(self, fake):
         saved = ripper.sites._api_json
-        self.addCleanup(setattr, rr, "_api_json", saved)
+        self.addCleanup(setattr, ripper.sites, "_api_json", saved)
         ripper.sites._api_json = fake
 
     def fake_page(self, body, calls):
@@ -262,7 +294,7 @@ class ShowListingTests(unittest.TestCase):
         def fake(url, headers=None, timeout=15):
             calls.append(url)
             if "content-search" in url:
-                self.assertEqual(headers.get("x-api-key"), rr.SBS_API_KEY)
+                self.assertEqual(headers.get("x-api-key"), ripper.sites.SBS_API_KEY)
                 return {"items": [{"entityType": "TV_SERIES", "slug": "my-show", "id": "uuid-1"},
                                   {"entityType": "TV_SERIES", "slug": "not-it", "id": "uuid-2"}]}
             return {"seasons": [{"episodes": [{"mpxMediaID": 2172633667830, "title": "Fired Up"},
@@ -296,7 +328,7 @@ class ShowListingTests(unittest.TestCase):
 
     # -- iView --------------------------------------------------------------
     def test_iview_show_episodes_scrape_video_ids_and_titles(self):
-        ripper.net.fetch_text = lambda url, headers=None, timeout=30: (
+        ripper.sites.fetch_text = lambda url, headers=None, timeout=30: (
             '<html><a href="/video/RA2505V016S00">1</a><a href="/video/RA2505V015S00">2</a>'
             '<a href="/video/RA2505V014S00">3</a>'
             '<script>{\\"items\\":[{\\"id\\":\\"RA2505V016S00\\",\\"key\\":\\"item-x\\",'
@@ -310,7 +342,7 @@ class ShowListingTests(unittest.TestCase):
                                ("Episode 14", "https://iview.abc.net.au/video/RA2505V014S00")])
 
     def test_iview_show_deduplicates_video_ids(self):
-        ripper.net.fetch_text = lambda url, headers=None, timeout=30: (
+        ripper.sites.fetch_text = lambda url, headers=None, timeout=30: (
             '<a href="/video/RA1">a</a><a href="/video/RA1">b</a><a href="/video/RA2">c</a>')
         eps = ripper.sites.iview_show_episodes("x", lambda t: None)
         self.assertEqual([e[1] for e in eps],
@@ -328,7 +360,7 @@ class SevenListingTests(unittest.TestCase):
             return {"items": [{"contentLink": {"url": "/x?episode-id=ABC01-001"}, "title": "Episode 1"},
                               {"contentLink": {"url": "/x?episode-id=ABC01-002"}, "title": "Episode 2"}]}
 
-        self.addCleanup(setattr, rr, "_api_json", ripper.sites._api_json)
+        self.addCleanup(setattr, ripper.sites, "_api_json", ripper.sites._api_json)
         ripper.sites._api_json = fake_api
         eps = ripper.sites.sevenplus_episodes("some-show")
         self.assertEqual(eps, [("Episode 1", "https://7plus.com.au/some-show?episode-id=ABC01-001"),
@@ -348,7 +380,7 @@ class SevenTitleNumberingTests(unittest.TestCase):
     def setUpClass(cls):
         args = ripper.jobs.build_args(
             "yt-dlp", "https://7plus.com.au/fat-pizza-back-in-business?episode-id=FATP02-005",
-            dict(rr.DEFAULTS))
+            dict(ripper.paths.DEFAULTS))
         cls.rx = args[args.index("--parse-metadata") + 1].split(":", 1)[1]
 
     def test_the_plain_season_episode_title(self):
@@ -364,7 +396,7 @@ class SevenTitleNumberingTests(unittest.TestCase):
     def test_other_titles_and_sites_are_untouched(self):
         self.assertIsNone(re.search(self.rx, "The Magic Xylophone"))
         self.assertNotIn("--parse-metadata", ripper.jobs.build_args(
-            "yt-dlp", "https://www.sbs.com.au/ondemand/tv-series/some-show", dict(rr.DEFAULTS)))
+            "yt-dlp", "https://www.sbs.com.au/ondemand/tv-series/some-show", dict(ripper.paths.DEFAULTS)))
 
     def test_the_helper_gates_on_7plus_only(self):
         # the read phases (read_the_page / _protected_resolve) ride the helper too -
@@ -376,13 +408,13 @@ class WebSearchTitleTests(unittest.TestCase):
     """web_search's title cleanup splits on the real dash/pipe separators."""
 
     def setUp(self):
-        self._saved = ripper.net.fetch_text
-        ripper.net.fetch_text = lambda url, headers=None, timeout=15: (
+        self._saved = ripper.sites.fetch_text
+        ripper.sites.fetch_text = lambda url, headers=None, timeout=15: (
             "<item><title>Bluey \u2014 Watch Full Episodes</title>"
             "<link>https://iview.abc.net.au/show/bluey</link></item>"
             "<item><title>Grill&#8217;d &#8211; the story</title>"
             "<link>https://iview.abc.net.au/show/Grilld</link></item>")
-        self.addCleanup(setattr, rr, "fetch_text", self._saved)
+        self.addCleanup(setattr, ripper.sites, "fetch_text", self._saved)
 
     def test_titles_split_on_real_dashes(self):
         self.assertEqual(ripper.sites.web_search("bluey", "ABC iView"), [
@@ -399,7 +431,7 @@ class TenNewShapeTests(unittest.TestCase):
             if url not in mapping:
                 raise OSError("404: " + url)
             return mapping[url]
-        patcher = mock.patch.object(rr, "_http_text", fake)
+        patcher = mock.patch.object(ripper.sites, "_http_text", fake)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -440,7 +472,7 @@ class TenNewShapeTests(unittest.TestCase):
         def fake(url, timeout=30):
             called.append(url)
             return SEASON_PAGE
-        with mock.patch.object(rr, "_http_text", fake):
+        with mock.patch.object(ripper.sites, "_http_text", fake):
             self.assertEqual(ripper.sites.ten_season_episodes(
                 "https://10.com.au/big-brother/sh251001ntbfa/video/tpv261207hralg"), [])
             self.assertEqual(called, [])
@@ -480,8 +512,8 @@ class NZSiteTests(unittest.TestCase):
         self.assertIsNone(rr.proxy_for("https://other.example-cdn.net/a.mpd"))
 
     def test_nz_proxy_beats_the_per_site_table(self):
-        rr.set_proxies("tvnz.co.nz http://table:1")
-        self.addCleanup(rr.set_proxies, "")
+        ripper.net.set_proxies("tvnz.co.nz http://table:1")
+        self.addCleanup(ripper.net.set_proxies, "")
         ripper.nz.set_nz_proxy("http://nz:2")
         self.assertEqual(rr.proxy_for("https://www.tvnz.co.nz/x"), "http://nz:2")
         self.assertEqual(rr.proxy_for("https://threenow.co.nz/x"), None)
@@ -546,9 +578,9 @@ class NZSiteTests(unittest.TestCase):
         msg = ("%s.%s" % (head, body)).encode()
         raw = base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4))
         self.assertTrue(hmac.compare_digest(hmac.new(base64.b64decode(secret), msg,
-                                                     rr.hashlib.sha256).digest(), raw))
+                                                     ripper.tools.hashlib.sha256).digest(), raw))
         self.assertFalse(hmac.compare_digest(hmac.new(secret.encode(), msg,
-                                                      rr.hashlib.sha256).digest(), raw))
+                                                      ripper.tools.hashlib.sha256).digest(), raw))
 
     # -- caption shapes -------------------------------------------------------
     def test_text_tracks_from_every_shape(self):
@@ -571,28 +603,29 @@ class NZSiteTests(unittest.TestCase):
 
     # -- the sign-in state ----------------------------------------------------
     def test_signin_state_needs_an_unexpired_token(self):
-        saved = rr._load_json
-        self.addCleanup(setattr, rr, "_load_json", saved)
-        rr._load_json = lambda path, default: {}
+        saved = ripper.paths._load_json
+        self.addCleanup(setattr, ripper.paths, "_load_json", saved)
+        ripper.paths._load_json = lambda path, default: {}
         self.assertEqual(ripper.nz.tvnz_signin_state(), "no")
-        rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() - 10}
+        ripper.paths._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() - 10}
         self.assertEqual(ripper.nz.tvnz_signin_state(), "no")
-        rr._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() + 3600}
+        ripper.paths._load_json = lambda path, default: {"accessToken": "x", "expiresAt": time.time() + 3600}
         self.assertEqual(ripper.nz.tvnz_signin_state(), "ready")
 
     def test_harvest_reads_firefox_localstorage(self):
         import sqlite3
-        saved_profiles, saved_load, saved_save = ripper.sites.firefox_profiles, rr._load_json, rr._save_json
-        self.addCleanup(setattr, rr, "firefox_profiles", saved_profiles)
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "_save_json", saved_save)
         at = ("eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE3OTcyMzI1NDh9.SIGNATURE")
         written = {}
 
         def fake_save(path, data):
             written[path] = data
-        rr._save_json = fake_save
-        rr._load_json = lambda path, default: {}
+        self.addCleanup(everywhere("_save_json", fake_save))
+        self.addCleanup(everywhere("_load_json", lambda path, default: {}))
+
+        def set_profiles(value):
+            for o in _holders("firefox_profiles"):
+                o.firefox_profiles = value
+        self.addCleanup(set_profiles, ripper.sites.firefox_profiles)
         with tempfile.TemporaryDirectory() as prof:
             db = os.path.join(prof, "webappsstore.sqlite")
             con = sqlite3.connect(db)
@@ -603,7 +636,7 @@ class NZSiteTests(unittest.TestCase):
                         ("nz.co.tvnz.www.:https:443", "contactID", "contact-123"))
             con.commit()
             con.close()
-            ripper.sites.firefox_profiles = lambda root=None: [prof]
+            set_profiles(lambda root=None: [prof])
             self.assertTrue(ripper.nz.tvnz_harvest_firefox())
         path = written.get(ripper.nz.TVNZ_TOKEN_FILE) or {}
         self.assertEqual(path.get("accessToken"), at)
@@ -616,7 +649,7 @@ class NZSiteTests(unittest.TestCase):
             con.execute("CREATE TABLE webappsstore2 (originAttributes, originKey, scope, key, value)")
             con.commit()
             con.close()
-            ripper.sites.firefox_profiles = lambda root=None: [prof]
+            set_profiles(lambda root=None: [prof])
             self.assertFalse(ripper.nz.tvnz_harvest_firefox())
 
     # -- the ThreeNow play data ----------------------------------------------
@@ -634,9 +667,6 @@ class NZSiteTests(unittest.TestCase):
                              "kind": "captions"}]}
 
     def test_threenow_resolve_builds_the_protected_route(self):
-        saved_api, saved_open = ripper.sites._api_json, ripper.net.open_site
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
-        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         calls = []
 
         def fake_api(url, headers=None, timeout=15):
@@ -644,25 +674,23 @@ class NZSiteTests(unittest.TestCase):
             if "fullscreen.nz" in url:
                 return self.fullscreen_fixture()
             return self.brightcove_fixture()
-        ripper.sites._api_json = fake_api
+        self.addCleanup(everywhere("_api_json", fake_api))
+
+        mpd = ('<MPD><ContentComponent/><ContentProtection value="cenc"/>'
+               '<cenc:pssh>AAAA</cenc:pssh>'
+               ' bc:licenseAcquisitionUrl="http://manifest.prod.boltdns.net/fresh?token=2&amp;x=1"/>'
+               '</MPD>')
 
         class FakeRead:
-            def __init__(self, body):
-                self.body = body
-
-            def read(self):
-                return self.body
-
             def __enter__(self):
                 return self
 
             def __exit__(self, *a):
                 return False
-        mpd = ('<MPD><ContentComponent/><ContentProtection value="cenc"/>'
-               '<cenc:pssh>AAAA</cenc:pssh>'
-               ' bc:licenseAcquisitionUrl="http://manifest.prod.boltdns.net/fresh?token=2&amp;x=1"/>'
-               '</MPD>')
-        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeRead(mpd.encode())
+
+            def read(self, *a):
+                return mpd.encode()
+        self.addCleanup(everywhere("open_site", lambda req, timeout, *a, **kw: FakeRead()))
         out = rr.threenow_resolve(
             "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
         self.assertEqual(len(calls), 2)
@@ -679,20 +707,17 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["text_tracks"][0]["src"], "https://manifest.prod.boltdns.net/en.vtt")
 
     def test_threenow_resolve_takes_m_style_video_ids(self):
-        saved_api, saved_open = ripper.sites._api_json, ripper.net.open_site
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
-        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
         catalogue = {"name": "7 Days", "seasons": [{"seasonNumber": 19, "episodes": [
             {"videoId": "M112814-671", "externalMediaId": "6407856819999", "name": "Episode 19",
              "episode": 19, "showTitle": "7 Days", "expiryDate": "2029-01-01T00:00:00Z"}]}]}
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: catalogue if "/shows/" in url \
-            else self.brightcove_fixture()
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15:
+                                   catalogue if "/shows/" in url else self.brightcove_fixture()))
 
         class FakeRead:
             def __init__(self, body):
                 self.body = body
 
-            def read(self):
+            def read(self, *a):
                 return self.body
 
             def __enter__(self):
@@ -700,7 +725,7 @@ class NZSiteTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeRead(b"<MPD/>")
+        self.addCleanup(everywhere("open_site", lambda req, timeout, *a, **kw: FakeRead(b"<MPD/>")))
         out = rr.threenow_resolve(
             "https://www.threenow.co.nz/shows/7-days/episode-19/mac_sh_61183/M112814-671")
         self.assertEqual(out["info"]["id"], "M112814-671")
@@ -710,9 +735,7 @@ class NZSiteTests(unittest.TestCase):
         self.assertEqual(out["source"]["src"], "https://manifest.prod.boltdns.net/x/manifest.mpd")
 
     def test_threenow_resolve_words_a_gone_episode(self):
-        saved_api = ripper.sites._api_json
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"seasons": []}
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: {"seasons": []}))
         with self.assertRaises(ripper.nz.NZError) as ctx:
             rr.threenow_resolve(
                 "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314")
@@ -721,15 +744,8 @@ class NZSiteTests(unittest.TestCase):
     # -- the TVNZ+ play chain -------------------------------------------------
     def fake_tvnz_chain(self, authorize_body=None):
         """A fake TVNZ+ edge/evergent: entitlements, register and authorize in memory."""
-        saved_post, saved_open, saved_api = ripper.nz._tvnz_post, ripper.net.open_site, ripper.sites._api_json
-        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
-        self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
-        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
-        ripper.nz.tvnz_harvest_firefox = lambda log=None: False  # the browser harvests stay offline
-        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
+        self.addCleanup(everywhere("tvnz_harvest_firefox", lambda log=None: False))
+        self.addCleanup(everywhere("tvnz_harvest_chromium", lambda log=None: False))
         state = {"authorize": None, "register": None}
 
         def fake_post(url, body, headers=None):
@@ -750,19 +766,17 @@ class NZSiteTests(unittest.TestCase):
                     "licenseToken": "cat-token",
                     "subtitle": ["https://subs.tvnz-cdn.example/en.vtt"]}}
             raise AssertionError(url)
-        ripper.nz._tvnz_post = fake_post
-        ripper.net.open_site = lambda req, timeout, *a, **kw: tests.suite_tools.FakeJsonRead(json.dumps(
-            {"access_token": "edge-token"}).encode())
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        self.addCleanup(everywhere("_tvnz_post", fake_post))
+        self.addCleanup(everywhere("open_site", lambda req, timeout, *a, **kw: tests.suite_tools.FakeJsonRead(
+            json.dumps({"access_token": "edge-token"}).encode())))
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: {"data": {}}))
         return state
 
     def test_tvnz_authorize_runs_the_whole_chain(self):
-        saved_load, saved_save = rr._load_json, rr._save_json
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "_save_json", saved_save)
-        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
         devices = {}
-        rr._save_json = lambda path, data: devices.__setitem__(path, data)
+        self.addCleanup(everywhere("_load_json",
+                                   lambda path, default: {"accessToken": "at", "contactID": "c-1"}))
+        self.addCleanup(everywhere("_save_json", lambda path, data: devices.__setitem__(path, data)))
         state = self.fake_tvnz_chain()
         play = rr.tvnz_authorize("colin-from-accounts-s1-e1-flash")
         self.assertEqual(play["contentUrl"], "https://vod.tvnz-cdn.example/manifest.mpd")
@@ -779,23 +793,18 @@ class NZSiteTests(unittest.TestCase):
     def test_tvnz_registers_the_signin_device_not_a_made_up_one(self):
         # TVNZ's register refuses a fresh uuid ("Invalid or missing device identifier"):
         # the device id must be the one the sign-in minted (the browser's 'deviceref').
-        saved_load, saved_save = rr._load_json, rr._save_json
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "_save_json", saved_save)
-        rr._load_json = lambda path, default: (
+        self.addCleanup(everywhere("_load_json", lambda path, default: (
             {"accessToken": "at", "contactID": "c-1", "deviceId": "dev-from-signin"}
-            if path == ripper.nz.TVNZ_TOKEN_FILE else default)
-        rr._save_json = lambda path, data: None
+            if path == ripper.nz.TVNZ_TOKEN_FILE else default)))
+        self.addCleanup(everywhere("_save_json", lambda path, data: None))
         state = self.fake_tvnz_chain()
         rr.tvnz_authorize("x")
         self.assertEqual(state["register"][0]["uniqueId"], "dev-from-signin")
 
     def test_tvnz_geo_error_is_worded_for_people(self):
-        saved_load, saved_save = rr._load_json, rr._save_json
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "_save_json", saved_save)
-        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
-        rr._save_json = lambda path, data: None
+        self.addCleanup(everywhere("_load_json",
+                                   lambda path, default: {"accessToken": "at", "contactID": "c-1"}))
+        self.addCleanup(everywhere("_save_json", lambda path, data: None))
         self.fake_tvnz_chain(authorize_body={
             "header": {"code": -1, "errors": [{"code": "40050151", "description": "Not entitled to play"}]}})
         with self.assertRaises(ripper.nz.TVNZGeoError) as ctx:
@@ -805,47 +814,35 @@ class NZSiteTests(unittest.TestCase):
 
     def test_tvnz_authorize_picks_up_a_browser_signin_when_it_has_none(self):
         # a sign-in made in Firefox/Edge/Chrome since - no dialog visit needed
-        saved_load, saved_save = rr._load_json, rr._save_json
-        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "_save_json", saved_save)
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
-        rr._load_json = lambda path, default=None: {}
-        rr._save_json = lambda path, data: None
+        self.addCleanup(everywhere("_load_json", lambda path, default=None: {}))
+        self.addCleanup(everywhere("_save_json", lambda path, data: None))
         self.fake_tvnz_chain()
 
         def fake_firefox_harvest(log=None):
-            rr._load_json = lambda path, default=None: {"accessToken": "fresh", "contactID": "c-1"}
+            everywhere("_load_json", lambda path, default=None: {"accessToken": "fresh", "contactID": "c-1"})
             return True
-        ripper.nz.tvnz_harvest_firefox = fake_firefox_harvest
+        self.addCleanup(everywhere("tvnz_harvest_firefox", fake_firefox_harvest))
         play = rr.tvnz_authorize("x")
         self.assertEqual(play["contentUrl"], "https://vod.tvnz-cdn.example/manifest.mpd")
 
     def test_tvnz_signin_error_when_the_token_has_run_out(self):
-        saved_post, saved_load = ripper.nz._tvnz_post, rr._load_json
-        saved_hf, saved_hc = ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium
-        self.addCleanup(setattr, rr, "_tvnz_post", saved_post)
-        self.addCleanup(setattr, rr, "_load_json", saved_load)
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved_hf)
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved_hc)
-        rr._load_json = lambda path, default: {"accessToken": "at", "contactID": "c-1"}
-        ripper.nz.tvnz_harvest_firefox = lambda log=None: False
-        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
-        ripper.nz._tvnz_post = lambda url, body, headers=None: {
+        self.addCleanup(everywhere("_load_json",
+                                   lambda path, default: {"accessToken": "at", "contactID": "c-1"}))
+        self.addCleanup(everywhere("tvnz_harvest_firefox", lambda log=None: False))
+        self.addCleanup(everywhere("tvnz_harvest_chromium", lambda log=None: False))
+        self.addCleanup(everywhere("_tvnz_post", lambda url, body, headers=None: {
             "GetEntitlementsResponseMessage": {"responseCode": "0",
-                                               "failureMessage": [{"errorCode": "111111111"}]}}
+                                               "failureMessage": [{"errorCode": "111111111"}]}}))
         with self.assertRaises(ripper.nz.TVNZSigninError) as ctx:
             rr.tvnz_authorize("x")
         self.assertIn("run out", str(ctx.exception))
 
     def test_tvnz_resolve_uses_the_catalogue_for_names(self):
-        saved_api, saved_auth = ripper.sites._api_json, rr.tvnz_authorize
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        saved_auth = rr.tvnz_authorize
         self.addCleanup(setattr, rr, "tvnz_authorize", saved_auth)
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: {"data": {
             "lon": [{"n": "Flash"}], "lostl": [{"n": "Colin from Accounts"}],
-            "snum": 1, "epnum": 1, "ed_dt": "2029-07-31T11:59:59Z"}}
+            "snum": 1, "epnum": 1, "ed_dt": "2029-07-31T11:59:59Z"}}))
         rr.tvnz_authorize = lambda cid, log=None: {
             "contentUrl": "https://vod.example/m.mpd", "licenseUrl": "https://vod.example/lic",
             "licenseToken": "cat", "subtitle": ["https://subs.example/en.vtt"]}
@@ -861,7 +858,7 @@ class NZSiteTests(unittest.TestCase):
     # -- the show listings ----------------------------------------------------
     def test_tvnz_show_listing_pages_through_and_skips_expired(self):
         saved_api = ripper.sites._api_json
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
+        self.addCleanup(setattr, ripper.sites, "_api_json", saved_api)
 
         def fake_api(url, headers=None, timeout=15):
             if "/tvseries/" in url:
@@ -875,15 +872,13 @@ class NZSiteTests(unittest.TestCase):
                     {"nu": "ep-old", "lon": [{"n": "Old"}], "snum": 1, "epnum": 2,
                      "ed_dt": "2020-01-01T00:00:00Z"}]}
             return {"data": []}
-        ripper.sites._api_json = fake_api
+        self.addCleanup(everywhere("_api_json", fake_api))
         entries = ripper.nz.tvnz_show_episodes("colin-from-accounts")
         self.assertEqual(entries, [
             ("S01E01 - One", "https://www.tvnz.co.nz/player/tvepisode/ep-1", "1", "1")])
 
     def test_threenow_show_listing(self):
-        saved_api = ripper.sites._api_json
-        self.addCleanup(setattr, rr, "_api_json", saved_api)
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: self.fullscreen_fixture()
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: self.fullscreen_fixture()))
         entries = ripper.nz.threenow_show_episodes("179659", "the-blame")
         self.assertEqual(entries, [(
             "S01E01 - Episode 1",
@@ -891,18 +886,16 @@ class NZSiteTests(unittest.TestCase):
             "1", "1")])
 
     def test_list_entries_routes_the_nz_shows(self):
-        saved = (ripper.nz.tvnz_show_episodes, ripper.nz.threenow_show_episodes)
-        self.addCleanup(setattr, rr, "tvnz_show_episodes", saved[0])
-        self.addCleanup(setattr, rr, "threenow_show_episodes", saved[1])
         hits = []
-        ripper.nz.tvnz_show_episodes = lambda slug, log=None: hits.append("tvnz") or [
-            ("S01E01 - X", "https://www.tvnz.co.nz/player/tvepisode/x", "1", "1")]
-        ripper.nz.threenow_show_episodes = lambda sid, slug="", log=None: hits.append("three") or [
-            ("S01E01 - Y", "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2", "1", "1")]
-        self.assertEqual(rr.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
+        self.addCleanup(everywhere("tvnz_show_episodes", lambda slug, log=None: hits.append("tvnz") or [
+            ("S01E01 - X", "https://www.tvnz.co.nz/player/tvepisode/x", "1", "1")]))
+        self.addCleanup(everywhere("threenow_show_episodes",
+                                   lambda sid, slug="", log=None: hits.append("three") or [
+            ("S01E01 - Y", "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2", "1", "1")]))
+        self.assertEqual(ripper.library.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
                                          {}, log=None)[0]["url"],
                          "https://www.tvnz.co.nz/player/tvepisode/x")
-        self.assertEqual(rr.list_entries("yt-dlp", "https://www.threenow.co.nz/shows/the-blame/mac_sh_9",
+        self.assertEqual(ripper.library.list_entries("yt-dlp", "https://www.threenow.co.nz/shows/the-blame/mac_sh_9",
                                          {}, log=None)[0]["url"],
                          "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
         self.assertEqual(hits, ["tvnz", "three"])
@@ -920,22 +913,14 @@ class NZSiteTests(unittest.TestCase):
         self.assertIsNone(rr._tvnz_licence_headers({}))
 
     def test_tvnz_authorize_hands_the_edge_token_to_the_recipe(self):
-        saved = (ripper.nz._tvnz_post, ripper.net.open_site, rr._load_json, rr._save_json, ripper.nz._tvnz_device_jwt,
-                 ripper.nz._tvnz_tokens, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
-        self.addCleanup(setattr, rr, "_tvnz_post", saved[0])
-        self.addCleanup(setattr, ripper.net, "open_site", saved[1])
-        self.addCleanup(setattr, rr, "_load_json", saved[2])
-        self.addCleanup(setattr, rr, "_save_json", saved[3])
-        self.addCleanup(setattr, rr, "_tvnz_device_jwt", saved[4])
-        self.addCleanup(setattr, rr, "_tvnz_tokens", saved[5])
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[6])
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[7])
-        ripper.nz._tvnz_tokens = lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}
-        rr._load_json = lambda path, default=None: {"deviceId": "D1", "secret": "S"}
-        rr._save_json = lambda path, data: None
-        ripper.nz._tvnz_device_jwt = lambda device_id, secret: "JWT"
-        ripper.nz.tvnz_harvest_firefox = lambda log=None: False
-        ripper.nz.tvnz_harvest_chromium = lambda log=None: False
+        saved_open = ripper.net.open_site
+        self.addCleanup(setattr, ripper.net, "open_site", saved_open)
+        self.addCleanup(everywhere("_tvnz_tokens", lambda: {"accessToken": "AT", "contactID": "C1", "deviceId": "D1"}))
+        self.addCleanup(everywhere("_load_json", lambda path, default=None: {"deviceId": "D1", "secret": "S"}))
+        self.addCleanup(everywhere("_save_json", lambda path, data: None))
+        self.addCleanup(everywhere("_tvnz_device_jwt", lambda device_id, secret: "JWT"))
+        self.addCleanup(everywhere("tvnz_harvest_firefox", lambda log=None: False))
+        self.addCleanup(everywhere("tvnz_harvest_chromium", lambda log=None: False))
         def fake_post(url, body, headers=None):
             if "/getEntitlements" in url:
                 return {"GetEntitlementsResponseMessage": {"ovatToken": "OV"}}
@@ -947,14 +932,14 @@ class NZSiteTests(unittest.TestCase):
                         "contentUrl": "https://vod-origin-cdn.cms-api.tvnz.co.nz/v1/dash/a.mpd",
                         "licenseUrl": "https://go-widevine-proxy-cdn.edge-api.tvnz.co.nz/wvp/getlicense?ptoken=P"}}
             return {}
-        ripper.nz._tvnz_post = fake_post
+        self.addCleanup(everywhere("_tvnz_post", fake_post))
         class FakeTokenReply:
             def __init__(self, body): self.body = body
             def read(self): return self.body
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        ripper.net.open_site = lambda req, timeout, *a, **kw: FakeTokenReply(
-            json.dumps({"access_token": "EDGE"}).encode())
+        self.addCleanup(everywhere("open_site", lambda req, timeout, *a, **kw: FakeTokenReply(
+            json.dumps({"access_token": "EDGE"}).encode())))
         play = rr.tvnz_authorize("taskmaster-nz-1")
         self.assertEqual(play["edgeToken"], "EDGE")
         self.assertEqual(rr._tvnz_licence_headers(play), {"Authorization": "Bearer EDGE"})
@@ -966,9 +951,8 @@ class NZSiteTests(unittest.TestCase):
                 "edgeToken": "ET"}
         saved = (rr.tvnz_authorize, ripper.sites._api_json)
         self.addCleanup(setattr, rr, "tvnz_authorize", saved[0])
-        self.addCleanup(setattr, rr, "_api_json", saved[1])
         rr.tvnz_authorize = lambda content_id, log=None: play
-        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"data": {}}
+        self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: {"data": {}}))
         rec = rr.tvnz_resolve("https://www.tvnz.co.nz/player/tvepisode/taskmaster-nz-1")
         self.assertEqual(rec["licence_headers"], {"Authorization": "Bearer ET"})
         # the manifest and the licence host it learned both ride the NZ connection
@@ -1017,11 +1001,13 @@ class ThreenowHopTests(unittest.TestCase):
     def setUp(self):
         fd, self.hist = tempfile.mkstemp(suffix=".jsonl")
         os.close(fd)
-        self._old = (rr.HISTORY_FILE, ripper.nz._threenow_playback)
-        rr.HISTORY_FILE = self.hist
+        self._old = (ripper.paths.HISTORY_FILE, ripper.library.HISTORY_FILE, ripper.nz._threenow_playback)
+        ripper.paths.HISTORY_FILE = self.hist
+        ripper.library.HISTORY_FILE = self.hist
 
     def tearDown(self):
-        rr.HISTORY_FILE, ripper.nz._threenow_playback = self._old
+        (ripper.paths.HISTORY_FILE, ripper.library.HISTORY_FILE,
+         ripper.nz._threenow_playback) = self._old
         os.remove(self.hist)
 
     def _alive(self, table):
@@ -1080,13 +1066,15 @@ class ThreenowHopTests(unittest.TestCase):
                                                  {"license_url": LICENCE}}}],
                     "text_tracks": []}
 
-        real_api, real_site = ripper.sites._api_json, ripper.net.open_site
-        ripper.sites._api_json, ripper.net.open_site = fake_api, (lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
+        real_site = ripper.net.open_site
+        self.addCleanup(everywhere("_api_json", fake_api))
+        restore_open = everywhere("open_site", lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
         try:
             out = rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                       "mac_sh_61183/v16", log=lambda t: None)
         finally:
-            ripper.sites._api_json, ripper.net.open_site = real_api, real_site
+            restore_open()
+            ripper.net.open_site = real_site
         self.assertIn("[v5]", out["fname"])
         self.assertEqual(out["info"]["episode_number"], 5)
         self.assertTrue(played.get("mid5"))
@@ -1102,9 +1090,7 @@ class ThreeNowHopGateTests(unittest.TestCase):
              "episode": n, "showTitle": "7 Days"} for n in range(1, 20)]}]}
 
     def _route(self, fake_api):
-        real = ripper.sites._api_json
-        self.addCleanup(setattr, rr, "_api_json", real)
-        ripper.sites._api_json = fake_api
+        self.addCleanup(everywhere("_api_json", fake_api))
 
     def test_a_non_4xx_read_failure_does_not_hop(self):
         catalog = self._catalog()
@@ -1150,9 +1136,9 @@ class ThreeNowHopGateTests(unittest.TestCase):
                 probed.append(1)  # the first fetch is the asked episode itself
             raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
         self._route(fake_api)
-        real_hist = rr.load_history
-        self.addCleanup(setattr, rr, "load_history", real_hist)
-        rr.load_history = lambda: []  # nothing is "already had"
+        real_hist = ripper.library.load_history
+        self.addCleanup(setattr, ripper.library, "load_history", real_hist)
+        ripper.library.load_history = lambda: []  # nothing is "already had"
         with self.assertRaises(ripper.nz.NZError):
             rr.threenow_resolve("https://www.threenow.co.nz/shows/7-days/episode-16/"
                                 "mac_sh_61183/v16", log=lambda t: None)

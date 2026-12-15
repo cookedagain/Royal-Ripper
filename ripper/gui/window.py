@@ -8,12 +8,12 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from ripper.jobs import MIN_QUALITIES, NFO_STYLES, PARALLEL, keeps_item_line, notify, set_titlebar_dark
+from ripper.jobs import keeps_item_line, notify, set_titlebar_dark
 from ripper.library import load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
-from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIN_QUALITIES, NFO_STYLES, PARALLEL, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR

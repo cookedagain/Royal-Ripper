@@ -3,7 +3,9 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 from tests._common import (  # noqa: F401
+    FOLDER_SNAPSHOT,
     SimpleNamespace,
+    folder_snapshot,
     json,
     os,
     platform,
@@ -23,15 +25,17 @@ class DiagnoseLoginTests(unittest.TestCase):
         swallows callback errors, so the Diagnose button silently did nothing."""
         import types
         calls = []
-        for attr in ("saved_login_usable", "tools.tool_path", "diagnose"):
+        import sys as _sys
+        for attr in ("gui.updates.saved_login_usable", "gui.updates.tool_path",
+                     "gui.updates.diagnose"):
             mod, _, nm = attr.rpartition(".")
-            obj = getattr(ripper, mod) if mod else rr
+            obj = _sys.modules["ripper." + mod] if mod else rr
             self.addCleanup(setattr, obj, nm, getattr(obj, nm))
-        self.addCleanup(setattr, rr.simpledialog, "askstring", rr.simpledialog.askstring)
-        ripper.tools.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
-        ripper.sites.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
-        rr.simpledialog.askstring = lambda *a, **kw: "https://10.com.au/tv-shows/x"
-        rr.diagnose = lambda *a, **kw: "C:\\report.zip"
+        self.addCleanup(setattr, ripper.gui.dialogs.simpledialog, "askstring", ripper.gui.dialogs.simpledialog.askstring)
+        ripper.gui.updates.tool_path = lambda name: "C:\\tools\\yt-dlp.exe"
+        ripper.gui.updates.saved_login_usable = lambda site, log=None: calls.append((site, log)) or None
+        ripper.gui.dialogs.simpledialog.askstring = lambda *a, **kw: "https://10.com.au/tv-shows/x"
+        ripper.gui.updates.diagnose = lambda *a, **kw: "C:\\report.zip"
         logged = []
         app_log = logged.append
         fake = types.SimpleNamespace(
@@ -56,37 +60,37 @@ class SettingsDropTests(unittest.TestCase):
         know (1.2.1-1.2.3 skipped 1.2.0's nz_proxy that way). load_settings must skip
         the unknown key quietly - and it disappears when the settings are next saved,
         since the save dumps only what was loaded."""
-        old = rr.SETTINGS_FILE
-        self.addCleanup(setattr, rr, "SETTINGS_FILE", old)
+        old = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", old)
         tmp = tempfile.mkdtemp(prefix="setdrop-")
 
         def rm():
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
         self.addCleanup(rm)
-        rr.SETTINGS_FILE = os.path.join(tmp, "settings.json")
-        with open(rr.SETTINGS_FILE, "w", encoding="utf-8") as f:
+        ripper.paths.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+        with open(ripper.paths.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"retired_switch": True, "quality": "720p",
-                       "cfg_ver": rr.DEFAULTS["cfg_ver"]}, f)
-        s = rr.load_settings()
+                       "cfg_ver": ripper.paths.DEFAULTS["cfg_ver"]}, f)
+        s = ripper.paths.load_settings()
         self.assertNotIn("retired_switch", s)
         self.assertEqual(s["quality"], "720p")
 
     def test_the_nz_connection_setting_survives_a_load(self):
         """nz_proxy came back with the TVNZ+ re-add: a saved NZ connection loads."""
-        old = rr.SETTINGS_FILE
-        self.addCleanup(setattr, rr, "SETTINGS_FILE", old)
+        old = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", old)
         tmp = tempfile.mkdtemp(prefix="nzset-")
 
         def rm():
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
         self.addCleanup(rm)
-        rr.SETTINGS_FILE = os.path.join(tmp, "settings.json")
-        with open(rr.SETTINGS_FILE, "w", encoding="utf-8") as f:
+        ripper.paths.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+        with open(ripper.paths.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"nz_proxy": "socks5://10.2.0.2:18163", "quality": "720p",
-                       "cfg_ver": rr.DEFAULTS["cfg_ver"]}, f)
-        s = rr.load_settings()
+                       "cfg_ver": ripper.paths.DEFAULTS["cfg_ver"]}, f)
+        s = ripper.paths.load_settings()
         self.assertEqual(s["nz_proxy"], "socks5://10.2.0.2:18163")
 
 class LoginConfigLifetimeTests(unittest.TestCase):
@@ -117,9 +121,9 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                               _set_proc=lambda p: setattr(app, "proc", p))
         app.ui = rr.App.ui.__get__(app)
         args = ripper.sites.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
-        saved_popen = ripper.tools.popen
-        ripper.tools.popen = lambda a, **k: FakeProc()
-        self.addCleanup(setattr, rr, "popen", saved_popen)
+        saved_popen = ripper.gui.queue.popen
+        ripper.gui.queue.popen = lambda a, **k: FakeProc()
+        self.addCleanup(setattr, ripper.gui.queue, "popen", saved_popen)
         code, errors = rr.App._run_ytdlp(app, args, "i1", {"mode": "Video", "quality": "Best"})
         self.assertEqual((code, errors), (0, 0))
         self.assertFalse(os.path.exists(args[1]))
@@ -206,7 +210,7 @@ class ScrubTests(unittest.TestCase):
     def test_query_parameters_with_credential_names_anywhere_in_the_name(self):
         url = ("https://edge.7plus.com.au/manifest.m3u8?fastly_token=SECRET123"
                "&hdnea=exp%3D1~acl%3D%2F~hmac%3Ddeadbeef&season=2")
-        out = rr.scrub(url)
+        out = ripper.logs.scrub(url)
         self.assertIn("fastly_token=[removed]", out)
         self.assertIn("hdnea=[removed]", out)
         self.assertIn("season=2", out)
@@ -215,32 +219,32 @@ class ScrubTests(unittest.TestCase):
 
     def test_a_long_hex_or_base64_value_after_equals_is_a_secret(self):
         url = "https://example.com/api?cid=0123456789abcdef0123456789abcdef&ok=1"
-        out = rr.scrub(url)
+        out = ripper.logs.scrub(url)
         self.assertIn("cid=[removed]", out)
         self.assertIn("ok=1", out)
 
     def test_header_values_are_redacted(self):
-        self.assertEqual(rr.scrub("Authorization: Bearer abc.def.ghi"), "Authorization: [removed]")
-        self.assertEqual(rr.scrub("X-Common-Auth: ovat-token-123"), "X-Common-Auth: [removed]")
-        self.assertEqual(rr.scrub("X-N10-SIG: aabbccdd99887766"), "X-N10-SIG: [removed]")
-        out = rr.scrub("Cookie: a=b; c=d")
+        self.assertEqual(ripper.logs.scrub("Authorization: Bearer abc.def.ghi"), "Authorization: [removed]")
+        self.assertEqual(ripper.logs.scrub("X-Common-Auth: ovat-token-123"), "X-Common-Auth: [removed]")
+        self.assertEqual(ripper.logs.scrub("X-N10-SIG: aabbccdd99887766"), "X-N10-SIG: [removed]")
+        out = ripper.logs.scrub("Cookie: a=b; c=d")
         self.assertIn("[removed]", out)
         self.assertNotIn("c=d", out)
 
     def test_kid_and_key_colon_secrets_are_redacted(self):
-        self.assertEqual(rr.scrub("key: 0123456789abcdef0123456789abcdef"), "key: [removed]")
-        self.assertEqual(rr.scrub('"kid":"0123456789abcdef0123456789abcdef"'),
+        self.assertEqual(ripper.logs.scrub("key: 0123456789abcdef0123456789abcdef"), "key: [removed]")
+        self.assertEqual(ripper.logs.scrub('"kid":"0123456789abcdef0123456789abcdef"'),
                          '"kid":"[removed]"')
 
     def test_a_normal_url_without_secrets_is_unchanged(self):
         for url in ("https://www.7plus.com.au/shows/home-and-away?season=2",
                     "https://10.com.au/wonderland/episodes/season-2/episode-6/tpv260715msfog",
                     "https://iview.abc.net.au/video/RF2024-A01"):
-            self.assertEqual(rr.scrub(url), url)
+            self.assertEqual(ripper.logs.scrub(url), url)
 
     def test_titles_keep_their_words_but_lose_their_secrets(self):
         title = "Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as me@mail.com\""
-        out = rr.scrub(title)
+        out = ripper.logs.scrub(title)
         self.assertIn("Don't ; $( ) ` Stop ‘Me’ ‚Now‛ \"Signed in as", out)
         self.assertNotIn("me@mail.com", out)
 
@@ -254,12 +258,11 @@ class NotifyInjectionTests(unittest.TestCase):
             calls.append((args, kw))
             return None
 
-        saved = (rr.IS_WIN, rr.subprocess)
-        rr.IS_WIN = True
-        rr.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
+        saved = (ripper.jobs.IS_WIN, ripper.jobs.subprocess)
+        ripper.jobs.IS_WIN = True
+        ripper.jobs.subprocess = SimpleNamespace(Popen=fake_popen, DEVNULL=-3)
         for name, val in zip(("IS_WIN", "subprocess"), saved):
-            mod, _, attr = name.rpartition(".")
-            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
+            self.addCleanup(setattr, ripper.jobs, name, val)
         title = "Don't ; rm $(x) `a ‘ ’ ‚ ‛ \" | &"
         message = "a 'quote' and a `backtick` and $(i) too"
         ripper.jobs.notify(title, message, sound=False)
@@ -332,9 +335,9 @@ class TestChromiumSignins(unittest.TestCase):
                    (b"_https://www.msn.com\x00\x01" + "theme".encode("utf-16-le"), b"\x01x")]
         root = tempfile.mkdtemp()
         saved = (ripper.sites._chromium_roots, ripper.nz.TVNZ_TOKEN_FILE, rr._save_json)
-        self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
-        self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
-        self.addCleanup(setattr, rr, "_save_json", saved[2])
+        self.addCleanup(setattr, ripper.sites, "_chromium_roots", saved[0])
+        self.addCleanup(setattr, ripper.nz, "TVNZ_TOKEN_FILE", saved[1])
+        self.addCleanup(setattr, ripper.paths, "_save_json", saved[2])
         leveldb = os.path.join(root, "Default", "Local Storage", "leveldb")
         os.makedirs(leveldb)
         with open(os.path.join(leveldb, "000003.log"), "wb") as f:
@@ -342,7 +345,7 @@ class TestChromiumSignins(unittest.TestCase):
         ripper.sites._chromium_roots = lambda: [("edge", root)]
         ripper.nz.TVNZ_TOKEN_FILE = os.path.join(root, "tvnz-signin.json")
         wrote = {}
-        rr._save_json = lambda path, data: wrote.setdefault(path, data)
+        ripper.paths._save_json = lambda path, data: wrote.setdefault(path, data)
         self.assertTrue(ripper.nz.tvnz_harvest_chromium())
         tokens = wrote[ripper.nz.TVNZ_TOKEN_FILE]
         self.assertEqual(tokens["accessToken"], "AT.SI.GN")
@@ -352,13 +355,13 @@ class TestChromiumSignins(unittest.TestCase):
 
     def test_tvnz_harvest_chromium_says_no_without_a_signin(self):
         saved = (ripper.sites._chromium_roots, ripper.nz.TVNZ_TOKEN_FILE, rr._save_json)
-        self.addCleanup(setattr, rr, "_chromium_roots", saved[0])
-        self.addCleanup(setattr, rr, "TVNZ_TOKEN_FILE", saved[1])
-        self.addCleanup(setattr, rr, "_save_json", saved[2])
+        self.addCleanup(setattr, ripper.sites, "_chromium_roots", saved[0])
+        self.addCleanup(setattr, ripper.nz, "TVNZ_TOKEN_FILE", saved[1])
+        self.addCleanup(setattr, ripper.paths, "_save_json", saved[2])
         ripper.sites._chromium_roots = lambda: []
         ripper.nz.TVNZ_TOKEN_FILE = "x.json"
         wrote = []
-        rr._save_json = lambda path, data: wrote.append(path)
+        ripper.paths._save_json = lambda path, data: wrote.append(path)
         self.assertFalse(ripper.nz.tvnz_harvest_chromium())
         self.assertEqual(wrote, [])
 
@@ -384,8 +387,8 @@ class TestChromiumSignins(unittest.TestCase):
 
     def test_chromium_signin_verdicts(self):
         saved = (ripper.sites.chromium_profiles, ripper.sites.chromium_cookie_names)
-        self.addCleanup(setattr, rr, "chromium_profiles", saved[0])
-        self.addCleanup(setattr, rr, "chromium_cookie_names", saved[1])
+        self.addCleanup(setattr, ripper.sites, "chromium_profiles", saved[0])
+        self.addCleanup(setattr, ripper.sites, "chromium_cookie_names", saved[1])
         ripper.sites.chromium_profiles = lambda browser: ["P1", "P2"]
         ripper.sites.chromium_cookie_names = lambda profile, domain, exact=False: (
             ["glt_x"] if profile == "P1" else [])
@@ -399,8 +402,8 @@ class TestChromiumSignins(unittest.TestCase):
 
     def test_signin_browser_prefers_firefox_then_edge_then_chrome(self):
         saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
-        self.addCleanup(setattr, rr, "firefox_state", saved[0])
-        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        self.addCleanup(setattr, ripper.sites, "firefox_state", saved[0])
+        self.addCleanup(setattr, ripper.sites, "chromium_signin", saved[1])
         ripper.sites.firefox_state = lambda domain: "no"
         ripper.sites.chromium_signin = lambda browser, domain: "ready" if browser == "chrome" else "no"
         self.assertEqual(ripper.sites.signin_browser("sbs.com.au"), ("chrome", "ready"))
@@ -419,12 +422,12 @@ class TestChromiumSignins(unittest.TestCase):
         self.assertEqual(ripper.sites.signin_order("Nonsense"), ("firefox", "edge", "chrome"))
 
     def test_the_signin_browser_setting_is_a_known_choice(self):
-        self.assertIn(rr.DEFAULTS["signin_browser"], ripper.sites.SIGNIN_BROWSER_CHOICES)
+        self.assertIn(ripper.paths.DEFAULTS["signin_browser"], ripper.sites.SIGNIN_BROWSER_CHOICES)
 
     def test_a_preferred_browser_is_asked_first_and_alone_when_it_wins(self):
         saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
-        self.addCleanup(setattr, rr, "firefox_state", saved[0])
-        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        self.addCleanup(setattr, ripper.sites, "firefox_state", saved[0])
+        self.addCleanup(setattr, ripper.sites, "chromium_signin", saved[1])
         seen = []
         ripper.sites.firefox_state = lambda domain: seen.append("firefox") or "no"
         ripper.sites.chromium_signin = lambda browser, domain: seen.append(browser) or (
@@ -434,8 +437,8 @@ class TestChromiumSignins(unittest.TestCase):
 
     def test_an_unsigned_preferred_browser_falls_back_to_the_others(self):
         saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
-        self.addCleanup(setattr, rr, "firefox_state", saved[0])
-        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        self.addCleanup(setattr, ripper.sites, "firefox_state", saved[0])
+        self.addCleanup(setattr, ripper.sites, "chromium_signin", saved[1])
         seen = []
         ripper.sites.firefox_state = lambda domain: seen.append("firefox") or "ready"
         ripper.sites.chromium_signin = lambda browser, domain: seen.append(browser) or "no"
@@ -444,8 +447,8 @@ class TestChromiumSignins(unittest.TestCase):
 
     def test_the_first_browser_state_is_what_none_reports(self):
         saved = (ripper.sites.firefox_state, ripper.sites.chromium_signin)
-        self.addCleanup(setattr, rr, "firefox_state", saved[0])
-        self.addCleanup(setattr, rr, "chromium_signin", saved[1])
+        self.addCleanup(setattr, ripper.sites, "firefox_state", saved[0])
+        self.addCleanup(setattr, ripper.sites, "chromium_signin", saved[1])
         ripper.sites.firefox_state = lambda domain: "no"
         ripper.sites.chromium_signin = lambda browser, domain: "no"
         self.assertEqual(ripper.sites.signin_browser("sbs.com.au", "Chrome"), (None, "no"))
@@ -461,25 +464,41 @@ class FriendlyErrorTests(unittest.TestCase):
              "server's rough patch to pass."]
 
     def test_a_widevine_502_storm_says_licence_server(self):
-        self.assertEqual(rr.friendly_error(self.STORM),
+        self.assertEqual(ripper.logs.friendly_error(self.STORM),
                          "The site's licence server is having a rough patch - wait a few "
                          "minutes, then Retry")
 
     def test_the_storm_wins_over_the_protected_message(self):
         # order in the table: the storm entry sits above the widevine entry on purpose
-        self.assertNotEqual(rr.friendly_error(self.STORM),
+        self.assertNotEqual(ripper.logs.friendly_error(self.STORM),
                             "This one is protected, so it can't be downloaded")
 
     def test_protected_without_a_502_still_says_protected(self):
-        self.assertEqual(rr.friendly_error(["The stream is protected with Widevine"]),
+        self.assertEqual(ripper.logs.friendly_error(["The stream is protected with Widevine"]),
                          "This one is protected, so it can't be downloaded")
-        self.assertEqual(rr.friendly_error(self.STORM[:1]),  # a bare 502 line, no widevine
+        self.assertEqual(ripper.logs.friendly_error(self.STORM[:1]),  # a bare 502 line, no widevine
                          "The site is having a rough patch on its end (bad gateway) - wait "
                          "a few minutes, then Retry")
 
     def test_other_http_errors_are_unaffected(self):
-        self.assertEqual(rr.friendly_error(["ERROR: HTTP Error 404: Not Found"]),
+        self.assertEqual(ripper.logs.friendly_error(["ERROR: HTTP Error 404: Not Found"]),
                          "Not found - the episode may have expired or been removed")
-        self.assertEqual(rr.friendly_error(["ERROR: HTTP Error 429: Too Many Requests"]),
+        self.assertEqual(ripper.logs.friendly_error(["ERROR: HTTP Error 429: Too Many Requests"]),
                          "The site is limiting you - wait a while, then Retry")
-        self.assertIsNone(rr.friendly_error(["nothing recognisable here"]))
+        self.assertIsNone(ripper.logs.friendly_error(["nothing recognisable here"]))
+
+
+class ZzWorkingFolderUntouchedTests(unittest.TestCase):
+    """Runs last (Z sorts after every other class, logins is the gate's last module):
+    no test may have created, deleted or changed anything outside tests/ in the
+    real app folder. The plugin-dialogs bug installed a fixture plugin into the
+    live bin/yt-dlp-plugins - this guard makes a leak fail the suite."""
+    def test_nothing_outside_tests_was_created_or_changed(self):
+        now = folder_snapshot()
+        created = sorted(set(now) - set(FOLDER_SNAPSHOT))
+        removed = sorted(set(FOLDER_SNAPSHOT) - set(now))
+        changed = sorted(k for k in set(FOLDER_SNAPSHOT) & set(now)
+                         if FOLDER_SNAPSHOT[k] != now[k])
+        self.assertEqual((created, removed, changed), ([], [], []),
+                         "the suite touched the working folder: created=%s removed=%s "
+                         "changed=%s" % (created, removed, changed))

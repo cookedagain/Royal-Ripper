@@ -1,19 +1,39 @@
-"""GUI smoke for the 1.2.1 strip: construct the real App (window withdrawn), open
+"""GUI smoke for the split tree: construct the real App (window withdrawn), open
 the dialogs the NZ strip touched, pump events, and check the app's core state.
-Read-only: nothing is downloaded, no settings are written."""
+Read-only: nothing is downloaded, no settings are written.
+
+Post-split every gui mixin carries its own ``from tkinter import messagebox``
+binding, so the smoke patches messagebox on every module that holds one and
+RECORDS the calls instead of letting a real dialog appear on screen."""
 import sys
 
 sys.path.insert(0, r"Z:\Royal-Ripper")
 import tkinter as tk
 
 import royalripper as rr
+import ripper
 
-rr.BIN_DIR = r"Z:\scratch rip\bin"  # real tools; the clone's bin is git-tracked stubs
 
+def _holders(name):
+    """Every loaded app module carrying `name` (the split imports by value)."""
+    import sys as _s
+    return [m for mn, m in list(_s.modules.items())
+            if mn in ("royalripper", "ripper") or mn.startswith("ripper.")
+            if hasattr(m, name)]
+
+
+# the clone's bin is git-tracked stubs; point every BIN_DIR holder at the real tools
+for _m in _holders("BIN_DIR"):
+    _m.BIN_DIR = r"Z:\scratch rip\bin"
+
+# record every messagebox call; no real dialog may appear during the smoke
 popped = []
-for name in ("showinfo", "showwarning", "showerror", "askyesno", "askokcancel"):
-    setattr(rr.messagebox, name, (lambda *a, __n=name, **k:
-                                  popped.append(__n) or (True if "ask" in __n else "ok")))
+_fake_mb = type("FakeMB", (), {n: staticmethod((lambda __n=n: lambda *a, **k: popped.append(__n) or
+                                                (True if "ask" in __n else "ok"))(n))
+                               for n in ("showinfo", "showwarning", "showerror",
+                                         "askyesno", "askokcancel")})
+for _m in _holders("messagebox"):
+    _m.messagebox = _fake_mb
 
 fails = []
 
@@ -28,19 +48,20 @@ def check(name, fn):
 
 
 root = tk.Tk()
-root.geometry("980x640+60+60")
-root.title("Royal Ripper - GUI smoke")  # window stays VISIBLE for the whole smoke
+root.withdraw()  # the smoke must never show a window or a dialog
 app = None
 
-check("App constructs on the stripped module", lambda: (setattr(sys.modules[__name__], "app", rr.App(root)), None)[1])
+check("App constructs on the split tree", lambda: (setattr(sys.modules[__name__], "app", rr.App(root)), None)[1])
 
-check("VERSION is 1.2.1 and RECIPES is the five AU sites", lambda: (
-    rr.VERSION == "1.2.1" and list(rr.RECIPES) ==
-    ["abc.net.au", "10.com.au", "sbs.com.au", "7plus.com.au", "9now.com.au"] or
-    "VERSION=%s RECIPES=%s" % (rr.VERSION, list(rr.RECIPES))))
+check("VERSION is 1.4.0 and RECIPES is the five AU + two NZ sites", lambda: (
+    rr.VERSION == "1.4.0" and list(ripper.sites.RECIPES) ==
+    ["abc.net.au", "10.com.au", "sbs.com.au", "7plus.com.au", "9now.com.au",
+     "tvnz.co.nz", "threenow.co.nz"] or
+    "VERSION=%s RECIPES=%s" % (rr.VERSION, list(ripper.sites.RECIPES))))
 
-check("opts() carries no nz key", lambda: (
-    "nz_proxy" in app.opts() and "nz_proxy still in opts!" or "clean"))
+check("opts() carries the NZ connection setting", lambda: (
+    "nz_proxy" in app.opts() and "nz_proxy setting reads: %r" % app.opts()["nz_proxy"] or
+    "nz_proxy missing from opts!"))
 
 
 def open_and_close(name, fn):
@@ -63,8 +84,10 @@ check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
 
-check("no error pop-ups during the smoke", lambda: (
-    popped and "pop-ups: %s" % popped or "none"))
+check("every pop-up was recorded, none was a real dialog", lambda: (
+    "pop-ups recorded: %s" % popped if popped else "none recorded"))
+check("no error or warning pop-ups during the smoke", lambda: (
+    [p for p in popped if p in ("showerror", "showwarning")] and "unexpected: %s" % popped or "none"))
 
 root.destroy()
 print("\n== %s" % ("all good" if not fails else "FAILED: " + ", ".join(fails)))

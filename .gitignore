@@ -26,7 +26,6 @@ bin/*
 !bin/yt-dlp-plugins/
 !bin/engines/
 bin/.old/
-ripper/bin/
 build/
 dist/
 *.spec

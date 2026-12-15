@@ -5,13 +5,16 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 from tests._common import (  # noqa: F401
     BASE,
     SimpleNamespace,
+    _holders,
     hashlib,
     json,
     os,
     re,
     ripper,
     rr,
+    shutil,
     tempfile,
+    time,
     unittest,
     zipfile,
 )
@@ -23,9 +26,9 @@ class InstallSelfCheckTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = self.tmp.name
         for attr in ("INSTALL_CHECK_FILE", "APP_UPDATE_DIR"):
-            self.addCleanup(setattr, rr, attr, getattr(rr, attr))
-        rr.INSTALL_CHECK_FILE = os.path.join(self.base, "bin", ".install-check.json")
-        rr.APP_UPDATE_DIR = os.path.join(self.base, "bin", ".app-update")
+            self.addCleanup(setattr, ripper.update, attr, getattr(ripper.update, attr))
+        ripper.update.INSTALL_CHECK_FILE = os.path.join(self.base, "bin", ".install-check.json")
+        ripper.update.APP_UPDATE_DIR = os.path.join(self.base, "bin", ".app-update")
         marker = "rem RoyalRipper-bat-version: %s\r\n" % rr.VERSION
         self.ship("RoyalRipper.bat", "@echo off\r\n" + marker)
         self.ship("Update RoyalRipper.bat", "@echo off\r\n" + marker)
@@ -48,17 +51,17 @@ class InstallSelfCheckTests(unittest.TestCase):
         return os.path.join(self.base, *rel.split("/"))
 
     def test_healthy_install_passes_offline_and_marks_itself_checked(self):
-        self.assertTrue(rr._install_check_due())
+        self.assertTrue(ripper.update._install_check_due())
         notes = []
-        rr.install_selfcheck(notes.append, base=self.base)
+        ripper.update.install_selfcheck(notes.append, base=self.base)
         self.assertEqual(notes, ["The installation looks complete (v%s)." % rr.VERSION])
-        self.assertFalse(rr._install_check_due())
+        self.assertFalse(ripper.update._install_check_due())
 
     def test_corrupt_state_files_are_kept_as_broken_and_reset(self):
         self.ship("settings.json", "{ not json")
         self.ship("queue.json", "[")
         self.ship("engines.json", "}}}")
-        notes = rr.install_selfcheck(lambda t: None, base=self.base)
+        notes = ripper.update.install_selfcheck(lambda t: None, base=self.base)
         self.assertTrue(os.path.exists(self.path("settings.json.broken")))
         self.assertTrue(os.path.exists(self.path("queue.json.broken")))
         self.assertFalse(os.path.exists(self.path("settings.json")))
@@ -68,9 +71,9 @@ class InstallSelfCheckTests(unittest.TestCase):
 
     def test_zero_byte_tool_stub_is_deleted(self):
         os.makedirs(self.path("bin"), exist_ok=True)
-        stub = self.path("bin/yt-dlp" + rr.EXE)
+        stub = self.path("bin/yt-dlp" + ripper.paths.EXE)
         open(stub, "wb").close()
-        notes = rr.install_selfcheck(lambda t: None, base=self.base)
+        notes = ripper.update.install_selfcheck(lambda t: None, base=self.base)
         self.assertFalse(os.path.exists(stub))
         self.assertTrue(any("0-byte" in n and "yt-dlp" in n for n in notes))
 
@@ -83,16 +86,23 @@ class InstallSelfCheckTests(unittest.TestCase):
             with open(dest, "w", encoding="utf-8", newline="") as f:
                 f.write("@echo off\r\nrem RoyalRipper-bat-version: %s\r\n" % rr.VERSION)
 
-        self.addCleanup(setattr, rr, "fetch", ripper.net.fetch)
-        ripper.net.fetch = fake_fetch
+        self.addCleanup(setattr, ripper.update, "fetch", ripper.update.fetch)
+        ripper.update.fetch = fake_fetch
         notes = []
-        rr.install_selfcheck(notes.append, base=self.base)
+        ripper.update.install_selfcheck(notes.append, base=self.base)
         self.assertEqual(len(fetched), 1)
         self.assertIn("/v%s/RoyalRipper.bat" % rr.VERSION, fetched[0])
         with open(self.path("RoyalRipper.bat"), encoding="utf-8") as f:
             self.assertIn("rem RoyalRipper-bat-version: %s" % rr.VERSION, f.read())
         self.assertTrue(os.path.exists(self.path("RoyalRipper.bat.bak")))
         self.assertTrue(any("was from an older version" in n for n in notes))
+
+    def _patch_fetch(self):
+        """The engine download runs through ripper.tools.ensure_engines, which holds
+        its own by-value fetch binding - patch every holder (R4), not just update's."""
+        saved = [(o, getattr(o, "fetch")) for o in _holders("fetch")]
+        self.addCleanup(lambda: [setattr(o, "fetch", v) for o, v in saved])
+        return saved
 
     def test_missing_engine_is_downloaded_by_the_install_check(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
@@ -102,34 +112,36 @@ class InstallSelfCheckTests(unittest.TestCase):
             with open(dest, "wb") as f:
                 f.write(data)
 
-        saved = (ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch)
-        for name, val in zip(("tools.ENGINE_DOWNLOADS", "net.fetch"), saved):
-            mod, _, attr = name.rpartition(".")
-            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
+        self._patch_fetch()
+        for o in _holders("fetch"):
+            o.fetch = fake_fetch
+        saved_ed = ripper.tools.ENGINE_DOWNLOADS
+        self.addCleanup(setattr, ripper.tools, "ENGINE_DOWNLOADS", saved_ed)
         ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("https://example/modified.exe",
                                                        hashlib.sha256(data).hexdigest())}
-        ripper.net.fetch = fake_fetch
         notes = []
-        rr.install_selfcheck(notes.append, base=self.base)
+        ripper.update.install_selfcheck(notes.append, base=self.base)
         with open(self.path("bin/engines/yt-dlp-modified.exe"), "rb") as f:
             self.assertEqual(f.read(), data)
         self.assertTrue(any("downloaded and SHA-256 verified" in n for n in notes))
 
     def test_missing_engine_without_a_url_only_gets_a_note(self):
         os.remove(self.path("bin/engines/yt-dlp-modified.exe"))
-        saved = (ripper.tools.ENGINE_DOWNLOADS, ripper.net.fetch)
-        for name, val in zip(("tools.ENGINE_DOWNLOADS", "net.fetch"), saved):
-            mod, _, attr = name.rpartition(".")
-            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
+        self._patch_fetch()
+        for o in _holders("fetch"):
+            o.fetch = lambda url, dest, log: None
+        saved_ed = ripper.tools.ENGINE_DOWNLOADS
+        self.addCleanup(setattr, ripper.tools, "ENGINE_DOWNLOADS", saved_ed)
         ripper.tools.ENGINE_DOWNLOADS = {"yt-dlp-modified.exe": ("", "f" * 64)}
         fetched = []
 
         def fake_fetch(url, dest, log):
             fetched.append(url)
 
-        ripper.net.fetch = fake_fetch
+        for o in _holders("fetch"):
+            o.fetch = fake_fetch
         notes = []
-        rr.install_selfcheck(notes.append, base=self.base)  # this engine's URL is empty
+        ripper.update.install_selfcheck(notes.append, base=self.base)  # this engine's URL is empty
         self.assertEqual(fetched, [])  # no URL -> no download attempt
         self.assertFalse(os.path.exists(self.path("bin/engines/yt-dlp-modified.exe")))
         self.assertTrue(any("by hand" in n for n in notes))
@@ -139,12 +151,22 @@ class PluginSafetyTests(unittest.TestCase):
     zip-safety checks."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.PLUGIN_DIR, rr.gh_json, ripper.net.fetch)
-        rr.PLUGIN_DIR = self.tmp
-        for name, val in zip(("PLUGIN_DIR", "gh_json", "net.fetch"), self.saved):
-            mod, _, attr = name.rpartition(".")
-            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
+        self.tmp = tempfile.mkdtemp(prefix="plugins-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # post-split, ripper.plugins (and the GUI mixins) hold PLUGIN_DIR / gh_json /
+        # fetch as their own by-value bindings - patch every holder, not just paths
+        self.saved = []
+        seen = set()
+        for name in ("PLUGIN_DIR", "gh_json", "fetch"):
+            for owner in _holders(name):
+                if id(owner) in seen:
+                    continue
+                seen.add(id(owner))
+                self.saved.append((owner, name, getattr(owner, name)))
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in self.saved])
+        for o, a, _v in self.saved:
+            if a == "PLUGIN_DIR":
+                setattr(o, a, self.tmp)
 
     def _zip(self, path, members):
         with zipfile.ZipFile(path, "w") as z:
@@ -164,10 +186,10 @@ class PluginSafetyTests(unittest.TestCase):
             urls.append(url)
             self._zip(dest, [("repo-a" + "a" * 7 + "/yt_dlp_plugins/extractor/x.py", "x = 1")])
 
-        rr.gh_json, ripper.net.fetch = gh_json, fetch
+        ripper.plugins.gh_json, ripper.plugins.fetch = gh_json, fetch
         notes = []
-        rr.install_plugin("owner/repo", "main", notes.append)
-        self.assertIn("%s/repos/owner/repo/commits/main" % rr.GITHUB_API, commits)
+        ripper.plugins.install_plugin("owner/repo", "main", notes.append)
+        self.assertIn("%s/repos/owner/repo/commits/main" % ripper.paths.GITHUB_API, commits)
         self.assertEqual(urls, ["https://github.com/owner/repo/archive/%s.zip" % ("a" * 40)])
         with open(os.path.join(self.tmp, "owner.repo", "source.json"), encoding="utf-8") as f:
             src = json.load(f)
@@ -182,38 +204,38 @@ class PluginSafetyTests(unittest.TestCase):
             return {"default_branch": "main"}
 
         urls = []
-        rr.gh_json = gh_json
+        ripper.plugins.gh_json = gh_json
 
         def fetch(url, dest, log):
             urls.append(url)
             self._zip(dest, [("r/yt_dlp_plugins/a.py", "x = 1")])
 
-        ripper.net.fetch = fetch
+        ripper.plugins.fetch = fetch
         notes = []
-        rr.install_plugin("owner/repo", None, notes.append)
+        ripper.plugins.install_plugin("owner/repo", None, notes.append)
         self.assertEqual(urls, ["https://github.com/owner/repo/archive/refs/heads/main.zip"])
         self.assertTrue(any("branch head" in n for n in notes))
 
     def test_extract_plugin_refuses_traversal_drive_letters_and_bombs(self):
         zpath = os.path.join(self.tmp, "p.zip")
         out = os.path.join(self.tmp, "out")
-        self._zip(zpath, [("r/yt_dlp_plugins/../evil.py", "x"), ("r/yt_dlp_plugins/ok.py", "x")])
+        self._zip(zpath, [("r/yt_dlp_plugins/../RP.py", "x"), ("r/yt_dlp_plugins/ok.py", "x")])
         with self.assertRaises(RuntimeError):
-            rr.extract_plugin(zpath, out)
+            ripper.plugins.extract_plugin(zpath, out)
         self.assertFalse(os.path.exists(os.path.join(out, "ok.py")))
-        self._zip(zpath, [("r/yt_dlp_plugins/C:/evil.py", "x")])
+        self._zip(zpath, [("r/yt_dlp_plugins/C:/RP.py", "x")])
         with self.assertRaises(RuntimeError):
-            rr.extract_plugin(zpath, out)
+            ripper.plugins.extract_plugin(zpath, out)
         self._zip(zpath, [("r/yt_dlp_plugins/ok.py", "A" * 16)])
         with self.assertRaises(RuntimeError):
-            rr.extract_plugin(zpath, out, max_total=8)
+            ripper.plugins.extract_plugin(zpath, out, max_total=8)
 
     def test_extract_plugin_installs_a_good_plugin(self):
         zpath = os.path.join(self.tmp, "p.zip")
         self._zip(zpath, [("repo-main/yt_dlp_plugins/extractor/x.py", "x = 1"),
                           ("repo-main/README.md", "readme")])
         out = os.path.join(self.tmp, "out")
-        self.assertEqual(rr.extract_plugin(zpath, out), 1)
+        self.assertEqual(ripper.plugins.extract_plugin(zpath, out), 1)
         self.assertTrue(os.path.isfile(os.path.join(out, "yt_dlp_plugins", "extractor", "x.py")))
         self.assertFalse(os.path.exists(os.path.join(out, "README.md")))
 
@@ -228,15 +250,15 @@ class PluginSafetyTests(unittest.TestCase):
 
             showinfo = staticmethod(lambda *a, **k: None)
 
-        saved = getattr(rr, "messagebox", None)
-        rr.messagebox = FakeMB
-        self.addCleanup(setattr, rr, "messagebox", saved)
+        saved = ripper.gui.plugins.messagebox
+        ripper.gui.plugins.messagebox = FakeMB  # the plugins mixin reads its own binding
+        self.addCleanup(setattr, ripper.gui.plugins, "messagebox", saved)
         app = SimpleNamespace(running=False, p_status=None,
                               _bg=lambda fn, tag: started.append(1), log=lambda t: None)
-        rr.App._plugin_install(app, "evil/repo", "main")
+        rr.App._plugin_install(app, "RP/repo", "main")
         self.assertEqual(len(asks), 1)
         msg, kwargs = asks[0][0], asks[0][1]
-        self.assertIn("runs code written by evil", " ".join(str(x) for x in msg))
+        self.assertIn("runs code written by RP", " ".join(str(x) for x in msg))
         self.assertIn("hasn't checked it", " ".join(str(x) for x in msg))
         self.assertEqual(kwargs.get("default"), "no")
         self.assertEqual(started, [])
@@ -250,8 +272,8 @@ class PluginSafetyTests(unittest.TestCase):
         os.makedirs(os.path.join(other, "yt_dlp_plugins"), exist_ok=True)
         with open(os.path.join(other, "source.json"), "w", encoding="utf-8") as f:
             json.dump({"repo": "someone/else", "installed": "2026-12-01"}, f)
-        rows = {name: (repo, date) for name, repo, date in rr.installed_plugins()}
-        self.assertEqual(rows["tackons2026"], (rr.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
+        rows = {name: (repo, date) for name, repo, date in ripper.plugins.installed_plugins()}
+        self.assertEqual(rows["tackons2026"], (ripper.paths.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
         self.assertEqual(rows["someone.else"], ("someone/else", "2026-12-01"))
 
     def test_bundled_plugins_are_never_offered_a_github_update(self):
@@ -265,15 +287,15 @@ class PluginSafetyTests(unittest.TestCase):
             showinfo = staticmethod(lambda *a, **k: shown.append(a))
             askyesno = staticmethod(lambda *a, **k: shown.append(("ask", a)))
 
-        saved = getattr(rr, "messagebox", None)
-        rr.messagebox = FakeMB
-        self.addCleanup(setattr, rr, "messagebox", saved)
+        saved = ripper.gui.plugins.messagebox
+        ripper.gui.plugins.messagebox = FakeMB  # the plugins mixin reads its own binding
+        self.addCleanup(setattr, ripper.gui.plugins, "messagebox", saved)
 
         def gh_json(url):
             raise AssertionError("a bundled plugin must not be looked up on GitHub: " + url)
 
-        rr.gh_json = gh_json
-        app = SimpleNamespace(_selected_installed=lambda: ("tackons2026", rr.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
+        ripper.plugins.gh_json = gh_json
+        app = SimpleNamespace(_selected_installed=lambda: ("tackons2026", ripper.paths.BUNDLED_PLUGIN_SOURCE, "2026-12-09"))
         rr.App.plugin_update(app)
         self.assertEqual(len(shown), 1)
         msg = " ".join(str(x) for x in shown[0])
@@ -284,12 +306,22 @@ class UpdateChecksumTests(unittest.TestCase):
     """App updates refuse to install without a checksum; third-party tools only WARN."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.saved = (rr.APP_UPDATE_DIR, ripper.net.fetch, ripper.tools.checksum_from_sumfile)
-        rr.APP_UPDATE_DIR = self.tmp
-        for name, val in zip(("APP_UPDATE_DIR", "net.fetch", "tools.checksum_from_sumfile"), self.saved):
-            mod, _, attr = name.rpartition(".")
-            self.addCleanup(setattr, getattr(ripper, mod) if mod else rr, attr, val)
+        self.tmp = tempfile.mkdtemp(prefix="updchk-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # APP_UPDATE_DIR / fetch / checksum_from_sumfile are held by several modules
+        # after the split - save and patch every holder, never rr's re-exports
+        self.saved = []
+        seen = set()
+        for name in ("APP_UPDATE_DIR", "fetch", "checksum_from_sumfile"):
+            for owner in _holders(name):
+                if id(owner) in seen:
+                    continue
+                seen.add(id(owner))
+                self.saved.append((owner, name, getattr(owner, name)))
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in self.saved])
+        for o, a, _v in self.saved:
+            if a == "APP_UPDATE_DIR":
+                setattr(o, a, self.tmp)
 
     @staticmethod
     def _zip(path, version="9.9.9"):
@@ -300,9 +332,9 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        ripper.net.fetch, ripper.tools.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.update.fetch, ripper.update.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
-            rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
+            ripper.update.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
                                   lambda t: None)
         self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
         self.assertIn("Download it by hand", str(cm.exception))
@@ -311,9 +343,9 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        ripper.net.fetch, ripper.tools.checksum_from_sumfile = fetch, (lambda *a, **k: None)
+        ripper.update.fetch, ripper.update.checksum_from_sumfile = fetch, (lambda *a, **k: None)
         with self.assertRaises(RuntimeError) as cm:
-            rr.prepare_app_update({"zip": "https://example/RoyalRipper-v9.9.9.zip", "version": "9.9.9",
+            ripper.update.prepare_app_update({"zip": "https://example/RoyalRipper-v9.9.9.zip", "version": "9.9.9",
                                    "prerelease": True}, lambda t: None)
         self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
 
@@ -321,11 +353,11 @@ class UpdateChecksumTests(unittest.TestCase):
         def fetch(url, dest, log):
             self._zip(dest)
 
-        ripper.net.fetch = fetch
-        ripper.tools.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
+        ripper.update.fetch = fetch
+        ripper.update.checksum_from_sumfile = lambda *a, **k: hashlib.sha256(
             open(os.path.join(self.tmp, "release.zip"), "rb").read()).hexdigest()
         notes = []
-        script = rr.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
+        script = ripper.update.prepare_app_update({"zip": "https://example/RoyalRipper-9.9.9.zip", "version": "9.9.9"},
                                        notes.append)
         self.assertTrue(os.path.isfile(script))
         self.assertTrue(any("SHA-256 verified" in n for n in notes))
@@ -353,15 +385,15 @@ class BetaUpdateTests(unittest.TestCase):
     All mocked - nothing here touches the network."""
 
     def setUp(self):
-        self.saved = (rr.gh_json, ripper.paths.load_settings)
-        self.addCleanup(setattr, rr, "gh_json", self.saved[0])
-        self.addCleanup(setattr, ripper.paths, "load_settings", self.saved[1])
+        self.saved = (ripper.update.gh_json, ripper.update.load_settings)
+        self.addCleanup(setattr, ripper.update, "gh_json", self.saved[0])
+        self.addCleanup(setattr, ripper.update, "load_settings", self.saved[1])
         self.urls = []
         self.settings = {}
         self.releases = []  # what /releases?per_page=20 returns (a list)
         self.latest = {}    # what /releases/latest returns (an object)
-        rr.gh_json = self._gh
-        ripper.paths.load_settings = lambda: dict(self.settings)
+        ripper.update.gh_json = self._gh
+        ripper.update.load_settings = lambda: dict(self.settings)
 
     def _gh(self, url):
         self.urls.append(url)
@@ -378,13 +410,13 @@ class BetaUpdateTests(unittest.TestCase):
     def test_off_ignores_a_newer_prerelease(self):
         self.settings = {"beta_updates": False}
         self.latest = self._rel("v1.4.0", prerelease=True)
-        self.assertIsNone(rr.check_app_update())
-        self.assertEqual(self.urls, [rr.GITHUB_API + "/repos/" + rr.APP_REPO + "/releases/latest"])
+        self.assertIsNone(ripper.update.check_app_update())
+        self.assertEqual(self.urls, [ripper.paths.GITHUB_API + "/repos/" + ripper.update.APP_REPO + "/releases/latest"])
 
     def test_on_offers_a_newer_prerelease(self):
         self.settings = {"beta_updates": True}
         self.releases = [self._rel("v1.3.2"), self._rel("v1.5.0", prerelease=True)]
-        info = rr.check_app_update()
+        info = ripper.update.check_app_update()
         self.assertEqual(info["version"], "1.5.0")
         self.assertTrue(info["prerelease"])
         self.assertEqual(info["zip"], "https://example/RoyalRipper-v1.5.0.zip")
@@ -394,17 +426,17 @@ class BetaUpdateTests(unittest.TestCase):
     def test_on_prefers_a_newer_stable_over_the_prerelease(self):
         self.settings = {"beta_updates": True}
         self.releases = [self._rel("v1.5.0", prerelease=True), self._rel("v1.5.1")]
-        info = rr.check_app_update()
+        info = ripper.update.check_app_update()
         self.assertEqual(info["version"], "1.5.1")
         self.assertFalse(info["prerelease"])
 
     def test_drafts_are_never_offered(self):
         self.settings = {"beta_updates": True}
         self.releases = [self._rel("v1.9.9", draft=True), self._rel("v1.5.0", prerelease=True)]
-        self.assertEqual(rr.check_app_update()["version"], "1.5.0")
+        self.assertEqual(ripper.update.check_app_update()["version"], "1.5.0")
         self.settings = {"beta_updates": False}
         self.latest = self._rel("v1.9.9", draft=True)
-        self.assertIsNone(rr.check_app_update())
+        self.assertIsNone(ripper.update.check_app_update())
 
 class LauncherPinTests(unittest.TestCase):
     """RoyalRipper.bat pins exactly which Python artifacts it will run, and refuses others."""
@@ -438,3 +470,94 @@ class LauncherPinTests(unittest.TestCase):
     def test_the_pinned_downloads_come_from_https(self):
         self.assertIn("https://www.python.org/ftp/python/", self.text)
         self.assertIn("https://api.github.com/repos/astral-sh/python-build-standalone", self.text)
+
+
+class _FakeVar:
+    def __init__(self, value=""):
+        self.value = value
+    def get(self):
+        return self.value
+    def set(self, v):
+        self.value = v
+
+
+class _FakeTree:
+    def __init__(self):
+        self.rows = []
+    def get_children(self, _p=""):
+        return []
+    def delete(self, *a):
+        self.rows = []
+    def insert(self, _p, _i, values):
+        self.rows.append(values)
+    def selection(self):
+        return []
+
+
+class PluginStartupQuietTests(unittest.TestCase):
+    """Startup and the scheduled check must never show a plugin dialog or install
+    anything (the popups bug walked the installed plugins and asked Yes/No): with a
+    bundled plugin AND an outdated store plugin in the folder, building the plugin
+    view and running the scheduled check stay completely silent."""
+    def setUp(self):
+        import ripper.gui.updates  # noqa: F401 - make sure its by-value bindings are loaded
+        self.tmp = tempfile.mkdtemp(prefix="quiet-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        saved = []
+        seen = set()
+        for name in ("PLUGIN_DIR", "LAST_APP_CHECK_FILE", "install_plugin"):
+            for owner in _holders(name):
+                if id(owner) in seen:
+                    continue
+                seen.add(id(owner))
+                saved.append((owner, name, getattr(owner, name)))
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a, _v in saved:
+            if a == "PLUGIN_DIR":
+                setattr(o, a, self.tmp)
+            elif a == "LAST_APP_CHECK_FILE":  # a fresh stamp: the check reschedules silently
+                setattr(o, a, os.path.join(self.tmp, ".last-app-check"))
+        with open(os.path.join(self.tmp, ".last-app-check"), "w", encoding="utf-8") as f:
+            f.write(str(time.time()))  # stamp_age reads an epoch float from the file
+        bundled = os.path.join(self.tmp, "tackons2026")
+        os.makedirs(os.path.join(bundled, "yt_dlp_plugins"), exist_ok=True)
+        with open(os.path.join(bundled, "source.json"), "w", encoding="utf-8") as f:
+            json.dump({"repo": "cookedagain/Royal-Ripper", "installed": "2026-12-09", "bundled": True}, f)
+        store = os.path.join(self.tmp, "someone.else")
+        os.makedirs(os.path.join(store, "yt_dlp_plugins"), exist_ok=True)
+        with open(os.path.join(store, "source.json"), "w", encoding="utf-8") as f:
+            json.dump({"repo": "someone/else", "installed": "2026-12-01",
+                       "commit": "b" * 40, "branch": "main"}, f)
+        self.dialogs, self.installs = [], []
+        mb = type("FakeMB", (), {n: staticmethod((lambda __n=n: lambda *a, **k: self.dialogs.append(__n)
+                                                  or (True if "ask" in __n else "ok"))(n))
+                                 for n in ("showinfo", "showwarning", "showerror", "askyesno")})
+        self.saved_mb = ripper.gui.plugins.messagebox
+        ripper.gui.plugins.messagebox = mb
+        self.addCleanup(setattr, ripper.gui.plugins, "messagebox", self.saved_mb)
+        for o, a, _v in saved:
+            if a == "install_plugin":
+                o.install_plugin = lambda full, branch, log: self.installs.append(full)
+
+    def _app(self):
+        return SimpleNamespace(running=False, catalog=[], catalog_loading=False,
+                               log=lambda t: None, p_status=_FakeVar(), p_term=_FakeVar(),
+                               p_tree=_FakeTree(), p_inst=_FakeTree(), plugin_rows={},
+                               v={"app_updates": _FakeVar(True)},
+                               _auto_app_check=lambda force=False: None,
+                               root=SimpleNamespace(after=lambda *a, **k: None))
+
+    def test_building_the_plugins_view_shows_both_and_stays_silent(self):
+        app = self._app()
+        rr.App.refresh_installed(app)
+        rr.App._show_catalog(app)
+        self.assertEqual(sorted(r[0] for r in app.p_inst.rows), ["someone.else", "tackons2026"])
+        self.assertEqual(self.dialogs, [])   # no dialog of any kind
+        self.assertEqual(self.installs, [])  # nothing installed without a click
+
+    def test_the_scheduled_check_is_silent_too(self):
+        app = self._app()
+        rr.App.refresh_installed(app)
+        rr.App._auto_app_check(app)  # stamp is fresh -> just reschedules
+        self.assertEqual(self.dialogs, [])
+        self.assertEqual(self.installs, [])

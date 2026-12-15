@@ -49,6 +49,8 @@ __all__ = [
     '_mk_sub_init',
     '_mkbox',
     '_mkfull',
+    '_holders',
+    '_patch_owners',
     '_rr_src',
     'builtins',
     'contextlib',
@@ -74,9 +76,89 @@ __all__ = [
     'unittest',
     'urllib',
     'zipfile',
+    'FOLDER_SNAPSHOT',
+    'folder_snapshot',
 ]
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def folder_snapshot():
+    """The working folder (app folder) as relpath -> (size, mtime_ns), skipping
+    .git, __pycache__, tests/ and .pyc - everything the suite may legitimately
+    touch. Used to prove no test wrote into the real app folder."""
+    snap = {}
+    for dirpath, dirnames, filenames in os.walk(BASE):
+        dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", "tests")]
+        for fn in filenames:
+            if fn.endswith(".pyc"):
+                continue
+            p = os.path.join(dirpath, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            snap[os.path.relpath(p, BASE)] = (st.st_size, st.st_mtime_ns)
+    return snap
+
+
+FOLDER_SNAPSHOT = folder_snapshot()  # taken before any test runs
+
+
+def _block_real_network():
+    """Any un-mocked network call fails instantly instead of hanging: connects to
+    anything but loopback raise. (A test that truly needs the outside world can
+    set RR_TEST_ALLOW_NET=1 before importing tests._common.)"""
+    import os as _os
+    if _os.environ.get("RR_TEST_ALLOW_NET"):
+        return
+    import socket as _socket
+    if getattr(_socket.socket, "_rr_no_net", False):
+        return
+    _real_connect = _socket.socket.connect
+
+    def _guarded_connect(self, address):
+        host = address[0] if isinstance(address, tuple) else ""
+        if host in ("127.0.0.1", "::1", "localhost") or (
+                isinstance(host, str) and host.startswith("127.")):
+            return _real_connect(self, address)
+        raise RuntimeError("real network blocked in tests (connect to %r) - "
+                           "mock open_site/fetch instead" % (address,))
+
+    _guarded_connect._rr_no_net = True
+    _socket.socket._rr_no_net = True
+    _socket.socket.connect = _guarded_connect
+
+
+_block_real_network()
+
+
+def _holders(name):
+    """Every loaded module (royalripper + ripper*) carrying `name` as an attribute -
+    the split imports helpers by value, so a bare name may be read from several."""
+    import sys as _s
+    objs = []
+    for modname, m in list(_s.modules.items()):
+        if modname in ("royalripper", "ripper") or modname.startswith("ripper."):
+            if hasattr(m, name):
+                objs.append(m)
+    return objs
+
+
+def _patch_owners(name):
+    """Resolve a patch target to (obj, attr) pairs: a dotted name resolves to its
+    owner module; a bare name resolves to every module carrying it."""
+    parts = name.split(".")
+    if len(parts) > 1 and parts[0] in ("ripper", "rr"):
+        parts = parts[1:]
+    if len(parts) > 1:
+        obj = rr if name.startswith("rr.") else ripper
+        for p in parts[:-1]:
+            obj = getattr(obj, p)
+        return [(obj, parts[-1])]
+    return [(o, parts[0]) for o in _holders(parts[0])]
+
+
 def _rr_src():
     """royalripper.py's source with the gui package's sources appended (in loader
     order): the App class lives in ripper/gui/*.py since the split, so wiring

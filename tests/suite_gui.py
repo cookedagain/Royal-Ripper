@@ -6,6 +6,7 @@ from tests._common import (  # noqa: F401
     BASE,
     glob,
     SimpleNamespace,
+    _patch_owners,
     _rr_src,
     builtins,
     json,
@@ -20,6 +21,17 @@ from tests._common import (  # noqa: F401
     time,
     unittest,
 )
+
+
+def _holders(name):
+    """Every loaded module (royalripper + ripper*) carrying `name` as an attribute."""
+    import sys as _s
+    objs = []
+    for modname, m in list(_s.modules.items()):
+        if modname == "royalripper" or modname == "ripper" or modname.startswith("ripper."):
+            if hasattr(m, name):
+                objs.append(m)
+    return objs
 
 
 class SplitGuards(unittest.TestCase):
@@ -105,6 +117,132 @@ class SplitGuards(unittest.TestCase):
                          PROTECTED_BLOCK_SHA256,
                          "the recorded constant no longer matches the pre-split text")
 
+    def test_no_module_resurrects_the_shared_namespace(self):
+        # step 14 removed share()'s injection and the propagating __setattr__;
+        # no module may quietly bring them back: a module-level __setattr__, a
+        # __class__ swap, or a write into another module's globals().
+        import ast
+        import glob as _glob
+        files = ([os.path.join(BASE, "royalripper.py")]
+                 + sorted(_glob.glob(os.path.join(BASE, "ripper", "*.py")))
+                 + sorted(_glob.glob(os.path.join(BASE, "ripper", "gui", "*.py"))))
+        for f in files:
+            tree = ast.parse(open(f, encoding="utf-8-sig").read())
+            short = os.path.relpath(f, BASE)
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "__setattr__":
+                    self.fail("%s defines a module-level __setattr__ again" % short)
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        for n in ast.walk(tgt):
+                            if isinstance(n, ast.Attribute) and n.attr == "__class__":
+                                self.fail("%s swaps a module's __class__ at module level" % short)
+                            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) \
+                                    and n.value.id in ("ripper", "sys"):
+                                self.fail("%s writes into another module's namespace at "
+                                          "module level: %s" % (short, ast.unparse(n)))
+                # writes through ripper.<mod>.<name> = ... inside functions are fine
+                # (setters own their one flag); only module-level execution counts.
+
+    def test_path_constants_match_the_pre_split_values(self):
+        # The split moved the path constants into ripper/paths.py (and a few
+        # into jobs/sites): every file/folder constant must still resolve to
+        # exactly the same path it had on pre-split main (fc58dfd) - i.e. off
+        # the folder that contains royalripper.py, not the ripper package
+        # folder. Also checks the frozen-exe shape (_base_dir's frozen branch
+        # is byte-identical to the pre-split one).
+        import ast
+        import inspect
+        import subprocess
+        try:
+            p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
+                               capture_output=True, cwd=BASE, timeout=30)
+        except OSError:
+            self.skipTest("git not available")
+        if p.returncode != 0:
+            self.skipTest("pre-split commit fc58dfd not available: %s"
+                          % p.stderr.decode("utf-8", "replace").strip())
+        old = ast.parse(p.stdout.decode("utf-8-sig"))
+
+        def join_roots(node):
+            # "os.path.join(BASE_DIR|BIN_DIR, 'lit', ...)" -> ("BASE_DIR", ("bin", ...)) or None
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "join" and isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "path"):
+                return None
+            root, rest = node.args[0], node.args[1:]
+            if isinstance(root, ast.Name) and root.id in ("BASE_DIR", "BIN_DIR") \
+                    and all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in rest):
+                return root.id, tuple(a.value for a in rest)
+            return None
+
+        old_paths = {}
+        for node in old.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name):
+                got = join_roots(node.value)
+                if got:
+                    old_paths[node.targets[0].id] = got
+        self.assertTrue(len(old_paths) >= 12, "the pre-split scan found too few constants")
+
+        # where does the current tree define each name? (any ripper module,
+        # the gui package, or the main module)
+        import ripper.jobs
+        import ripper.sites
+        homes = {}
+        import glob as _glob
+        for f in (sorted(_glob.glob(os.path.join(BASE, "ripper", "*.py")))
+                  + sorted(_glob.glob(os.path.join(BASE, "ripper", "gui", "*.py")))
+                  + [os.path.join(BASE, "royalripper.py")]):
+            if not f.endswith("__init__.py"):
+                homes[f] = ast.parse(open(f, encoding="utf-8").read())
+        for name, (root, parts) in sorted(old_paths.items()):
+            hit = None
+            for hname, htree in homes.items():
+                for node in htree.body:
+                    if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                            and isinstance(node.targets[0], ast.Name) \
+                            and node.targets[0].id == name:
+                        hit = join_roots(node.value)
+                        if hit:
+                            break
+                if hit:
+                    break
+            self.assertIsNotNone(hit, "%s disappeared from the split modules" % name)
+            self.assertEqual(hit[0], root, "%s now roots off %s, pre-split was %s" % (name, hit[0], root))
+            self.assertEqual(hit[1], parts, "%s's path parts changed" % name)
+            val = None
+            for modname in ("royalripper", "ripper", "ripper.paths", "ripper.logs",
+                            "ripper.net", "ripper.tools", "ripper.sites", "ripper.nz",
+                            "ripper.jobs", "ripper.library", "ripper.plugins",
+                            "ripper.update", "ripper.checkup"):
+                m = sys.modules.get(modname)
+                if m is not None and hasattr(m, name):
+                    val = getattr(m, name)
+                    break
+            self.assertEqual(val,
+                             os.path.join(ripper.paths.BASE_DIR if root == "BASE_DIR"
+                                          else ripper.paths.BIN_DIR, *parts),
+                             "%s resolves to a different path than pre-split main" % name)
+        # BASE_DIR itself: the folder that contains royalripper.py (or the exe)
+        self.assertEqual(ripper.paths.BASE_DIR,
+                         os.path.dirname(os.path.abspath(sys.modules["royalripper"].__file__)),
+                         "BASE_DIR must be the folder that contains royalripper.py")
+        # the frozen branch is untouched: byte-identical to the pre-split code
+        def frozen_branch(src):
+            # only the frozen-exe branch: from the exe-dir line to the return
+            lines = src.splitlines()
+            a = next(n for n, l in enumerate(lines) if "sys.frozen" in l or '"frozen"' in l)
+            a = next(n for n in range(a, len(lines)) if "sys.executable" in lines[n])
+            z = next(n for n in range(a, len(lines)) if "return d" in lines[n])
+            return [l.strip() for l in lines[a:z + 1] if l.strip() and not l.strip().startswith("#")]
+        old_src = ast.get_source_segment(p.stdout.decode("utf-8"), next(
+            n for n in old.body if isinstance(n, ast.FunctionDef) and n.name == "_base_dir")) or ""
+        new_src = inspect.getsource(ripper.paths._base_dir)
+        self.assertEqual(frozen_branch(old_src), frozen_branch(new_src),
+                         "the frozen-exe branch of _base_dir changed")
+
+
 
     def test_rr_patch_targets_exist(self):
         # Every rr.NAME the tests rebind must exist on the royalripper module and
@@ -123,10 +261,19 @@ class SplitGuards(unittest.TestCase):
         self.assertTrue(names, "the scan found no patch targets")
         for name in sorted(names):
             mod, _, attr = name.rpartition(".")
-            obj = getattr(ripper, mod) if mod else rr
-            self.assertTrue(hasattr(obj, attr), "patch target missing: rr.%s" % name)
-            val = getattr(obj, attr)
-            if callable(val) and not isinstance(val, type):
+            if mod:
+                obj = getattr(ripper, mod)
+                self.assertTrue(hasattr(obj, attr), "patch target missing: rr.%s" % name)
+                val = getattr(obj, attr)
+            else:
+                # a bare name is patched on every module that carries it (_holders
+                # style) - it only has to exist somewhere in the split tree
+                holders = [m for mn, m in sys.modules.items()
+                           if (mn == "royalripper" or mn == "ripper"
+                               or mn.startswith("ripper.")) and hasattr(m, attr)]
+                self.assertTrue(holders, "patch target missing: rr.%s" % name)
+                val = getattr(holders[0], attr)
+            if callable(val) and not isinstance(val, type) and hasattr(rr, attr):
                 homes = ("royalripper", "__main__") + tuple(
                     "ripper." + m for m in ("paths", "logs", "net", "tools", "sites", "nz",
                                             "jobs", "library", "plugins",
@@ -181,15 +328,15 @@ class OpenUrlTests(unittest.TestCase):
         class FakeWebbrowser:
             open = staticmethod(lambda u: popen_calls.append(("webbrowser", u)) or True)
 
-        saved = (ripper.sites.firefox_exe, rr.subprocess, rr.webbrowser, rr.IS_WIN)
-        self.addCleanup(setattr, rr, "firefox_exe", saved[0])
-        self.addCleanup(setattr, rr, "subprocess", saved[1])
-        self.addCleanup(setattr, rr, "webbrowser", saved[2])
-        self.addCleanup(setattr, rr, "IS_WIN", saved[3])
+        saved = (ripper.sites.firefox_exe, ripper.tools.subprocess, ripper.tools.webbrowser, ripper.tools.IS_WIN)
+        self.addCleanup(setattr, ripper.sites, "firefox_exe", saved[0])
+        self.addCleanup(setattr, ripper.tools, "subprocess", saved[1])
+        self.addCleanup(setattr, ripper.tools, "webbrowser", saved[2])
+        self.addCleanup(setattr, ripper.tools, "IS_WIN", saved[3])
         ripper.sites.firefox_exe = lambda: firefox
-        rr.subprocess = FakeSubprocess()
-        rr.webbrowser = FakeWebbrowser()
-        rr.IS_WIN = is_win
+        ripper.tools.subprocess = FakeSubprocess()
+        ripper.tools.webbrowser = FakeWebbrowser()
+        ripper.tools.IS_WIN = is_win
         if winreg is not None:
             sys.modules["_rr_fake_winreg"] = winreg
             self.addCleanup(sys.modules.pop, "_rr_fake_winreg", None)
@@ -241,18 +388,18 @@ class ScaleMathTests(unittest.TestCase):
 
     def test_reference_points(self):
         # 1080p at 100%: design pixels are already right
-        self.assertEqual(rr._scale_for(1.0, 1080), 1.0)
+        self.assertEqual(ripper.gui.window._scale_for(1.0, 1080), 1.0)
         # a 3200x2000 laptop panel at 200%: capped at 2x
-        self.assertEqual(rr._scale_for(2.0, 2000), 2.0)
+        self.assertEqual(ripper.gui.window._scale_for(2.0, 2000), 2.0)
         # a 1440p desktop at 125%: both factors apply
-        self.assertAlmostEqual(rr._scale_for(1.25, 1440), 1.25 * 1440 / 1080)
+        self.assertAlmostEqual(ripper.gui.window._scale_for(1.25, 1440), 1.25 * 1440 / 1080)
         # a 4K panel at 100%: the resolution factor alone, capped at 1.5
-        self.assertEqual(rr._scale_for(1.0, 2160), 1.5)
+        self.assertEqual(ripper.gui.window._scale_for(1.0, 2160), 1.5)
 
     def test_clamped_both_ends(self):
-        self.assertEqual(rr._scale_for(0.25, 720), 0.75)   # tiny screen, tiny scale
-        self.assertEqual(rr._scale_for(4.0, 4320), 2.0)    # never insane
-        self.assertEqual(rr._scale_for(1.0, None), 1.0)    # unknown height: DPI only
+        self.assertEqual(ripper.gui.window._scale_for(0.25, 720), 0.75)   # tiny screen, tiny scale
+        self.assertEqual(ripper.gui.window._scale_for(4.0, 4320), 2.0)    # never insane
+        self.assertEqual(ripper.gui.window._scale_for(1.0, None), 1.0)    # unknown height: DPI only
 
     def test_any_resolution_lands_sensibly(self):
         # there is no table of known screens - the mapping is a smooth ratio, so odd
@@ -261,7 +408,7 @@ class ScaleMathTests(unittest.TestCase):
                           (800, 0.75), (900, 0.83), (1024, 0.95), (1050, 0.97),
                           (1080, 1.0), (1200, 1.11), (1366, 1.26), (1440, 1.33),
                           (1600, 1.48), (2160, 1.5), (2880, 1.5), (4320, 1.5)):
-            self.assertAlmostEqual(rr._scale_for(1.0, h), expect, places=2, msg=h)
+            self.assertAlmostEqual(ripper.gui.window._scale_for(1.0, h), expect, places=2, msg=h)
 
     def test_monotonic_and_bounded_everywhere(self):
         # every DPI x every height: inside the clamps, and never shrinking as the
@@ -272,9 +419,9 @@ class ScaleMathTests(unittest.TestCase):
         for dpi in (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0):
             prev = None
             for h in heights:
-                s = rr._scale_for(dpi, h)
-                self.assertGreaterEqual(s, rr._SCALE_MIN, (dpi, h))
-                self.assertLessEqual(s, rr._SCALE_MAX, (dpi, h))
+                s = ripper.gui.window._scale_for(dpi, h)
+                self.assertGreaterEqual(s, ripper.gui.window._SCALE_MIN, (dpi, h))
+                self.assertLessEqual(s, ripper.gui.window._SCALE_MAX, (dpi, h))
                 if prev is not None:
                     self.assertGreaterEqual(s, prev, (dpi, h))
                 prev = s
@@ -282,29 +429,29 @@ class ScaleMathTests(unittest.TestCase):
     def test_nonsense_dpi_is_rejected(self):
         # remote-desktop / virtual display drivers can return 0 or garbage
         for bad in (0, 0.0, 0.3, 0.49, 4.01, 9.0, -1.5):
-            self.assertFalse(rr._sane_dpi(bad), bad)
+            self.assertFalse(ripper.gui.window._sane_dpi(bad), bad)
         for good in (1.0, 1.25, 1.5, 2.0, 2.5, 4.0):
-            self.assertTrue(rr._sane_dpi(good), good)
+            self.assertTrue(ripper.gui.window._sane_dpi(good), good)
 
     def test_total_detection_failure_still_scales_by_resolution(self):
         # every DPI source failed: dpi 1.0, and the screen's own resolution
         # still sizes the interface - the generic fallback
-        self.assertEqual(rr.ui_scale(None, 2160, dpi=1.0), 1.5)   # 4K: readable
-        self.assertEqual(rr.ui_scale(None, 720, dpi=1.0), 0.75)   # 720p: compact
-        self.assertEqual(rr.ui_scale(None, 1080, dpi=1.0), 1.0)   # design screen
+        self.assertEqual(ripper.gui.window.ui_scale(None, 2160, dpi=1.0), 1.5)   # 4K: readable
+        self.assertEqual(ripper.gui.window.ui_scale(None, 720, dpi=1.0), 0.75)   # 720p: compact
+        self.assertEqual(ripper.gui.window.ui_scale(None, 1080, dpi=1.0), 1.0)   # design screen
 
     def test_window_size_reference_points(self):
         # design size on a 1080p screen at 100%
-        self.assertEqual(rr._window_size(1.0, 1920, 1080), (1100, 820))
+        self.assertEqual(ripper.gui.window._window_size(1.0, 1920, 1080), (1100, 820))
         # the 3200x2000 @ 200% laptop: 2x, still inside the screen
-        self.assertEqual(rr._window_size(2.0, 3200, 2000), (2200, 1640))
+        self.assertEqual(ripper.gui.window._window_size(2.0, 3200, 2000), (2200, 1640))
 
     def test_window_size_never_oversizes_or_inverts(self):
         for sw, sh in ((640, 480), (800, 600), (1280, 720), (1366, 768), (1920, 1080),
                        (2560, 1080), (2560, 1440), (3440, 1440), (3200, 2000),
                        (3840, 2160), (5120, 2880), (7680, 4320)):
             for scale in (0.75, 1.0, 1.25, 1.5, 2.0):
-                w, h = rr._window_size(scale, sw, sh)
+                w, h = ripper.gui.window._window_size(scale, sw, sh)
                 self.assertLessEqual(w, int(sw * 0.94), (sw, sh, scale))
                 self.assertLessEqual(h, int(sh * 0.90), (sw, sh, scale))
                 self.assertGreater(w, 0)
@@ -312,8 +459,8 @@ class ScaleMathTests(unittest.TestCase):
 
     def test_ui_scale_without_a_display(self):
         # dpi passed in, no root: pure maths, no Tk needed
-        self.assertEqual(rr.ui_scale(None, 1080, dpi=1.0), 1.0)
-        self.assertEqual(rr.ui_scale(None, 2000, dpi=2.0), 2.0)
+        self.assertEqual(ripper.gui.window.ui_scale(None, 1080, dpi=1.0), 1.0)
+        self.assertEqual(ripper.gui.window.ui_scale(None, 2000, dpi=2.0), 2.0)
 
     @unittest.skipUnless(rr.IS_WIN, "Windows registry")
     def test_registry_dpi_scale_reads_applied_dpi(self):
@@ -323,17 +470,17 @@ class ScaleMathTests(unittest.TestCase):
                 applied, _ = winreg.QueryValueEx(k, "AppliedDPI")
         except OSError:
             self.skipTest("no AppliedDPI value in the registry")
-        self.assertAlmostEqual(rr._registry_dpi_scale(), applied / 96.0)
+        self.assertAlmostEqual(ripper.gui.window._registry_dpi_scale(), applied / 96.0)
 
 class LogNoiseTests(unittest.TestCase):
     def test_iview_hls_subtitle_warning_is_dropped(self):
         warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "
                    "if any subtitle tracks are missing, please report this issue")
-        self.assertTrue(rr.is_noisy_warning(warning))
+        self.assertTrue(ripper.logs.is_noisy_warning(warning))
         for kept in ("WARNING: Ignoring something else entirely", "ERROR: [iview] geo-blocked",
                      "Note: the site thinks this connection is outside Australia.",
                      "Ignoring subtitle tracks found in the DASH manifest"):
-            self.assertFalse(rr.is_noisy_warning(kept))
+            self.assertFalse(ripper.logs.is_noisy_warning(kept))
 
 class HardExitTests(unittest.TestCase):
     """hard_exit ends the process outright instead of winding Python down over
@@ -369,10 +516,10 @@ class CloseAppTests(unittest.TestCase):
     def test_close_saves_first_then_kills_then_exits(self):
         calls = []
         app = self._app(calls)
-        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
-                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+        with mock.patch.object(ripper.gui, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(ripper.gui, "kill_tree", lambda p: calls.append("kill_tree")), \
                 mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
-            rr.close_app(app)
+            ripper.gui.close_app(app)
         self.assertEqual(calls[:4], ["settings", "queue", "kill_all", "kill_tree"])
         self.assertEqual(calls[-2:], ["destroy", "exit"])  # the hard exit is the last thing
         self.assertTrue(app.stop_flag)
@@ -385,10 +532,10 @@ class CloseAppTests(unittest.TestCase):
 
         app = self._app(calls, save_settings=boom, _kill_all=boom,
                         root=SimpleNamespace(destroy=lambda: calls.append("destroy")))
-        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
-                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+        with mock.patch.object(ripper.gui, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(ripper.gui, "kill_tree", lambda p: calls.append("kill_tree")), \
                 mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
-            rr.close_app(app)  # must not raise
+            ripper.gui.close_app(app)  # must not raise
         for step in ("queue", "kill_tree", "destroy", "exit"):
             self.assertIn(step, calls)
 
@@ -399,10 +546,10 @@ class CloseAppTests(unittest.TestCase):
                               _kill_all=lambda: calls.append("kill_all"),
                               root=SimpleNamespace(destroy=lambda: calls.append("destroy")))
         # no live_procs attribute at all: the close must still save and hard-exit
-        with mock.patch.object(rr, "save_queue", lambda items: calls.append("queue")), \
-                mock.patch.object(rr, "kill_tree", lambda p: calls.append("kill_tree")), \
+        with mock.patch.object(ripper.gui, "save_queue", lambda items: calls.append("queue")), \
+                mock.patch.object(ripper.gui, "kill_tree", lambda p: calls.append("kill_tree")), \
                 mock.patch.object(rr, "hard_exit", lambda: calls.append("exit")):
-            rr.close_app(app)
+            ripper.gui.close_app(app)
         self.assertEqual(calls[:2], ["settings", "queue"])
         self.assertEqual(calls[-1], "exit")
 
@@ -410,7 +557,7 @@ class CloseAppTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             qfile = os.path.join(d, "queue.json")
-            with mock.patch.object(rr, "QUEUE_FILE", qfile):
+            with mock.patch.object(ripper.jobs, "QUEUE_FILE", qfile):
                 ripper.jobs.save_queue([{"url": "https://x/v", "opts": {"quality": "Best"},
                                 "status": "Working", "title": "T", "shown": "s"},
                                {"url": "https://x/2", "opts": {}, "status": "Done",
@@ -444,14 +591,14 @@ class NudgesTests(unittest.TestCase):
         self.assertEqual(ripper.nz.tvnz_signin_expires_text(), "")
 
     def test_the_checkup_tells_you_to_refresh_when_its_soon(self):
-        real_sites, real_state = ripper.sites.SIGNIN_SITES, ripper.sites.signin_state
-        ripper.sites.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
-        ripper.sites.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
-        ripper.nz._tvnz_tokens = lambda: {"expiresAt": time.time() + 3700}
+        real_sites, real_state = (ripper.checkup.SIGNIN_SITES, ripper.checkup.signin_state)
+        ripper.checkup.SIGNIN_SITES = (("TVNZ+", "https://www.tvnz.co.nz/", "tvnz.co.nz"),)
+        ripper.checkup.signin_state = lambda domain, pref, *a, **k: ("tvnz", "ready")
+        ripper.checkup.tvnz_signin_expires_text = lambda: "about 1 h - sign in again to refresh it"
         try:
-            states = rr.checkup_signins()
+            states = ripper.checkup.checkup_signins()
         finally:
-            ripper.sites.SIGNIN_SITES, ripper.sites.signin_state = real_sites, real_state
+            ripper.checkup.SIGNIN_SITES, ripper.checkup.signin_state = real_sites, real_state
         self.assertTrue(any("runs out in about 1 h - sign in again to refresh it" in s
                             for s in states), states)
 
@@ -483,10 +630,14 @@ class CheckupTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _patch(self, name, value):
-        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
-        obj = getattr(ripper, mod) if mod else rr
-        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
-        setattr(obj, attr, value)
+        # dotted names patch the owner; bare names patch every module that
+        # carries them, since the split imports helpers by value and any of
+        # them may be the reader.
+        targets = _patch_owners(name)
+        saved = [(o, a, getattr(o, a)) for o, a in targets]
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a in targets:
+            setattr(o, a, value)
 
     def test_a_report_composes_and_a_bad_check_cant_sink_it(self):
         def boom():
@@ -494,7 +645,7 @@ class CheckupTests(unittest.TestCase):
         checks = (("Good", lambda: ("OK", "all fine")),
                   ("Sad", lambda: ("FIX", "it broke")),
                   ("Boom", boom))
-        rows = rr.app_checkup(checks)
+        rows = ripper.checkup.app_checkup(checks)
         self.assertEqual([r[1] for r in rows], ["Good", "Sad", "Boom"])
         self.assertEqual(rows[0], ("OK", "Good", "all fine"))
         self.assertEqual(rows[1], ("FIX", "Sad", "it broke"))
@@ -502,26 +653,26 @@ class CheckupTests(unittest.TestCase):
         self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
 
     def test_the_default_list_runs_end_to_end_with_fakes(self):
-        self._patch("tools.tool_path", lambda name: "X:\\bin\\%s.exe" % name)
+        self._patch("tool_path", lambda name: "X:\\bin\\%s.exe" % name)
         self._patch("subprocess", SimpleNamespace(run=lambda a, **kw: SimpleNamespace(
             returncode=0, stdout="1.2.3 (2026-12-01)", stderr="")))
-        self._patch("tools.tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
-        self._patch("sites.signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
-        self._patch("sites.saved_login_usable", lambda site, log=None: True)
+        self._patch("tool_version", lambda name: "%s 1.2.3   (X:\\bin\\%s.exe)" % (name, name))
+        self._patch("signin_state", lambda domain, pref=None, log=None: ("chrome", "ready"))
+        self._patch("saved_login_usable", lambda site, log=None: True)
         self._patch("site_status", lambda target: ("fine", "answers quick"))
-        self._patch("nz.nz_connection_test",
+        self._patch("nz_connection_test",
                     lambda proxy=None: "The NZ connection works: 1.2.3.4 answers from New Zealand. "
                                        "TVNZ+ will play.")
-        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5",
                                               "signin_browser": ""})
         self._patch("disk_free_gb", lambda path: 100.0)
         self._patch("check_app_update", lambda: None)
-        self._patch("library.stamp_age", lambda path: 100.0)
+        self._patch("stamp_age", lambda path: 100.0)
         sfile = os.path.join(self.tmp, "settings.json")
         self._patch("SETTINGS_FILE", sfile)
         with open(sfile, "w", encoding="utf-8") as f:
             json.dump({"outdir": self.tmp}, f)
-        rows = rr.app_checkup()
+        rows = ripper.checkup.app_checkup()
         self.assertEqual([r[1] for r in rows], list(self.TITLES))
         self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
         self.assertEqual(rows[0][0], "OK")            # the tools run
@@ -539,12 +690,12 @@ class CheckupTests(unittest.TestCase):
     def test_every_probe_failing_still_produces_the_full_report(self):
         def dead(*a, **kw):
             raise RuntimeError("no machine")
-        for name in ("tools.tool_path", "tools.tool_version", "signin_state", "saved_login_usable",
-                     "site_status", "nz_connection_test", "paths.load_settings", "check_app_update"):
+        for name in ("tool_path", "tool_version", "signin_state", "saved_login_usable",
+                     "site_status", "nz_connection_test", "load_settings", "check_app_update"):
             self._patch(name, dead)
         self._patch("disk_free_gb", dead)
         self._patch("SETTINGS_FILE", os.path.join(self.tmp, "gone.json"))
-        rows = rr.app_checkup()
+        rows = ripper.checkup.app_checkup()
         self.assertEqual([r[1] for r in rows], list(self.TITLES))  # every check still reports
         self.assertTrue(all(r[2] for r in rows))                   # each in plain words
         self.assertTrue(all(r[0] in ("OK", "NOTE", "FIX") for r in rows))
@@ -556,7 +707,7 @@ class CheckupTests(unittest.TestCase):
         lines = [("OK", "The download tools", "ready for me@example.com at C:\\Users\\demo\\bin"),
                  ("NOTE", "The sites", "TVNZ+: rough (HTTP 403 at https://edge.x/i.mpd?token=%s)"
                   % ("T" * 40))]
-        text = rr.checkup_report_text(lines)
+        text = ripper.checkup.checkup_report_text(lines)
         self.assertNotIn("@example.com", text)
         self.assertIn("[email]", text)
         self.assertNotIn("demo", text)          # the Windows user name never rides along
@@ -567,22 +718,22 @@ class CheckupTests(unittest.TestCase):
             self.assertTrue(line.startswith(("OK  ", "NOTE", "FIX ")), line)
 
     def test_the_writable_probe_takes_a_write_and_tidies_it(self):
-        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5"})
-        self.assertEqual(rr.checkup_writable(), ("OK", "takes writes"))
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "5"})
+        self.assertEqual(ripper.checkup.checkup_writable(), ("OK", "takes writes"))
         self.assertEqual(os.listdir(self.tmp), [])  # nothing written, the probe is spent
         gone = os.path.join(self.tmp, "nope")
-        self._patch("paths.load_settings", lambda: {"outdir": gone, "min_free_gb": "5"})
-        self.assertEqual(rr.checkup_writable(),
+        self._patch("load_settings", lambda: {"outdir": gone, "min_free_gb": "5"})
+        self.assertEqual(ripper.checkup.checkup_writable(),
                          ("FIX", "%s doesn't exist (Settings > General)" % gone))
 
     def test_the_drive_check_says_room_plainly(self):
-        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "999999"})
-        self.assertEqual(rr.checkup_disk()[0], "FIX")
-        self.assertIn("minimum", rr.checkup_disk()[1])
-        self._patch("paths.load_settings", lambda: {"outdir": self.tmp, "min_free_gb": ""})
-        self.assertEqual(rr.checkup_disk()[0], "OK")
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": "999999"})
+        self.assertEqual(ripper.checkup.checkup_disk()[0], "FIX")
+        self.assertIn("minimum", ripper.checkup.checkup_disk()[1])
+        self._patch("load_settings", lambda: {"outdir": self.tmp, "min_free_gb": ""})
+        self.assertEqual(ripper.checkup.checkup_disk()[0], "OK")
         self._patch("disk_free_gb", lambda path: None)
-        self.assertEqual(rr.checkup_disk(),
+        self.assertEqual(ripper.checkup.checkup_disk(),
                          ("NOTE", "couldn't measure the drive under %s" % self.tmp))
 
     def test_the_settings_file_and_nz_checks_say_it_plainly(self):
@@ -590,23 +741,23 @@ class CheckupTests(unittest.TestCase):
         self._patch("SETTINGS_FILE", sfile)
         with open(sfile, "w", encoding="utf-8") as f:
             json.dump({"outdir": self.tmp}, f)
-        self.assertEqual(rr.checkup_settings_file(), ("OK", "it reads"))
+        self.assertEqual(ripper.checkup.checkup_settings_file(), ("OK", "it reads"))
         with open(sfile, "w", encoding="utf-8") as f:
             f.write("{not json")
-        self.assertEqual(rr.checkup_settings_file()[0], "FIX")
-        self.assertIn("running on its defaults", rr.checkup_settings_file()[1])
+        self.assertEqual(ripper.checkup.checkup_settings_file()[0], "FIX")
+        self.assertIn("running on its defaults", ripper.checkup.checkup_settings_file()[1])
         os.remove(sfile)
-        self.assertEqual(rr.checkup_settings_file(),
+        self.assertEqual(ripper.checkup.checkup_settings_file(),
                          ("OK", "no settings file yet - the defaults are in use"))
-        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection works: 1.2.3.4 "
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection works: 1.2.3.4 "
                                                              "answers from New Zealand. TVNZ+ will play.")
-        self.assertEqual(rr.checkup_nz()[0], "OK")
-        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection answers from AU "
+        self.assertEqual(ripper.checkup.checkup_nz()[0], "OK")
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection answers from AU "
                                                              "(1.2.3.4), not New Zealand - TVNZ+ will still refuse.")
-        self.assertEqual(rr.checkup_nz()[0], "NOTE")
-        self._patch("nz.nz_connection_test", lambda proxy=None: "The NZ connection didn't work "
+        self.assertEqual(ripper.checkup.checkup_nz()[0], "NOTE")
+        self._patch("nz_connection_test", lambda proxy=None: "The NZ connection didn't work "
                                                              "(timed out). Check the proxy address.")
-        self.assertEqual(rr.checkup_nz()[0], "FIX")
+        self.assertEqual(ripper.checkup.checkup_nz()[0], "FIX")
 
     def test_the_menu_offers_it_and_the_report_stays_read_only(self):
         src = _rr_src()
@@ -639,13 +790,13 @@ class ExplainRowTests(unittest.TestCase):
 
     def test_every_phase_the_rows_show_maps(self):
         for text in self.KNOWN:
-            words = rr.phase_explain(text)
+            words = ripper.jobs.phase_explain(text)
             self.assertTrue(words, "no plain words for %r" % text)
             self.assertNotIn("None", words)  # honest paragraphs, not placeholders
 
     def test_an_unknown_phrase_falls_back_honestly(self):
-        self.assertIsNone(rr.phase_explain("Mystery phase"))
-        self.assertIsNone(rr.phase_explain(""))
+        self.assertIsNone(ripper.jobs.phase_explain("Mystery phase"))
+        self.assertIsNone(ripper.jobs.phase_explain(""))
         para, _lines = ripper.jobs.explain_row_text("Mystery", "Mystery phase", [])
         self.assertIn("Mystery phase", para)  # the raw text, named as-is
         self.assertIn("log", para.lower())
@@ -694,8 +845,8 @@ class SiteStatusTests(unittest.TestCase):
         def probe(url, kind="site", timeout=20):
             calls.append((url, kind))
             return results.pop(0)
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
-        ripper.jobs.weather_probe = probe
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
+        ripper.jobs.weather_probe = probe  # jobs reads its own binding - restore it, not rr's
         return calls
 
     def test_plain_verdicts_in_plain_words(self):
@@ -718,25 +869,25 @@ class SiteStatusTests(unittest.TestCase):
     def test_tvnz_with_a_working_connection_reports_both(self):
         ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(True, "HTTP 200")])
-        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
-        ripper.nz.nz_connection_test = lambda: "The NZ connection works: 1.2.3.4 answers from New Zealand."
+        self.addCleanup(setattr, ripper.jobs, "nz_connection_test", ripper.jobs.nz_connection_test)
+        ripper.jobs.nz_connection_test = lambda: "The NZ connection works: 1.2.3.4 answers from New Zealand."
         self.assertEqual(ripper.jobs.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence")),
                          ("fine", "HTTP 200 - the NZ connection checks out"))
 
     def test_tvnz_through_a_tunnel_in_the_wrong_country(self):
         ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(True, "HTTP 200")])
-        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
-        ripper.nz.nz_connection_test = lambda: "The NZ connection answers from AU (1.2.3.4), not New Zealand - TVNZ+ will still refuse."
+        self.addCleanup(setattr, ripper.jobs, "nz_connection_test", ripper.jobs.nz_connection_test)
+        ripper.jobs.nz_connection_test = lambda: "The NZ connection answers from AU (1.2.3.4), not New Zealand - TVNZ+ will still refuse."
         self.assertEqual(ripper.jobs.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence"))[0], "rough right now")
 
     def test_tvnz_through_a_dead_tunnel(self):
         ripper.nz._NZ_PROXY[0] = "socks5://10.2.0.2:1"
         self._probe([(False, "timed out")])
-        self.addCleanup(setattr, rr, "nz_connection_test", ripper.nz.nz_connection_test)
-        ripper.nz.nz_connection_test = lambda: "The NZ connection didn't work (timed out). Check the proxy address..."
+        self.addCleanup(setattr, ripper.jobs, "nz_connection_test", ripper.jobs.nz_connection_test)
+        ripper.jobs.nz_connection_test = lambda: "The NZ connection didn't work (timed out). Check the proxy address..."
         verdict, detail = ripper.jobs.site_status(("TVNZ+", ripper.nz.TVNZ_EV, "licence"))
-        self.assertEqual((verdict, detail), ("no answer", ripper.nz.nz_connection_test()))
+        self.assertEqual((verdict, detail), ("no answer", ripper.jobs.nz_connection_test()))
 
     def test_every_supported_service_has_a_row(self):
         names = [t[0] for t in ripper.jobs.STATUS_TARGETS]
@@ -751,9 +902,9 @@ class SigninStateTests(unittest.TestCase):
 
     def test_tvnz_reports_harvested_tokens(self):
         saved = (ripper.nz.tvnz_signin_state, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
-        self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
+        self.addCleanup(setattr, ripper.nz, "tvnz_signin_state", saved[0])
+        self.addCleanup(setattr, ripper.nz, "tvnz_harvest_firefox", saved[1])
+        self.addCleanup(setattr, ripper.nz, "tvnz_harvest_chromium", saved[2])
         asked = []
         ripper.nz.tvnz_signin_state = lambda: asked.append("state") or "idle"
         ripper.nz.tvnz_harvest_firefox = lambda log: asked.append("firefox") or {"token": "t"}
@@ -763,9 +914,9 @@ class SigninStateTests(unittest.TestCase):
 
     def test_tvnz_without_tokens_anywhere(self):
         saved = (ripper.nz.tvnz_signin_state, ripper.nz.tvnz_harvest_firefox, ripper.nz.tvnz_harvest_chromium)
-        self.addCleanup(setattr, rr, "tvnz_signin_state", saved[0])
-        self.addCleanup(setattr, rr, "tvnz_harvest_firefox", saved[1])
-        self.addCleanup(setattr, rr, "tvnz_harvest_chromium", saved[2])
+        self.addCleanup(setattr, ripper.nz, "tvnz_signin_state", saved[0])
+        self.addCleanup(setattr, ripper.nz, "tvnz_harvest_firefox", saved[1])
+        self.addCleanup(setattr, ripper.nz, "tvnz_harvest_chromium", saved[2])
         ripper.nz.tvnz_signin_state = lambda: "idle"
         ripper.nz.tvnz_harvest_firefox = lambda log: None
         ripper.nz.tvnz_harvest_chromium = lambda log: None
@@ -775,7 +926,7 @@ class SigninStateTests(unittest.TestCase):
 
     def test_other_sites_go_through_the_browser_order(self):
         saved = ripper.sites.signin_browser
-        self.addCleanup(setattr, rr, "signin_browser", saved)
+        self.addCleanup(setattr, ripper.sites, "signin_browser", saved)
         ripper.sites._FF_CACHE["sbs.com.au"] = (time.time(), "stale")
         seen = []
         ripper.sites.signin_browser = lambda domain, pref=None: seen.append((domain, pref)) or ("edge", "ready")

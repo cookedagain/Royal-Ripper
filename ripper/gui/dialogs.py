@@ -12,10 +12,10 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 import shutil
 import ripper
 from ripper.checkup import app_checkup, checkup_report_text, make_problem_report
-from ripper.jobs import ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, GPU_VENDORS, STATUS_TARGETS, VIDEO_EXTS, detect_hardware, media_duration, notify, recommend_encoder, record_live, site_status, sub_info, subtitle_problems
+from ripper.jobs import STATUS_TARGETS, VIDEO_EXTS, detect_hardware, media_duration, notify, recommend_encoder, record_live, site_status, sub_info, subtitle_problems
 from ripper.net import set_proxies, url_host
 from ripper.nz import nz_connection_test, set_nz_proxy, tvnz_signin_expires_text
-from ripper.paths import APP_NAME, BASE_DIR, ENGINE_DIR, IS_WIN, VERSION, nice_name
+from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, VERSION, nice_name
 from ripper.sites import BROWSER_LABEL, RECIPES, SIGNIN_BROWSER_CHOICES, SIGNIN_SITES, check_ten_login, chromium_exe, firefox_exe, forget_login, login_site, save_login, saved_login_usable, signin_order, signin_state
 from ripper.tools import EXTRA_TOOLS, auto_assign_engines, kill_tree, load_engines, make_executable, open_path, open_url, save_engines, suggest_site, tool_path, tool_version
 class DialogsMixin:

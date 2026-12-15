@@ -4,6 +4,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 
 from tests._common import (  # noqa: F401
     BASE,
+    _holders,
     contextlib,
     http,
     io,
@@ -18,13 +19,34 @@ from tests._common import (  # noqa: F401
 )
 
 
+def _open_site_holders():
+    """Every loaded module (royalripper + ripper*) carrying `open_site` - main and
+    the ripper modules each hold their own by-value import, and _fetch_bytes /
+    _post_licence read main's copy, so every binding has to be patched."""
+    objs = []
+    for name, m in list(_sys.modules.items()):
+        if name in ("royalripper", "ripper") or name.startswith("ripper."):
+            if hasattr(m, "open_site"):
+                objs.append(m)
+    return objs
+
+
+def open_site_everywhere(fake):
+    """Patch open_site on every holder module and return a restore callable -
+    main and the ripper modules each hold their own by-value import."""
+    saved = [(o, getattr(o, "open_site")) for o in _open_site_holders()]
+    for o, _ in saved:
+        o.open_site = fake
+    return lambda: [setattr(o, "open_site", v) for o, v in saved]
+
+
 class ProxyTests(unittest.TestCase):
     def setUp(self):
-        rr.set_proxies("")
-        self.addCleanup(rr.set_proxies, "")
+        ripper.net.set_proxies("")
+        self.addCleanup(ripper.net.set_proxies, "")
 
     def test_parse_and_lookup(self):
-        kept, problems = rr.set_proxies("# a comment\n"
+        kept, problems = ripper.net.set_proxies("# a comment\n"
                                         "sbs.com.au socks5://127.0.0.1:1080\n"
                                         "abc.net.au = http://192.168.1.20:8080\n")
         self.assertEqual((kept, problems), (2, []))
@@ -33,24 +55,24 @@ class ProxyTests(unittest.TestCase):
         self.assertIsNone(rr.proxy_for("https://7plus.com.au/x"))
 
     def test_longest_suffix_wins(self):
-        rr.set_proxies("com.au http://a:1\nwww.sbs.com.au socks5://b:2")
+        ripper.net.set_proxies("com.au http://a:1\nwww.sbs.com.au socks5://b:2")
         self.assertEqual(rr.proxy_for("https://www.sbs.com.au/x"), "socks5://b:2")
         self.assertEqual(rr.proxy_for("https://other.com.au/x"), "http://a:1")
 
     def test_bad_lines_are_reported_not_crashes(self):
-        kept, problems = rr.set_proxies("sbs.com.au\nlocalhost http://x:1\n"
+        kept, problems = ripper.net.set_proxies("sbs.com.au\nlocalhost http://x:1\n"
                                         "sbs.com.au ftp://y:2\nok.tv http://z:1")
         self.assertEqual(kept, 1)
         self.assertEqual(len(problems), 3)
         self.assertEqual(rr.proxy_for("https://ok.tv/x"), "http://z:1")
 
     def test_build_args_injects_proxy(self):
-        rr.set_proxies("sbs.com.au http://127.0.0.1:8080")
-        args = ripper.jobs.build_args("yt-dlp", "https://www.sbs.com.au/episode", dict(rr.DEFAULTS))
+        ripper.net.set_proxies("sbs.com.au http://127.0.0.1:8080")
+        args = ripper.jobs.build_args("yt-dlp", "https://www.sbs.com.au/episode", dict(ripper.paths.DEFAULTS))
         i = args.index("--proxy")
         self.assertEqual(args[i + 1], "http://127.0.0.1:8080")
         self.assertNotIn("--proxy", ripper.jobs.build_args("yt-dlp", "https://7plus.com.au/x",
-                                                  dict(rr.DEFAULTS)))
+                                                  dict(ripper.paths.DEFAULTS)))
 
 class SecurityTests(unittest.TestCase):
     """Regression tests for the hardening added in 1.1.3 (no network, no window)."""
@@ -63,8 +85,8 @@ class SecurityTests(unittest.TestCase):
         try:
             with open(args[1], encoding="utf-8") as f:
                 body = f.read()
-            self.assertIn("--username=%s" % rr.shlex.quote(user), body)
-            self.assertIn("--password=%s" % rr.shlex.quote(pw), body)
+            self.assertIn("--username=%s" % ripper.paths.shlex.quote(user), body)
+            self.assertIn("--password=%s" % ripper.paths.shlex.quote(pw), body)
         finally:
             ripper.sites._sweep_login_configs(own=True)
         self.assertFalse(os.path.isfile(args[1]), "the sign-in config must be deleted")
@@ -86,15 +108,15 @@ class SecurityTests(unittest.TestCase):
                     os.remove(p)
 
     def test_scrub_hides_proxy_logins_and_passwords(self):
-        self.assertEqual(rr.scrub("https://user:secret@proxy.example:8080/w"), "https://[login]@proxy.example:8080/w")
-        self.assertEqual(rr.scrub("--password hunter2"), "--password [removed]")
-        self.assertEqual(rr.scrub("--password=hunter2"), "--password=[removed]")
-        self.assertEqual(rr.scrub("--username bob"), "--username [removed]")
-        self.assertIn("[email]", rr.scrub("write to me@example.com now"))
-        self.assertEqual(rr.scrub("nothing to hide"), "nothing to hide")
+        self.assertEqual(ripper.logs.scrub("https://user:secret@proxy.example:8080/w"), "https://[login]@proxy.example:8080/w")
+        self.assertEqual(ripper.logs.scrub("--password hunter2"), "--password [removed]")
+        self.assertEqual(ripper.logs.scrub("--password=hunter2"), "--password=[removed]")
+        self.assertEqual(ripper.logs.scrub("--username bob"), "--username [removed]")
+        self.assertIn("[email]", ripper.logs.scrub("write to me@example.com now"))
+        self.assertEqual(ripper.logs.scrub("nothing to hide"), "nothing to hide")
 
     def test_mask_args_still_stars_account_values(self):
-        self.assertEqual(rr.mask_args(["--username", "u", "--password", "p", "url"]),
+        self.assertEqual(ripper.logs.mask_args(["--username", "u", "--password", "p", "url"]),
                          ["--username", "****", "--password", "****", "url"])
 
     def make_zip(self, names_and_data, tmpdir):
@@ -115,12 +137,12 @@ class SecurityTests(unittest.TestCase):
 
     def test_extract_zip_safe_rejects_traversal_and_absolute_paths(self):
         with tempfile.TemporaryDirectory() as d:
-            for bad in (("../evil.txt", "x"), ("a/../../evil.txt", "x"), ("C:/evil.txt", "x"),
+            for bad in (("../RP.txt", "x"), ("a/../../RP.txt", "x"), ("C:/RP.txt", "x"),
                         ("/abs.txt", "x")):
                 z = self.make_zip([bad], d)
                 with self.assertRaises(RuntimeError, msg=bad):
                     ripper.tools.extract_zip_safe(z, os.path.join(d, "out"))
-                self.assertFalse(os.path.exists(os.path.join(d, "evil.txt")))
+                self.assertFalse(os.path.exists(os.path.join(d, "RP.txt")))
 
     def test_extract_zip_safe_rejects_zip_bombs_by_declared_size(self):
         with tempfile.TemporaryDirectory() as d:
@@ -134,10 +156,10 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(ripper.tools.zip_member_parts("a/b.txt"), ["a", "b.txt"])
         self.assertEqual(ripper.tools.zip_member_parts("a\\b\\c.txt"), ["a", "b", "c.txt"])
         self.assertEqual(ripper.tools.zip_member_parts("./a/./b.txt"), ["a", "b.txt"])
-        self.assertIsNone(ripper.tools.zip_member_parts("../evil.txt"))
-        self.assertIsNone(ripper.tools.zip_member_parts("a/../../evil.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("../RP.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("a/../../RP.txt"))
         self.assertIsNone(ripper.tools.zip_member_parts("a/../b.txt"))  # .. is rejected before normalizing
-        self.assertIsNone(ripper.tools.zip_member_parts("C:/evil.txt"))
+        self.assertIsNone(ripper.tools.zip_member_parts("C:/RP.txt"))
         self.assertIsNone(ripper.tools.zip_member_parts("/abs.txt"))
         self.assertIsNone(ripper.tools.zip_member_parts(""))
 
@@ -157,14 +179,14 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(ripper.tools._sha_check("a" * 64, "b" * 64, "thing", strict=False))
 
     def test_pins_files_are_well_formed(self):
-        for pins in (ripper.tools._PYINSTALLER_PINS, rr._PYWIDEVINE_PINS):
+        for pins in (ripper.tools._PYINSTALLER_PINS, ripper.jobs._PYWIDEVINE_PINS):
             for line in pins.strip().splitlines():
                 if line.startswith("--hash="):
                     self.assertRegex(line, r"^--hash=sha256:[0-9a-f]{64}$")
                 else:
                     self.assertRegex(line, r"^[\w.-]+==[\d.]+(?: --hash=sha256:[0-9a-f]{64})+$")
-        self.assertIn("pywidevine==1.9.0", rr._PYWIDEVINE_PINS)
-        self.assertIn("construct==2.8.8", rr._PYWIDEVINE_PINS)
+        self.assertIn("pywidevine==1.9.0", ripper.jobs._PYWIDEVINE_PINS)
+        self.assertIn("construct==2.8.8", ripper.jobs._PYWIDEVINE_PINS)
         self.assertRegex(ripper.tools.SEVENZIP_SHA256, r"^[0-9a-f]{64}$")
 
     def test_defender_exclusion_is_gone(self):
@@ -190,9 +212,10 @@ class FetchResilienceTests(unittest.TestCase):
             return self._chunks.pop(0) if self._chunks else b""
 
     def patch_open(self, fake):
-        saved = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", saved)
-        ripper.net.open_site = fake
+        saved = [(o, getattr(o, "open_site")) for o in _open_site_holders()]
+        self.addCleanup(lambda: [setattr(o, "open_site", v) for o, v in saved])
+        for o, _ in saved:
+            o.open_site = fake
 
     def test_fetch_bytes_resumes_a_truncated_body_with_range(self):
         calls = []
@@ -446,16 +469,21 @@ class LoadJsonBomTests(unittest.TestCase):
         # everything the check expects of a complete install, so it restores nothing
         with open(os.path.join(tmp, "settings.json"), "wb") as f:
             f.write(b"\xef\xbb\xbf" + json.dumps({"quality": "1080p"}).encode("utf-8"))
-        for bat in rr.APP_BATS:
+        for bat in ripper.update.APP_BATS:
             with open(os.path.join(tmp, bat), "w", encoding="utf-8") as f:
                 f.write("@echo off\r\nrem RoyalRipper-bat-version: %s\r\n" % rr.VERSION)
-        for rel in rr.SHIPPED_FILES:
+        for rel in ripper.update.SHIPPED_FILES:
             p = os.path.join(tmp, *rel.split("/"))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w", encoding="utf-8") as f:
                 f.write("{}")
         notes = []
-        rr.install_selfcheck(log=notes.append, base=tmp)
+        # the check stamps the real INSTALL_CHECK_FILE at the end - keep it in tmp
+        for o in _holders("INSTALL_CHECK_FILE"):
+            saved = getattr(o, "INSTALL_CHECK_FILE")
+            self.addCleanup(setattr, o, "INSTALL_CHECK_FILE", saved)
+            o.INSTALL_CHECK_FILE = os.path.join(tmp, "bin", ".install-check.json")
+        ripper.update.install_selfcheck(log=notes.append, base=tmp)
         self.assertFalse(os.path.exists(os.path.join(tmp, "settings.json.broken")))
         self.assertFalse([n for n in notes if "didn't parse" in n])
         self.assertEqual(rr._load_json(os.path.join(tmp, "settings.json"), {}),
@@ -482,13 +510,13 @@ class MpdFetchRetryTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
         real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        self.addCleanup(open_site_everywhere(real_open_site))
         def flaky(req, timeout, *a, **kw):
             calls.append(1)
             if len(calls) < 3:
                 raise http.client.IncompleteRead(b"ab", 10)
             return FakeReply(self.mpd)
-        ripper.net.open_site = flaky
+        open_site_everywhere(flaky)
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 3)
@@ -500,11 +528,11 @@ class MpdFetchRetryTests(unittest.TestCase):
         import urllib.error
         calls = []
         real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
+        self.addCleanup(open_site_everywhere(real_open_site))
         def gone(req, timeout, *a, **kw):
             calls.append(1)
             raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, io.BytesIO(b""))
-        ripper.net.open_site = gone
+        open_site_everywhere(gone)
         pssh, heights, text = rr.mpd_pssh_and_heights("https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
                                                       "https://www.tvnz.co.nz/player/x", None)
         self.assertEqual(len(calls), 1)
@@ -557,13 +585,13 @@ class DohTests(unittest.TestCase):
     the app falls back to public DoH - over IP-literal endpoints, so it can't recurse."""
 
     def setUp(self):
-        self._cache = dict(rr._doh_cache)
-        self.addCleanup(rr._doh_cache.clear)
-        self.addCleanup(rr._doh_cache.update, self._cache)
-        self.addCleanup(setattr, rr, "_doh_query", rr._doh_query)
+        self._cache = dict(ripper.net._doh_cache)
+        self.addCleanup(ripper.net._doh_cache.clear)
+        self.addCleanup(ripper.net._doh_cache.update, self._cache)
+        self.addCleanup(setattr, ripper.net, "_doh_query", ripper.net._doh_query)
 
     def test_the_doh_endpoints_are_ip_literals(self):
-        for template in rr._DOH_RESOLVERS:
+        for template in ripper.net._DOH_RESOLVERS:
             host = template.split("//", 1)[1].split("/", 1)[0]
             self.assertRegex(host, r"^\d+\.\d+\.\d+\.\d+$")
 
@@ -585,20 +613,20 @@ class DohTests(unittest.TestCase):
     def test_blank_or_busy_lookups_answer_nothing(self):
         self.assertEqual(ripper.net.doh_resolve(""), [])
         self.assertEqual(ripper.net.doh_resolve(None), [])
-        rr._doh_state["busy"] = True
+        ripper.net._doh_state["busy"] = True
         try:
             self.assertEqual(ripper.net.doh_resolve("x.example"), [])
         finally:
-            rr._doh_state["busy"] = False
+            ripper.net._doh_state["busy"] = False
 
     def test_a_failed_lookup_falls_back_to_doh(self):
         import socket as socket_mod
-        real_orig, real_resolve = rr._doh_state["orig"], ripper.net.doh_resolve
-        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
-        self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
+        real_orig, real_resolve = ripper.net._doh_state["orig"], ripper.net.doh_resolve
+        self.addCleanup(ripper.net._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(setattr, ripper.net, "doh_resolve", real_resolve)
         def refused(host, port, *a, **kw):
             raise socket_mod.gaierror(11001, "lookup failed")
-        rr._doh_state["orig"] = refused
+        ripper.net._doh_state["orig"] = refused
         ripper.net.doh_resolve = lambda host: ["203.0.113.9"]
         answer = socket_mod.getaddrinfo("blocked.example", 443)
         self.assertEqual(answer[0][4][0], "203.0.113.9")
@@ -606,25 +634,25 @@ class DohTests(unittest.TestCase):
 
     def test_a_dohless_failure_still_raises(self):
         import socket as socket_mod
-        real_orig, real_resolve = rr._doh_state["orig"], ripper.net.doh_resolve
-        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
-        self.addCleanup(setattr, rr, "doh_resolve", real_resolve)
+        real_orig, real_resolve = ripper.net._doh_state["orig"], ripper.net.doh_resolve
+        self.addCleanup(ripper.net._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(setattr, ripper.net, "doh_resolve", real_resolve)
         def refused(host, port, *a, **kw):
             raise socket_mod.gaierror(11001, "lookup failed")
-        rr._doh_state["orig"] = refused
+        ripper.net._doh_state["orig"] = refused
         ripper.net.doh_resolve = lambda host: []
         with self.assertRaises(socket_mod.gaierror):
             socket_mod.getaddrinfo("still-broken.example", 443)
 
     def test_a_working_resolver_is_untouched(self):
         import socket
-        real_orig = rr._doh_state["orig"]
+        real_orig = ripper.net._doh_state["orig"]
         asked = []
-        self.addCleanup(rr._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(ripper.net._doh_state.__setitem__, "orig", real_orig)
         def fine(host, port, *a, **kw):
             asked.append(host)
             return real_orig(host, port, *a, **kw)
-        rr._doh_state["orig"] = fine
+        ripper.net._doh_state["orig"] = fine
         socket.getaddrinfo("localhost", 0)
         self.assertEqual(asked, ["localhost"])
 
@@ -648,8 +676,8 @@ class MpdManifestPatienceTests(unittest.TestCase):
 
     def _run_with(self, opener):
         real_open_site = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", real_open_site)
-        ripper.net.open_site = opener
+        self.addCleanup(open_site_everywhere(real_open_site))
+        open_site_everywhere(opener)
         return rr.mpd_pssh_and_heights(
             "https://vod-origin-cdn.cms-api.tvnz.co.nz/x.mpd",
             "https://www.tvnz.co.nz/player/x", None)

@@ -7,6 +7,8 @@ from tests._common import (  # noqa: F401
     MPD,
     MPD_URL,
     SimpleNamespace,
+    _holders,
+    _patch_owners,
     _mk_init,
     _rr_src,
     hashlib,
@@ -24,8 +26,25 @@ from tests._common import (  # noqa: F401
     urllib,
 )
 
+# The ffmpeg-dependent tests used to skip with "no local ffmpeg" because the repo's
+# bin/ holds git-tracked stubs and, post-split, tool_path reads ripper.tools' own
+# BIN_DIR. Default RR_TEST_BIN to the runtime copy's real tools (the GUI smoke does
+# the same) and point EVERY BIN_DIR holder at it, so the tests actually run.
+_TEST_BIN = os.environ.get("RR_TEST_BIN") or os.path.join(r"Z:\scratch rip", "bin")
+
+
+def _point_bin_at_real_tools(test):
+    if not os.path.isfile(os.path.join(_TEST_BIN, "ffmpeg.exe")):
+        return  # no real tools on this machine: the skip stays
+    saved = [(o, getattr(o, "BIN_DIR")) for o in _holders("BIN_DIR")]
+    test.addCleanup(lambda: [setattr(o, "BIN_DIR", v) for o, v in saved])
+    for o, _v in saved:
+        o.BIN_DIR = _TEST_BIN
+
 
 class RetryAndVerifyTests(unittest.TestCase):
+    def setUp(self):
+        _point_bin_at_real_tools(self)
     def test_transient_error_classification(self):
         lock = ("yt-dlp: error: PermissionError: [WinError 32] The process cannot access the file "
                 "because it is being used by another process: video.temp.mp4")
@@ -56,24 +75,24 @@ class RetryAndVerifyTests(unittest.TestCase):
         self.assertFalse(ripper.jobs.filelock_hit([]))
 
     def test_keeps_item_line_passes_exception_text_through(self):
-        self.assertTrue(rr.keeps_item_line("Unhandled exception: System.IO.IOException: bad"))
+        self.assertTrue(ripper.jobs.keeps_item_line("Unhandled exception: System.IO.IOException: bad"))
         for kept in ("ERROR: [generic] Unsupported URL: x", "WARNING: something",
                      "Couldn't download the page", "ffmpeg exited with 1",
                      "Download failed after 3 tries"):
-            self.assertTrue(rr.keeps_item_line(kept), kept)
+            self.assertTrue(ripper.jobs.keeps_item_line(kept), kept)
         for dropped in ("20:30:41.253 INFO : Selected streams:",
                         "Vid 1280x720 | Main --- 1/376 0.27%",
                         "Aud 125 Kbps | en | Main --- 0/100 0.00%"):
-            self.assertFalse(rr.keeps_item_line(dropped), dropped)
+            self.assertFalse(ripper.jobs.keeps_item_line(dropped), dropped)
 
     def test_verify_media_without_ffprobe_is_silent(self):
-        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
-        ripper.tools.tool_path = lambda name: None
+        self.addCleanup(setattr, ripper.jobs, "tool_path", ripper.jobs.tool_path)
+        ripper.jobs.tool_path = lambda name: None
         self.assertEqual(ripper.jobs.verify_media(["x.mp4", "y.mkv"]), [])
 
     def test_verify_media_flags_broken_and_missing_files(self):
-        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
-        ripper.tools.tool_path = lambda name: r"C:\definitely\not\here\ffprobe.exe"
+        self.addCleanup(setattr, ripper.jobs, "tool_path", ripper.jobs.tool_path)
+        ripper.jobs.tool_path = lambda name: r"C:\definitely\not\here\ffprobe.exe"
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "broken.mkv")
             with open(p, "wb") as f:
@@ -101,10 +120,11 @@ class SidecarSrtTests(unittest.TestCase):
     # ffmpeg-dependent; the suite skips when there's no local ffmpeg. Point RR_TEST_BIN
     # at a folder holding ffmpeg.exe/ffprobe.exe to test against a particular copy.
     def setUp(self):
-        self.addCleanup(setattr, rr, "BIN_DIR", rr.BIN_DIR)
+        _point_bin_at_real_tools(self)
+        self.addCleanup(setattr, ripper.jobs, "BIN_DIR", ripper.jobs.BIN_DIR)
         test_bin = os.environ.get("RR_TEST_BIN")
         if test_bin and os.path.isdir(test_bin):
-            rr.BIN_DIR = test_bin
+            ripper.jobs.BIN_DIR = test_bin
 
     def _mk_mp4(self, tmp, langs=("eng",)):
         """A tiny mp4 (testsrc + sine) with mov_text subtitle track(s), or skip."""
@@ -134,20 +154,20 @@ class SidecarSrtTests(unittest.TestCase):
 
     def test_sidecar_naming(self):
         p = r"C:\v\Show S01E01 - Ep [abc123].mp4"
-        self.assertEqual(rr.srt_sidecar_target(p, "eng"), p[:-4] + ".en.srt")
-        self.assertEqual(rr.srt_sidecar_target(p, "en"), p[:-4] + ".en.srt")
-        self.assertEqual(rr.srt_sidecar_target(p, "jpn"), p[:-4] + ".ja.srt")
-        self.assertEqual(rr.srt_sidecar_target(p, "zxx"), p[:-4] + ".zxx.srt")
+        self.assertEqual(ripper.jobs.srt_sidecar_target(p, "eng"), p[:-4] + ".en.srt")
+        self.assertEqual(ripper.jobs.srt_sidecar_target(p, "en"), p[:-4] + ".en.srt")
+        self.assertEqual(ripper.jobs.srt_sidecar_target(p, "jpn"), p[:-4] + ".ja.srt")
+        self.assertEqual(ripper.jobs.srt_sidecar_target(p, "zxx"), p[:-4] + ".zxx.srt")
         for blank in ("", "und", None, "  "):
-            self.assertEqual(rr.srt_sidecar_target(p, blank), p[:-4] + ".srt")
+            self.assertEqual(ripper.jobs.srt_sidecar_target(p, blank), p[:-4] + ".srt")
 
     def test_sidecar_written_for_embedded_track(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._mk_mp4(tmp)
-            sub = next(s for s in rr.probe_media(p).get("streams", [])
+            sub = next(s for s in ripper.library.probe_media(p).get("streams", [])
                        if s.get("codec_type") == "subtitle")
-            self.assertEqual(rr.write_srt_sidecars(p), 1)
-            side = rr.srt_sidecar_target(p, (sub.get("tags") or {}).get("language"))
+            self.assertEqual(ripper.jobs.write_srt_sidecars(p), 1)
+            side = ripper.jobs.srt_sidecar_target(p, (sub.get("tags") or {}).get("language"))
             self.assertTrue(os.path.isfile(side))
             with open(side, encoding="utf-8") as f:
                 self.assertIn("Hello sidecar 0", f.read())
@@ -155,25 +175,26 @@ class SidecarSrtTests(unittest.TestCase):
     def test_no_sidecar_without_embedded_subs(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._mk_mp4(tmp, langs=())
-            self.assertEqual(rr.write_srt_sidecars(p), 0)
+            self.assertEqual(ripper.jobs.write_srt_sidecars(p), 0)
             self.assertEqual([f for f in os.listdir(tmp) if f.endswith(".srt")], [])
 
     def test_no_sidecar_without_ffprobe(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._mk_mp4(tmp)
-            real = ripper.tools.tool_path
-            self.addCleanup(setattr, rr, "tool_path", real)
-            ripper.tools.tool_path = lambda name, _real=real: None if name == "ffprobe" else _real(name)
-            self.assertEqual(rr.write_srt_sidecars(p), 0)
+            saved = [(o, getattr(o, "tool_path")) for o in _holders("tool_path")]
+            self.addCleanup(lambda: [setattr(o, "tool_path", v) for o, v in saved])
+            for o, real in saved:  # every holder: jobs, tools, whoever reads it
+                o.tool_path = lambda name, _real=real: None if name == "ffprobe" else _real(name)
+            self.assertEqual(ripper.jobs.write_srt_sidecars(p), 0)
 
     def test_two_same_language_tracks_get_numbered_sidecars(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._mk_mp4(tmp, langs=("eng", "eng"))
-            self.assertEqual(rr.write_srt_sidecars(p), 2)
+            self.assertEqual(ripper.jobs.write_srt_sidecars(p), 2)
             names = sorted(f for f in os.listdir(tmp)
                            if f.endswith(".srt") and not f.startswith("in"))
             self.assertEqual(names, sorted(os.path.basename(t) for t in
-                                           (rr.srt_sidecar_target(p, "eng"),
+                                           (ripper.jobs.srt_sidecar_target(p, "eng"),
                                             os.path.splitext(p)[0] + ".en.2.srt")))
 
 class AlreadyDownloadedSidecarsTests(unittest.TestCase):
@@ -185,7 +206,7 @@ class AlreadyDownloadedSidecarsTests(unittest.TestCase):
                "webpage_url": "https://example.com/v/abc123"}
 
     def run_item(self, tmp, fname, exists, **over):
-        o = dict(rr.DEFAULTS, outdir=tmp)
+        o = dict(ripper.paths.DEFAULTS, outdir=tmp)
         o.update(over)
         out = fname + "\n" + json.dumps(self.DETAILS) + "\n"
 
@@ -198,7 +219,7 @@ class AlreadyDownloadedSidecarsTests(unittest.TestCase):
         for _name in ("_recipe_prepare", "_recipe_run", "_recipe_verify", "_recipe_finish"):
             setattr(app, _name, getattr(rr.App, _name).__get__(app, rr.App))
         app.ui = rr.App.ui.__get__(app)
-        patcher = mock.patch.object(rr, "recipe_for",
+        patcher = mock.patch.object(ripper.gui.queue, "recipe_for",
                                     lambda url: ("example.com", {"name": "FakeRecipe"}))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -221,8 +242,10 @@ class AlreadyDownloadedSidecarsTests(unittest.TestCase):
             archive = os.path.join(tmp, "archive.txt")
             with open(archive, "w", encoding="utf-8") as f:
                 f.write("testsite abc123\n")
-            self.addCleanup(setattr, rr, "ARCHIVE_FILE", rr.ARCHIVE_FILE)
-            rr.ARCHIVE_FILE = archive
+            self.addCleanup(setattr, ripper.jobs, "ARCHIVE_FILE", ripper.jobs.ARCHIVE_FILE)
+            self.addCleanup(setattr, ripper.library, "ARCHIVE_FILE", ripper.library.ARCHIVE_FILE)
+            ripper.jobs.ARCHIVE_FILE = archive
+            ripper.library.ARCHIVE_FILE = archive
             fname = os.path.join(tmp, "Show S01E01 [abc123].mp4")
             result, item = self.run_item(tmp, fname, exists=False, archive=True)
             self.assertEqual(result, ("Done", 0, "Skipped (archive)"))
@@ -233,23 +256,23 @@ class SmoothProgressTests(unittest.TestCase):
     tool's last-instant guess, so the numbers stop jumping."""
 
     def test_speed_and_eta_parsing(self):
-        self.assertEqual(rr._speed_value("5.20MiB/s"), 5.20 * 1024 ** 2)
-        self.assertEqual(rr._speed_value("1.31MB/s"), 1.31 * 1024 ** 2)
-        self.assertEqual(rr._speed_value("2.00GiB/s"), 2.0 * 1024 ** 3)
-        self.assertIsNone(rr._speed_value("Unknown B/s"))
-        self.assertIsNone(rr._speed_value(""))
-        self.assertEqual(rr._eta_value("00:03:12"), 192)
-        self.assertEqual(rr._eta_value("1:00:00"), 3600)
-        self.assertIsNone(rr._eta_value("-"))
-        self.assertIsNone(rr._eta_value(""))
+        self.assertEqual(ripper.jobs._speed_value("5.20MiB/s"), 5.20 * 1024 ** 2)
+        self.assertEqual(ripper.jobs._speed_value("1.31MB/s"), 1.31 * 1024 ** 2)
+        self.assertEqual(ripper.jobs._speed_value("2.00GiB/s"), 2.0 * 1024 ** 3)
+        self.assertIsNone(ripper.jobs._speed_value("Unknown B/s"))
+        self.assertIsNone(ripper.jobs._speed_value(""))
+        self.assertEqual(ripper.jobs._eta_value("00:03:12"), 192)
+        self.assertEqual(ripper.jobs._eta_value("1:00:00"), 3600)
+        self.assertIsNone(ripper.jobs._eta_value("-"))
+        self.assertIsNone(ripper.jobs._eta_value(""))
 
     def test_speed_and_eta_formatting(self):
-        self.assertEqual(rr._speed_text(5.20 * 1024 ** 2), "5.20MiB/s")
-        self.assertEqual(rr._speed_text(2.0 * 1024 ** 3), "2.00GiB/s")
-        self.assertEqual(rr._speed_text(0.75 * 1024 ** 3), "768.00MiB/s")
-        self.assertEqual(rr._speed_text(512), "512B/s")
-        self.assertEqual(rr._eta_text(192), "00:03:12")
-        self.assertEqual(rr._eta_text(-5), "00:00:00")
+        self.assertEqual(ripper.jobs._speed_text(5.20 * 1024 ** 2), "5.20MiB/s")
+        self.assertEqual(ripper.jobs._speed_text(2.0 * 1024 ** 3), "2.00GiB/s")
+        self.assertEqual(ripper.jobs._speed_text(0.75 * 1024 ** 3), "768.00MiB/s")
+        self.assertEqual(ripper.jobs._speed_text(512), "512B/s")
+        self.assertEqual(ripper.jobs._eta_text(192), "00:03:12")
+        self.assertEqual(ripper.jobs._eta_text(-5), "00:00:00")
 
     def test_the_window_averages_its_samples(self):
         now = [0.0]
@@ -353,12 +376,12 @@ class AutoRetryTests(unittest.TestCase):
         why = rr.App._arm_auto_retry(app, "i1", item, "Network problem")
         self.assertEqual(why, "Network problem - will retry once in about 10 minutes")
         self.assertTrue(item["retried"])
-        self.assertEqual([(t.wait, t.daemon) for t in self.timers], [(rr.AUTO_RETRY_WAIT, True)])
+        self.assertEqual([(t.wait, t.daemon) for t in self.timers], [(ripper.paths.AUTO_RETRY_WAIT, True)])
         self.assertEqual(rr.App._arm_auto_retry(app, "i1", item, "Still bad"), "Still bad")
         self.assertEqual(len(self.timers), 1)  # armed once, never a chain of retries
 
     def test_off_by_default_and_never_for_live_recordings(self):
-        self.assertIs(rr.DEFAULTS["autoretry"], False)
+        self.assertIs(ripper.paths.DEFAULTS["autoretry"], False)
         app = self._app()
         self.assertEqual(rr.App._arm_auto_retry(app, "i1", {"opts": {}}, "boom"), "boom")
         self.assertEqual(rr.App._arm_auto_retry(app, "i2", {"opts": {"autoretry": True}, "live": True},
@@ -416,7 +439,7 @@ class AutoRetryTests(unittest.TestCase):
                                            "opts": {"weatherretry": False}})
         rr.App._auto_retry_due(app, "i1")
         self.assertNotIn("weather_check", item)
-        self.assertIs(rr.DEFAULTS["weatherretry"], True)  # on by default: off-users opt out
+        self.assertIs(ripper.paths.DEFAULTS["weatherretry"], True)  # on by default: off-users opt out
 
     def test_a_manual_retry_never_carries_the_weather_tag(self):
         app = self._app()
@@ -435,8 +458,8 @@ class WeatherRetryTests(unittest.TestCase):
         self.sleeps = []
         self.addCleanup(setattr, rr.time, "sleep", rr.time.sleep)
         rr.time.sleep = self.sleeps.append
-        self.addCleanup(setattr, rr, "WEATHER_STEADY", rr.WEATHER_STEADY)
-        rr.WEATHER_STEADY = 0.01  # the nap steps must cost nothing in tests
+        self.addCleanup(setattr, ripper.jobs, "WEATHER_STEADY", ripper.jobs.WEATHER_STEADY)
+        ripper.paths.WEATHER_STEADY = 0.01  # the nap steps must cost nothing in tests
 
     def _open(self, code):
         """open_site stand-in that answers with |code| (an HTTPError for 4xx/5xx)."""
@@ -487,33 +510,33 @@ class WeatherRetryTests(unittest.TestCase):
                          (None, "unknown"))
 
     def test_what_counts_as_calm(self):
-        saved = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", saved)
+        saved = ripper.jobs.open_site
+        self.addCleanup(setattr, ripper.jobs, "open_site", saved)
         for code, kind, calm in ((200, "cdn", True), (404, "cdn", True), (502, "licence", False),
                                  (403, "cdn", False), (403, "licence", True), (500, "site", False)):
-            ripper.net.open_site = self._open(code)
+            ripper.jobs.open_site = self._open(code)
             self.assertEqual(ripper.jobs.weather_probe("https://host/x", kind), (calm, "HTTP %d" % code),
                              "code %s as %s" % (code, kind))
             self.assertEqual([r.get_header("Range") for r in self.requests],
                              ["bytes=0-65535"] * (len(self.requests)))  # cheap, ranged probes
 
     def test_connection_trouble_is_never_calm(self):
-        saved = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", saved)
+        saved = ripper.jobs.open_site
+        self.addCleanup(setattr, ripper.jobs, "open_site", saved)
 
         def dead(req, timeout, *a, **kw):
             raise urllib.error.URLError("connection refused")
-        ripper.net.open_site = dead
+        ripper.jobs.open_site = dead
         self.assertFalse(ripper.jobs.weather_probe("https://host/x", "cdn")[0])
 
     def test_site_calm_reports_the_verdict(self):
         self._nzd("socks5://10.2.0.2:1")
-        saved = ripper.net.open_site
-        self.addCleanup(setattr, ripper.net, "open_site", saved)
-        ripper.net.open_site = self._open(200)
+        saved = ripper.jobs.open_site
+        self.addCleanup(setattr, ripper.jobs, "open_site", saved)
+        ripper.jobs.open_site = self._open(200)
         self.assertEqual(ripper.jobs.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
                          ("calm", "HTTP 200"))
-        ripper.net.open_site = self._open(503)
+        ripper.jobs.open_site = self._open(503)
         self.assertEqual(ripper.jobs.site_calm("licence rough patch", "https://www.tvnz.co.nz/e"),
                          ("stormy", "HTTP 503"))
         ripper.nz._NZ_PROXY[0] = ""
@@ -526,7 +549,7 @@ class WeatherRetryTests(unittest.TestCase):
         def probe(url, kind="site", timeout=20):
             seen.append(url)
             return answers.pop(0), "HTTP 200"
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
         ripper.jobs.weather_probe = probe
         got = ripper.jobs.wait_site_calm("", "https://host/manifest.mpd", probe_url="https://host/manifest.mpd",
                                 cap=60)
@@ -538,14 +561,14 @@ class WeatherRetryTests(unittest.TestCase):
 
         def probe(url, kind="site", timeout=20):
             return answers.pop(0), "HTTP 200"
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
         ripper.jobs.weather_probe = probe
         self.assertTrue(ripper.jobs.wait_site_calm("", "u", probe_url="m", cap=120))
         self.assertEqual(answers, [])  # all four probes were spent: the lie reset the streak
 
     def test_the_wait_is_capped_and_then_goes_anyway(self):
         lines = []
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
         ripper.jobs.weather_probe = lambda *a, **k: (False, "HTTP 503")
         got = ripper.jobs.wait_site_calm("", "u", probe_url="m", cap=0.05, log=lines.append)
         self.assertTrue(got)  # a stuck wait must never replace a download
@@ -554,7 +577,7 @@ class WeatherRetryTests(unittest.TestCase):
     def test_stop_breaks_the_wait_without_spending_the_retry(self):
         def boom(*a, **k):
             raise AssertionError("no probe should be spent once stopped")
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
         ripper.jobs.weather_probe = boom
         self.assertFalse(ripper.jobs.wait_site_calm("", "u", probe_url="m", stop=lambda: True))
 
@@ -569,7 +592,7 @@ class WeatherRetryTests(unittest.TestCase):
 
     def test_the_row_says_what_the_wait_is(self):
         statuses = []
-        self.addCleanup(setattr, rr, "weather_probe", ripper.jobs.weather_probe)
+        self.addCleanup(setattr, ripper.jobs, "weather_probe", ripper.jobs.weather_probe)
         ripper.jobs.weather_probe = lambda *a, **k: (False, "HTTP 403")
         ripper.jobs.wait_site_calm("", "u", probe_url="m", status=statuses.append, cap=0.05)
         self.assertTrue(any("Waiting for the site to settle" in s for s in statuses))
@@ -582,7 +605,7 @@ class WeatherRetryTests(unittest.TestCase):
         self.addCleanup(setattr, rr.time, "sleep", real_sleep)
         rr.time.sleep = sleeps.append
         rr.hosted_download = lambda *a, **k: None  # every attempt fails
-        ripper.jobs.wait_site_calm = lambda *a, **k: gates.append(a[1])
+        rr.wait_site_calm = lambda *a, **k: gates.append(a[1])
         args = ("pssh", "lic", "https://manifest/x.mpd", "<MPD/>", "page", "work", 1080)
         rr.hosted_download_retry(args, attempts=3, weather=True)
         self.assertEqual(gates, ["https://manifest/x.mpd", "https://manifest/x.mpd"])
@@ -596,7 +619,7 @@ class WeatherRetryTests(unittest.TestCase):
         self.addCleanup(setattr, rr.time, "sleep", real_sleep)
         rr.time.sleep = sleeps.append
         rr.hosted_download = lambda *a, **k: None
-        ripper.jobs.wait_site_calm = lambda *a, **k: gates.append(1)
+        rr.wait_site_calm = lambda *a, **k: gates.append(1)
         rr.hosted_download_retry(("pssh", "lic"), attempts=3, weather=True)  # no manifest in args
         self.assertEqual((gates, sleeps), ([], [30, 30]))
 
@@ -606,8 +629,8 @@ class WeatherRetryTests(unittest.TestCase):
         def fake_gate(why, url, status=None, stop=None, log=None, cap=0, probe_url=None):
             status("Waiting for the site to settle (try 1)")
             return True
-        self.addCleanup(setattr, rr, "wait_site_calm", ripper.jobs.wait_site_calm)
-        ripper.jobs.wait_site_calm = fake_gate
+        self.addCleanup(setattr, ripper.gui.queue, "wait_site_calm", ripper.gui.queue.wait_site_calm)
+        ripper.gui.queue.wait_site_calm = fake_gate
         app = SimpleNamespace(log=lambda t: None, stop_flag=False,
                               q=SimpleNamespace(put=lambda m: posted.append(m)))
         rr.App._weather_wait(app, "i1", {"url": "https://example/ep", "fail_why": "boom"})
@@ -627,10 +650,11 @@ class ReceiptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="receipts-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.saved_base, self.saved_tool = rr.BASE_DIR, ripper.tools.tool_version
-        self.addCleanup(setattr, rr, "BASE_DIR", self.saved_base)
-        self.addCleanup(setattr, ripper.tools, "tool_version", self.saved_tool)
-        rr.BASE_DIR = self.tmp
+        self.saved_base, self.saved_tool = ripper.jobs.BASE_DIR, ripper.gui.queue.tool_version
+        self.addCleanup(setattr, ripper.jobs, "BASE_DIR", self.saved_base)
+        self.addCleanup(setattr, ripper.gui.queue, "tool_version", self.saved_tool)
+        ripper.jobs.BASE_DIR = self.tmp
+        ripper.gui.queue.tool_version = lambda name: "yt-dlp 6.6.6"
         ripper.tools.tool_version = lambda name: "%s 6.6.6" % name
         self.logs = []
         self.app = SimpleNamespace(log=self.logs.append)
@@ -727,12 +751,12 @@ class ReceiptTests(unittest.TestCase):
         video = os.path.join(self.tmp, "Episode 1.mp4")
         with open(video, "wb") as f:
             f.write(b"x")
-        saved = rr._save_json
-        self.addCleanup(setattr, rr, "_save_json", saved)
+        saved = ripper.gui.queue._save_json
+        self.addCleanup(setattr, ripper.gui.queue, "_save_json", saved)
 
         def broken(*a, **k):
             raise OSError("disk went away")
-        rr._save_json = broken
+        ripper.gui.queue._save_json = broken
         rr.App._write_receipt(self.app, self._item([video]))  # must not raise
         self.assertTrue(any("couldn't be written" in t for t in self.logs))
 
@@ -757,6 +781,7 @@ class DecodeVerifyTests(unittest.TestCase):
     site-changed compare."""
 
     def setUp(self):
+        _point_bin_at_real_tools(self)
         self.tmp = tempfile.mkdtemp(prefix="decodeverify-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
@@ -774,9 +799,10 @@ class DecodeVerifyTests(unittest.TestCase):
                 self.returncode = rc
                 self.errf = kw.get("stderr")
                 self.err = err
-                with open(a[-1], "w", encoding="utf-8") as f:
-                    if hashes:
-                        f.write("\n".join(hashes) + "\n")
+                if "-hash" in a:  # only the decode invocation writes the streamhash file
+                    with open(a[-1], "w", encoding="utf-8") as f:
+                        if hashes:
+                            f.write("\n".join(hashes) + "\n")
                 if err and hasattr(self.errf, "write"):  # a real stderr FILE (the decode
                     self.errf.write(err)  # pass); subprocess.run passes PIPE (an int)
 
@@ -815,8 +841,8 @@ class DecodeVerifyTests(unittest.TestCase):
 
     def _kill(self):
         killed = []
-        self.addCleanup(setattr, rr, "kill_tree", ripper.tools.kill_tree)
-        ripper.tools.kill_tree = lambda p: killed.append(p)
+        self.addCleanup(setattr, ripper.jobs, "kill_tree", ripper.jobs.kill_tree)
+        ripper.jobs.kill_tree = lambda p: killed.append(p)
         return killed
 
     def test_a_clean_run_verifies_and_the_command_shape_is_right(self):
@@ -877,8 +903,8 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertEqual(len(killed), 1)
 
     def test_no_ffmpeg_is_honest(self):
-        self.addCleanup(setattr, ripper.tools, "tool_path", ripper.tools.tool_path)
-        ripper.tools.tool_path = lambda name: None
+        self.addCleanup(setattr, ripper.jobs, "tool_path", ripper.jobs.tool_path)
+        ripper.jobs.tool_path = lambda name: None
         ok, detail, _ = ripper.jobs.decode_verified("e.mp4")
         self.assertFalse(ok)
         self.assertIn("ffmpeg is missing", detail)
@@ -891,7 +917,7 @@ class DecodeVerifyTests(unittest.TestCase):
         return app
 
     def test_the_setting_is_off_by_default_and_skips_when_off(self):
-        self.assertIs(rr.DEFAULTS["decodeverify"], False)
+        self.assertIs(ripper.paths.DEFAULTS["decodeverify"], False)
         app = self._app()
         item = {"opts": {"decodeverify": False}, "files": [os.path.join(self.tmp, "e.mp4")]}
         result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
@@ -900,8 +926,8 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertNotIn("decoded", item)
 
     def test_the_pass_stamps_the_row_the_journal_and_the_item(self):
-        self.addCleanup(setattr, rr, "decode_verified", ripper.jobs.decode_verified)
-        ripper.jobs.decode_verified = lambda *a, **k: (True, "", ["0,v,MD5=" + "a" * 32, "1,a,MD5=" + "b" * 32])
+        self.addCleanup(setattr, ripper.gui.queue, "decode_verified", ripper.gui.queue.decode_verified)
+        ripper.gui.queue.decode_verified = lambda *a, **k: (True, "", ["0,v,MD5=" + "a" * 32, "1,a,MD5=" + "b" * 32])
         app = self._app()
         item = {"opts": {"decodeverify": True}, "files": [os.path.join(self.tmp, "e.mp4")],
                 "journal": {"phases": []}}
@@ -913,8 +939,8 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertEqual([p[2].get("status") for p in app._decode_posts], ["Verifying"])
 
     def test_a_file_that_wont_decode_fails_late(self):
-        self.addCleanup(setattr, rr, "decode_verified", ripper.jobs.decode_verified)
-        ripper.jobs.decode_verified = lambda *a, **k: (False, "[h264] error while decoding MB 1 14", [])
+        self.addCleanup(setattr, ripper.gui.queue, "decode_verified", ripper.gui.queue.decode_verified)
+        ripper.gui.queue.decode_verified = lambda *a, **k: (False, "[h264] error while decoding MB 1 14", [])
         app = self._app()
         logs = []
         app.log = logs.append
@@ -925,8 +951,8 @@ class DecodeVerifyTests(unittest.TestCase):
         self.assertNotIn("decoded", item)
 
     def test_stop_during_the_check_reports_stopped(self):
-        self.addCleanup(setattr, rr, "decode_verified", ripper.jobs.decode_verified)
-        ripper.jobs.decode_verified = lambda *a, **k: (False, "stopped", [])
+        self.addCleanup(setattr, ripper.gui.queue, "decode_verified", ripper.gui.queue.decode_verified)
+        ripper.gui.queue.decode_verified = lambda *a, **k: (False, "stopped", [])
         app = self._app()
         item = {"opts": {"decodeverify": True}, "files": ["e.mp4"]}
         result, label = rr.App._decode_verify(app, "i1", item, "Done \u2713")
@@ -934,8 +960,8 @@ class DecodeVerifyTests(unittest.TestCase):
 
     def test_the_history_entry_remembers_the_all_clear(self):
         got = []
-        self.addCleanup(setattr, rr, "add_history", rr.add_history)
-        rr.add_history = got.append
+        self.addCleanup(setattr, ripper.gui.queue, "add_history", ripper.gui.queue.add_history)
+        ripper.gui.queue.add_history = got.append
         video = os.path.join(self.tmp, "Ep 1.mp4")
         open(video, "wb").close()
         app = SimpleNamespace(history=[], _fill_history=lambda: None)
@@ -1033,8 +1059,8 @@ class SiteChangedTests(unittest.TestCase):
         video = os.path.join(self.tmp, "e.mp4")
         with open(video, "wb") as f:
             f.write(b"x" * 1234)
-        self.addCleanup(setattr, rr, "probe_media", rr.probe_media)
-        rr.probe_media = lambda p: {"format": {"duration": "2691.5"}, "streams": [
+        self.addCleanup(setattr, ripper.jobs, "probe_media", ripper.jobs.probe_media)
+        ripper.jobs.probe_media = lambda p: {"format": {"duration": "2691.5"}, "streams": [
             {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080},
             {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000"}]}
         fp = ripper.jobs.media_fingerprint(video, ohash="0v=MD5a 1a=MD5b")
@@ -1042,7 +1068,7 @@ class SiteChangedTests(unittest.TestCase):
                               "video": {"codec": "h264", "w": 1920, "h": 1080},
                               "audio": {"codec": "aac", "rate": "48000"},
                               "ohash": "0v=MD5a 1a=MD5b"})
-        rr.probe_media = lambda p: {}
+        ripper.jobs.probe_media = lambda p: {}
         self.assertIsNone(ripper.jobs.media_fingerprint(video))  # unreadable: no fingerprint claimed
 
     def test_the_packet_hash_skips_subtitle_streams(self):
@@ -1111,7 +1137,7 @@ class SiteChangedTests(unittest.TestCase):
         entry names is fingerprinted fresh (stream memory for an old library too)."""
         app = self._app()
         app.history = [{"url": "https://www.threenow.co.nz/e", "files": [self.final]}]
-        self.addCleanup(setattr, rr, "media_fingerprint", ripper.jobs.media_fingerprint)
+        self.addCleanup(setattr, ripper.jobs, "media_fingerprint", ripper.jobs.media_fingerprint)
         ripper.jobs.media_fingerprint = lambda p, ohash=None: {"size": 24}
         fp = ripper.jobs.stored_fingerprint(app.history, {"url": "https://www.threenow.co.nz/e"}, "aid-x",
                                    log=app._logs.append)
@@ -1122,8 +1148,8 @@ class SiteChangedTests(unittest.TestCase):
         video = os.path.join(self.tmp, "e.mp4")
         with open(video, "wb") as f:
             f.write(b"zz")
-        self.addCleanup(setattr, rr, "probe_media", rr.probe_media)
-        rr.probe_media = lambda p: {"format": {"duration": "60"}, "streams": []}
+        self.addCleanup(setattr, ripper.jobs, "probe_media", ripper.jobs.probe_media)
+        ripper.jobs.probe_media = lambda p: {"format": {"duration": "60"}, "streams": []}
         app = SimpleNamespace()
         item = {"files": [video]}
         rr.App._fingerprint_item(app, item)
@@ -1134,8 +1160,8 @@ class SiteChangedTests(unittest.TestCase):
 
     def test_the_history_entry_carries_the_fingerprint(self):
         got = []
-        self.addCleanup(setattr, rr, "add_history", rr.add_history)
-        rr.add_history = got.append
+        self.addCleanup(setattr, ripper.gui.queue, "add_history", ripper.gui.queue.add_history)
+        ripper.gui.queue.add_history = got.append
         video = os.path.join(self.tmp, "Ep 1.mp4")
         open(video, "wb").close()
         app = SimpleNamespace(history=[], _fill_history=lambda: None)
@@ -1149,8 +1175,8 @@ class SiteChangedTests(unittest.TestCase):
 
     def test_identical_means_yours_is_kept_and_nothing_is_recorded_twice(self):
         app = self._app()
-        self.addCleanup(setattr, rr, "media_fingerprint", ripper.jobs.media_fingerprint)
-        ripper.jobs.media_fingerprint = lambda p, ohash=None: self._old_fp()
+        self.addCleanup(setattr, ripper.gui.queue, "media_fingerprint", ripper.gui.queue.media_fingerprint)
+        ripper.gui.queue.media_fingerprint = lambda p, ohash=None: self._old_fp()
         item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
         result = self._run(app, item)
         self.assertEqual(result, ("Done", 0, "Done \u2713 - the site's copy is identical; kept the copy you had"))
@@ -1161,8 +1187,8 @@ class SiteChangedTests(unittest.TestCase):
         self.assertNotIn("files", item)  # no history entry will be added for this
 
     def test_changed_lets_the_user_choose(self):
-        self.addCleanup(setattr, rr, "media_fingerprint", ripper.jobs.media_fingerprint)
-        ripper.jobs.media_fingerprint = lambda p, ohash=None: self._old_fp(size=18, duration=101.0)
+        self.addCleanup(setattr, ripper.gui.queue, "media_fingerprint", ripper.gui.queue.media_fingerprint)
+        ripper.gui.queue.media_fingerprint = lambda p, ohash=None: self._old_fp(size=18, duration=101.0)
 
         app = self._app(choice="both")
         item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
@@ -1198,8 +1224,8 @@ class SiteChangedTests(unittest.TestCase):
 
     def test_a_stop_while_asking_loses_nothing(self):
         app = self._app(stop=True)  # nobody answers the dialog
-        self.addCleanup(setattr, rr, "media_fingerprint", ripper.jobs.media_fingerprint)
-        ripper.jobs.media_fingerprint = lambda p, ohash=None: self._old_fp(size=1)
+        self.addCleanup(setattr, ripper.gui.queue, "media_fingerprint", ripper.gui.queue.media_fingerprint)
+        ripper.gui.queue.media_fingerprint = lambda p, ohash=None: self._old_fp(size=1)
         item = {"site_compare": self._old_fp(), "url": "u", "opts": {}}
         tagged = self._run(app, item)  # the new copy is kept rather than dropped
         self.assertTrue(os.path.isfile(tagged))
@@ -1234,7 +1260,7 @@ class AudioDescriptionTests(unittest.TestCase):
 
     def test_the_preference_leaves_the_description_track_in(self):
         self.assertNotIn("--drop-audio", self._args({"audiodesc": True}))
-        self.assertIs(rr.DEFAULTS["audiodesc"], False)  # sighted users keep today's behaviour
+        self.assertIs(ripper.paths.DEFAULTS["audiodesc"], False)  # sighted users keep today's behaviour
 
     def _tracks(self, desc_first=True):
         main = {"role": "", "reps": [("a1", 0, 128000)]}
@@ -1289,7 +1315,7 @@ class AllAudioTests(unittest.TestCase):
         args = self._args({})
         self.assertIn("--auto-select", args)
         self.assertNotIn("-sa", args)
-        self.assertIs(rr.DEFAULTS["allaudio"], False)
+        self.assertIs(ripper.paths.DEFAULTS["allaudio"], False)
 
     def _tracks(self):
         main = {"role": "", "reps": [("a1", 0, 128000)]}
@@ -1335,25 +1361,25 @@ class TrackLanguagesTests(unittest.TestCase):
     def test_audio_langs_reads_each_streams_language(self):
         fd, path = tempfile.mkstemp(suffix=".mp4")
         os.close(fd)
-        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.jobs.tool_path
         rr.subprocess.run = lambda *a, **k: self._Res(stdout=self._probe([
             {"codec_type": "video", "tags": {"language": "und"}},
             {"codec_type": "audio", "tags": {"language": "mi"}},
             {"codec_type": "audio", "tags": {}}]))
-        ripper.tools.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        ripper.jobs.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
         try:
-            self.assertEqual(rr._audio_langs(path), ["mi", ""])
+            self.assertEqual(ripper.jobs._audio_langs(path), ["mi", ""])
         finally:
-            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.jobs.tool_path = real_run, real_tool
             os.remove(path)
 
     def test_audio_langs_stays_silent_without_ffprobe(self):
         real_tool = ripper.tools.tool_path
-        ripper.tools.tool_path = lambda name: None
+        ripper.jobs.tool_path = lambda name: None
         try:
-            self.assertEqual(rr._audio_langs("whatever.mp4"), [])
+            self.assertEqual(ripper.jobs._audio_langs("whatever.mp4"), [])
         finally:
-            ripper.tools.tool_path = real_tool
+            ripper.jobs.tool_path = real_tool
 
     def test_the_mux_tags_each_audio_stream_with_its_own_language(self):
         d = tempfile.mkdtemp()
@@ -1364,7 +1390,7 @@ class TrackLanguagesTests(unittest.TestCase):
                                       {"codec_type": "audio", "tags": {"language": "und"}}]),
                   extra: self._probe([{"codec_type": "audio", "tags": {"language": "en"}}])}
         calls = []
-        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.jobs.tool_path
 
         def fake_run(a, **k):
             calls.append(list(a))
@@ -1373,12 +1399,12 @@ class TrackLanguagesTests(unittest.TestCase):
             open(a[-1], "wb").close()  # the mux "succeeds"
             return self._Res()
 
-        rr.subprocess.run, ripper.tools.tool_path = fake_run, (
+        rr.subprocess.run, ripper.jobs.tool_path = fake_run, (
             lambda name: "ffprobe" if name == "ffprobe" else None)
         try:
             ripper.jobs.mux_pack("ffmpeg", [video, extra], [], out, {})
         finally:
-            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.jobs.tool_path = real_run, real_tool
         mux = calls[-1]
         self.assertEqual(mux[mux.index("-metadata:s:a:0") + 1], "language=mi")
         self.assertEqual(mux[mux.index("-metadata:s:a:1") + 1], "language=eng")  # und falls back
@@ -1390,18 +1416,18 @@ class TrackLanguagesTests(unittest.TestCase):
         video = os.path.join(d, "video.mp4"); open(video, "wb").close()
         out = os.path.join(d, "final.mp4")
         calls = []
-        real_run, real_tool = rr.subprocess.run, ripper.tools.tool_path
+        real_run, real_tool = rr.subprocess.run, ripper.jobs.tool_path
 
         def fake_run(a, **k):
             calls.append(list(a))
             open(a[-1], "wb").close()
             return self._Res()
 
-        rr.subprocess.run, ripper.tools.tool_path = fake_run, (lambda name: None)
+        rr.subprocess.run, ripper.jobs.tool_path = fake_run, (lambda name: None)
         try:
             ripper.jobs.mux_pack("ffmpeg", [video], [], out, {})
         finally:
-            rr.subprocess.run, ripper.tools.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.jobs.tool_path = real_run, real_tool
         mux = calls[-1]
         i = mux.index("-metadata:s:a")
         self.assertEqual(mux[i + 1], "language=eng")  # the old blanket stamp, kept as fallback
@@ -1410,11 +1436,11 @@ class TrackLanguagesTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         media = os.path.join(d, "video.mp4"); open(media, "wb").close()
         out = os.path.join(d, "final.mkv")
-        real_run, real_tracks, real_tool = rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.tools.tool_path
+        real_run, real_tracks, real_tool = rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path
         ripper.jobs._mkv_tracks = lambda m, f: [{"id": 0, "type": "video"},
                                        {"id": 1, "type": "audio"},
                                        {"id": 2, "type": "audio"}]
-        ripper.tools.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
+        ripper.jobs.tool_path = lambda name: "ffprobe" if name == "ffprobe" else None
         calls = []
 
         def fake_run(a, **k):
@@ -1430,7 +1456,7 @@ class TrackLanguagesTests(unittest.TestCase):
         try:
             ripper.jobs.mux_mkvmerge("mkvmerge", [media], [], out, {})
         finally:
-            rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.tools.tool_path = real_run, real_tracks, real_tool
+            rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path = real_run, real_tracks, real_tool
         langs = [calls[-1][i + 1] for i, x in enumerate(calls[-1]) if x == "--language"]
         self.assertEqual(langs, ["0:und", "1:mi", "2:en"])
 
@@ -1442,7 +1468,7 @@ class TrackLanguagesTests(unittest.TestCase):
 
     def test_the_generic_route_takes_every_subtitle_language(self):
         args = ripper.jobs.build_args("yt-dlp", "https://www.youtube.com/watch?v=abc",
-                             dict(rr.DEFAULTS, subs=True))
+                             dict(ripper.paths.DEFAULTS, subs=True))
         self.assertEqual(args[args.index("--sub-langs") + 1], "all,-live_chat")
         self.assertIn("--embed-subs", args)
 
@@ -1452,13 +1478,13 @@ class OnlyNewTests(unittest.TestCase):
     episode's address gets written differently."""
 
     def test_an_address_is_recognised_loosely(self):
-        keys = rr._url_keys("HTTPS://WWW.ThreeNow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x/")
+        keys = ripper.library._url_keys("HTTPS://WWW.ThreeNow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x/")
         self.assertEqual(keys, {"threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x",
                                 "threenow.co.nz/shows/7-days/mac_sh_1/mac_x"})
 
     def test_a_youtube_address_keeps_its_video_id(self):
         # the video's id lives in the query, so the bare page address is not a key
-        self.assertEqual(rr._url_keys("https://www.youtube.com/watch?v=abc"),
+        self.assertEqual(ripper.library._url_keys("https://www.youtube.com/watch?v=abc"),
                          {"youtube.com/watch?v=abc"})
 
     def test_unseen_episodes_skips_what_the_history_has(self):
@@ -1466,7 +1492,7 @@ class OnlyNewTests(unittest.TestCase):
         fresh = ["https://www.threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x",
                  "https://www.threenow.co.nz/shows/7-days/episode-5/mac_sh_1/mac_x?token=1",
                  "https://www.threenow.co.nz/shows/7-days/episode-6/mac_sh_1/mac_y"]
-        kept, skipped = rr.unseen_episodes(fresh, history=[had])
+        kept, skipped = ripper.library.unseen_episodes(fresh, history=[had])
         self.assertEqual(kept, [fresh[2]])
         self.assertEqual(skipped, 2)
 
@@ -1475,14 +1501,14 @@ class OnlyNewTests(unittest.TestCase):
         os.close(fd)
         with open(path, "w", encoding="utf-8") as f:
             f.write(json.dumps({"url": "https://www.tvnz.co.nz/shows/x/episodes/s1e1"}) + "\n")
-        real = rr.HISTORY_FILE
-        rr.HISTORY_FILE = path
+        real = ripper.library.load_history
+        ripper.library.load_history = lambda: [json.loads(line) for line in open(path, encoding="utf-8")]
         try:
-            kept, skipped = rr.unseen_episodes([
+            kept, skipped = ripper.library.unseen_episodes([
                 "https://www.tvnz.co.nz/shows/x/episodes/s1e1",
                 "https://www.tvnz.co.nz/shows/x/episodes/s1e2"])
         finally:
-            rr.HISTORY_FILE = real
+            ripper.library.load_history = real
             os.remove(path)
         self.assertEqual(kept, ["https://www.tvnz.co.nz/shows/x/episodes/s1e2"])
         self.assertEqual(skipped, 1)
@@ -1503,13 +1529,13 @@ class OnlyNewWiringTests(unittest.TestCase):
         # not share a history key (the old regex stripped it, both collapsed to the
         # show URL, and real episodes were skipped as 'already in your history')
         hist = [{"url": "https://example.com/show/episode-1"}]
-        kept, skipped = rr.unseen_episodes(["https://example.com/show/episode-2"], hist)
+        kept, skipped = ripper.library.unseen_episodes(["https://example.com/show/episode-2"], hist)
         self.assertEqual(kept, ["https://example.com/show/episode-2"])
         self.assertEqual(skipped, 0)
         # the ThreeNow two-spelling match still works: same episode without its
         # episode-N step is still recognised as had
         hist2 = [{"url": "https://www.threenow.co.nz/shows/s/episode-5/mac_sh_9/mac_55"}]
-        kept2, _ = rr.unseen_episodes(
+        kept2, _ = ripper.library.unseen_episodes(
             ["https://www.threenow.co.nz/shows/s/mac_sh_9/mac_55"], hist2)
         self.assertEqual(kept2, [])
 
@@ -1555,10 +1581,12 @@ class SliceCrawlTests(unittest.TestCase):
         os.makedirs(self.work)
 
     def _patch(self, name, value):
-        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
-        obj = getattr(ripper, mod) if mod else rr
-        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
-        setattr(obj, attr, value)
+        targets = _patch_owners(name)
+        saved = [(o, a, getattr(o, a)) for o, a in targets]
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a in targets:
+            setattr(o, a, value)
+        return targets
 
     def _keys_file(self, kids):
         p = os.path.join(self.tmp, "keys.json")
@@ -1568,7 +1596,7 @@ class SliceCrawlTests(unittest.TestCase):
 
     def _ffmpeg(self):
         """A fake decrypt: writes the merged file, remembers the argument list."""
-        self._patch("tools.tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None)
+        self._patch("tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None)
         runs = []
 
         def run(args, **kw):
@@ -1605,7 +1633,7 @@ class SliceCrawlTests(unittest.TestCase):
             return SliceResp(206, {"Content-Range": "bytes %d-%d/%d"
                                    % (a, a + len(piece) - 1, len(body))}, piece)
         site.served = served
-        self._patch("net.open_site", site)
+        self._patch("open_site", site)
         self._patch("_segment_retry_wait", lambda e: 0)
         return site
 
@@ -1722,7 +1750,7 @@ class SliceCrawlTests(unittest.TestCase):
         self._server()
         self._keys_file([KID.hex()])
         self._ffmpeg()
-        self._patch("net.open_site", dying)
+        self._patch("open_site", dying)
         logs = []
         got = rr._slice_crawl(MPD_URL, MPD, "https://www.tvnz.co.nz/show", self.work,
                               log=logs.append)
@@ -1758,10 +1786,11 @@ class WatchAirTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _patch(self, name, value):
-        mod, _, attr = name.rpartition(".")  # "paths.load_settings" -> patch the owner
-        obj = getattr(ripper, mod) if mod else rr
-        self.addCleanup(setattr, obj, attr, getattr(obj, attr))
-        setattr(obj, attr, value)
+        targets = _patch_owners(name)
+        saved = [(o, a, getattr(o, a)) for o, a in targets]
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a in targets:
+            setattr(o, a, value)
 
     def _app(self, watch):
         logs = []
@@ -1784,13 +1813,13 @@ class WatchAirTests(unittest.TestCase):
                 {"videoId": "v2", "airedDate": "2026-12-05T20:00:00+13:00"},
                 {"videoId": "v3", "availableDate": "not-a-date"},
                 {"videoId": "v4"}, {}]}]}
-        self._patch("sites._api_json", fake_api)
+        self._patch("_api_json", fake_api)
         self.assertEqual(ripper.nz.threenow_air_dates("179659"),
                          {"v1": "2026-12-20", "v2": "2026-12-05"})
 
         def dead(url, headers=None, timeout=15):
             raise urllib.error.URLError("no connection")
-        self._patch("sites._api_json", dead)
+        self._patch("_api_json", dead)
         self.assertEqual(ripper.nz.threenow_air_dates("179659"), {})  # failed read: yesterday's behavior
 
     def test_dates_and_notes_read_plainly(self):
@@ -1830,7 +1859,7 @@ class WatchAirTests(unittest.TestCase):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659",
                  "name": "The Blame", "match": "", "last": "never", "got": 0}
         app, logs = self._app([entry])
-        self._patch("nz.threenow_air_dates", lambda sid, log=None: {"mac_111": self.FUTURE})
+        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.FUTURE})
         saved = self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, [self._eps()[0]])  # the aired one queues now
@@ -1847,7 +1876,7 @@ class WatchAirTests(unittest.TestCase):
                  "expect_air": {"ep": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659/mac_111",
                                 "date": self.PAST, "label": "S01E02 - New"}}
         app, logs = self._app([entry])
-        self._patch("nz.threenow_air_dates", lambda sid, log=None: {"mac_111": self.PAST})
+        self._patch("threenow_air_dates", lambda sid, log=None: {"mac_111": self.PAST})
         self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, self._eps())  # aired: queued like any other episode
@@ -1858,7 +1887,7 @@ class WatchAirTests(unittest.TestCase):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
         app, _logs = self._app([entry])
         hits = []
-        self._patch("nz.threenow_air_dates", lambda sid, log=None: hits.append(sid) or {"mac_111": self.FUTURE})
+        self._patch("threenow_air_dates", lambda sid, log=None: hits.append(sid) or {"mac_111": self.FUTURE})
         keep, note = app._watch_hold_unaired({}, "179659", self._eps())
         self.assertEqual(keep, self._eps())  # a manual queue downloads the lot, dated or not
         self.assertEqual(note, "")
@@ -1867,7 +1896,7 @@ class WatchAirTests(unittest.TestCase):
     def test_no_readable_dates_changes_nothing(self):
         entry = {"url": "https://www.threenow.co.nz/shows/the-blame/mac_sh_179659", "name": "The Blame"}
         app, _logs = self._app([entry])
-        self._patch("nz.threenow_air_dates", lambda sid, log=None: {})
+        self._patch("threenow_air_dates", lambda sid, log=None: {})
         self._recording_save()
         keep, note = app._watch_hold_unaired({"watch": "The Blame"}, "179659", self._eps())
         self.assertEqual(keep, self._eps())
@@ -1881,11 +1910,11 @@ class WatchAirTests(unittest.TestCase):
         self._patch("WATCH_FILE", p)
         with open(p, "w", encoding="utf-8") as f:
             json.dump(old, f)
-        loaded = rr.load_watch()
+        loaded = ripper.library.load_watch()
         self.assertEqual(loaded, old)  # an entry from before air dates, exactly as it was
         loaded[0]["expect_air"] = {"ep": "mac_1", "date": self.FUTURE, "label": "S02E01 - Y"}
-        rr.save_watch(loaded)
-        self.assertEqual(rr.load_watch()[0]["expect_air"]["date"], self.FUTURE)
+        ripper.library.save_watch(loaded)
+        self.assertEqual(ripper.library.load_watch()[0]["expect_air"]["date"], self.FUTURE)
 
     def test_the_catch_up_check_fires_when_an_air_day_has_arrived(self):
         self.assertTrue(ripper.nz.air_due([{"expect_air": {"date": self.PAST}}], today="2026-12-12"))
@@ -1898,7 +1927,7 @@ class WatchAirTests(unittest.TestCase):
         self.assertIn("self.watch_check(auto=True)", src)  # the daily engine stays the engine
 
     def test_the_row_and_the_watch_tab_say_what_they_wait_for(self):
-        self.assertTrue(rr.phase_explain("Waiting for the next episode"))
+        self.assertTrue(ripper.jobs.phase_explain("Waiting for the next episode"))
         src = _rr_src()
         self.assertIn("keep, note = self._watch_hold_unaired(o, m.group(2), eps)", src)
         hold_at = src.index("keep, note = self._watch_hold_unaired(")
@@ -1919,7 +1948,7 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
                "webpage_url": "https://example.com/v/abc123"}
 
     def app(self, tmp, calls, capture, **over):
-        o = dict(rr.DEFAULTS, outdir=tmp, subs=False)
+        o = dict(ripper.paths.DEFAULTS, outdir=tmp, subs=False)
         o.update(over)
         details = dict(self.DETAILS)
 
@@ -1942,18 +1971,19 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
                      "_clear_work_video", "_only_new", "_below_minimum",
                      "_site_changed_resolve"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
-        for target, value in (
-                ("recipe_for", lambda url: ("example.com", {"name": "FakeRecipe"})),
-                ("tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
-                ("video_height", lambda path: 1080),
-                ("mux_pack", lambda ff, tracks, subs, out, meta: (
+        for owner, target, value in (
+                (ripper.gui.queue, "recipe_for", lambda url: ("example.com", {"name": "FakeRecipe"})),
+                (ripper.gui.queue, "tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
+                (ripper.gui.queue, "video_height", lambda path: 1080),
+                (ripper.gui.queue, "mux_pack", lambda ff, tracks, subs, out, meta: (
                     calls.append(("mux", [os.path.basename(t) for t in tracks],
                                   list(subs), out, dict(meta))),
                     open(out, "wb").close())[1]),
-                ("ARCHIVE_FILE", os.path.join(tmp, "archive.txt"))):
-            saved = getattr(rr, target, None)
-            setattr(rr, target, value)
-            self.addCleanup(setattr, rr, target, saved)
+                (ripper.gui.queue, "ARCHIVE_FILE", os.path.join(tmp, "archive.txt")),
+                (ripper.library, "ARCHIVE_FILE", os.path.join(tmp, "archive.txt"))):
+            saved = getattr(owner, target)
+            setattr(owner, target, value)
+            self.addCleanup(setattr, owner, target, saved)
         return app, o
 
     def run_recipe(self, tmp, o, app):
