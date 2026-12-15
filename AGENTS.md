@@ -21,11 +21,20 @@ Royal Ripper: a Windows GUI wrapper (single-file Python, `royalripper.py`) for y
 - `logs/` — app logs, `nzproxy.log`, release staging (`rel120/`).
 
 ## Quality gates (run before claiming anything works)
-From the tree you actually changed (dev = `Z:\Royal-Ripper`):
-1. `python -m unittest tests.test_royalripper` — ~200+ tests, ~11 s. (pytest is NOT installed.)
-2. `C:/Python314/python.exe -m pyflakes royalripper.py tests/test_royalripper.py` — system python; the Hermes venv has no pip.
-3. Kwarg sweep: `C:/Python314/python.exe logs/rel120/_kwarg_sweep.py royalripper.py` — expect "OK: ~N module functions" (read the actual number).
-4. GUI smoke: `python docs/_gui_smoke121.py` — verdict `== all good`; a mid-output `_tkinter.TclError: invalid command name` traceback is benign.
+From the tree you actually changed (dev = `Z:\Royal-Ripper`), on BOTH Python 3.14
+(`C:/Python314/python.exe`) and Python 3.12.10 (`C:/Python312/python.exe`):
+1. `python -m unittest tests.test_royalripper` — 536 tests, ~3.5 min. (pytest is NOT installed.)
+2. `python -m pyflakes royalripper.py tests/test_royalripper.py` (plus every `tests/suite_*.py`).
+3. Kwarg sweep: `python logs/rel120/_kwarg_sweep.py royalripper.py` — expect "OK: 65 module functions".
+4. GUI smoke: `python docs/_gui_smoke121.py` — verdict `== all good`; window withdrawn, dialogs recorded.
+5. Protected block: `SplitGuards.test_protected_block_hash_matches_the_pre_split_text` (SHA256 `d7cd4ce4...`) green.
+6. Working-folder guard: `ZzWorkingFolderUntouchedTests` (last test in the suite) green.
+
+**RR_TEST_BIN** — the ffmpeg-dependent tests (decode-verify, sidecars) run against the
+folder named by `RR_TEST_BIN` (e.g. the runtime copy's `bin`, with `ffmpeg.exe`/`ffprobe.exe`);
+the folder is READ-ONLY to the suite (a test that opens anything there for writing fails).
+With `RR_TEST_BIN` unset those tests skip with
+"set RR_TEST_BIN to a folder with ffmpeg/ffprobe to run this".
 
 ## Conventions
 - Cleanup = archive, never delete: `logs/archive-YYYY-MM-DD/`, and `docs/archive/` on snapshots. Keep anything NOTES references as evidence.

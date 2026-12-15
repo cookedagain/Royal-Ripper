@@ -224,10 +224,12 @@ class SplitGuards(unittest.TestCase):
                              os.path.join(ripper.paths.BASE_DIR if root == "BASE_DIR"
                                           else ripper.paths.BIN_DIR, *parts),
                              "%s resolves to a different path than pre-split main" % name)
-        # BASE_DIR itself: the folder that contains royalripper.py (or the exe)
+        # BASE_DIR itself: RR_BASE_DIR when the test bootstrap set it, else the
+        # folder that contains royalripper.py
         self.assertEqual(ripper.paths.BASE_DIR,
-                         os.path.dirname(os.path.abspath(sys.modules["royalripper"].__file__)),
-                         "BASE_DIR must be the folder that contains royalripper.py")
+                         os.environ.get("RR_BASE_DIR")
+                         or os.path.dirname(os.path.abspath(sys.modules["royalripper"].__file__)),
+                         "BASE_DIR must follow RR_BASE_DIR, else be the folder with royalripper.py")
         # the frozen branch is untouched: byte-identical to the pre-split code
         def frozen_branch(src):
             # only the frozen-exe branch: from the exe-dir line to the return

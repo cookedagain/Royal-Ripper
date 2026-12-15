@@ -31,6 +31,14 @@ from unittest import mock
 import urllib.error
 import zipfile
 from types import SimpleNamespace
+
+# ---- test isolation by environment (not patching): before any ripper/royalripper
+# import, point _base_dir() at a throwaway folder so every derived path (settings,
+# archive, plugins, logs ...) lives in temp for the whole process. _holders() stays
+# for tests that need a different path mid-test; the folder guard is the backstop.
+_TEST_BASE = tempfile.TemporaryDirectory(prefix="rr-test-base-")
+os.environ["RR_BASE_DIR"] = _TEST_BASE.name
+
 import royalripper as rr  # noqa: E402
 import ripper  # noqa: E402  (patch targets: ripper.<module>.NAME, see SplitGuards)
 import ripper.paths  # noqa: E402

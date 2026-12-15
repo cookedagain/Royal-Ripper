@@ -30,6 +30,10 @@ NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: no console flashing
 
 
 def _base_dir():
+    if os.environ.get("RR_BASE_DIR"):
+        # test isolation (and any embedding that wants its own tree): every derived
+        # path lands in this folder instead of the app's real one
+        return os.environ["RR_BASE_DIR"]
     if not getattr(sys, "frozen", False):
         # the folder that contains royalripper.py: this package's parent
         # (paths.py sits in ripper/, one level below the app folder)

@@ -1668,3 +1668,45 @@ checkup -> gui -> main is acyclic.
 - kwarg sweep: OK: 65 module functions. pyflakes clean on royalripper.py and every
   tests/*.py + docs/_gui_smoke121.py.
 - `ripper/bin/` stays deleted; .gitignore entry removed.
+
+
+## 12-15 (cont.): owner-approved fixes + step-14 closed out; test isolation by environment
+
+Owner approved the step-14 report with four fixes, all applied before step 15:
+
+- **RR_BASE_DIR** (test isolation by environment, not patching): `ripper/paths._base_dir()`
+  honours `RR_BASE_DIR` when set (checked first, frozen branch untouched below it);
+  `tests/_common.py` creates a TemporaryDirectory and sets the env var BEFORE any
+  ripper/royalripper import, so every derived path (settings, archive, history, plugins,
+  engines, logs) lives in temp from the start. `_holders()` kept only for tests that need
+  a different path mid-test; the working-folder guard stays as the backstop. The
+  path-constants guard now expects BASE_DIR == RR_BASE_DIR when the bootstrap set it,
+  else the folder holding royalripper.py.
+- **RR_TEST_BIN, no hard-coded default**: the previous `Z:\scratch rip\bin` fallback is
+  gone. The 25 ffmpeg-dependent tests (RetryAndVerify 6, SidecarSrt, DecodeVerify) skip
+  with exactly "set RR_TEST_BIN to a folder with ffmpeg/ffprobe to run this" when unset;
+  when set, the folder is READ-ONLY to the suite - `_point_bin_at_real_tools` patches
+  builtins.open (w/a/+) and os.remove/replace/rename/mkdir/makedirs to fail the test on
+  anything inside it. Recorded in AGENTS.md under Gates.
+- **Every gate on 3.12.10 too**: full suite, pyflakes (app + all suites + smoke), kwarg
+  sweep, GUI smoke, fresh-process `import ripper.<name>` (11 modules + royalripper,
+  both interpreters, no ImportError/NameError), protected hash, folder guard - see the
+  gate table in the step-15 report.
+- **Lazy upward imports** for docs/ARCHITECTURE.md (step 16), one line each:
+  - `net -> nz` (lazy, in _install_doh_fallback/proxy paths): open_site consults the NZ
+    connection only for NZ hosts; nz imports net at import time, so net can't import nz
+    back at module level without a cycle.
+  - `tools -> sites` (lazy, firefox_exe/WORK_DIR call sites): sites imports tools
+    (tool_path/popen) at import time; tools reaches the two site helpers inside the
+    functions that use them.
+  - `tools -> plugins` (lazy, gh_json call sites): plugins imports tools
+    (sha256_of/zip_member_parts) at import time for the installer's checksum work.
+  - `sites -> nz` (lazy, signin_state fallback): the sign-in verdict falls back to the
+    TVNZ+/ThreeNow harvest, and nz imports sites (BROWSER_UA/_api_json) at import time.
+  - `nz -> library` (lazy, _url_keys/load_history in the episode resolvers): library
+    imports nz (TVNZ_SHOW/THREENOW_SHOW, episode listings) at import time.
+
+Gates at close of step 14 (both interpreters): suite 536/0F/0E/6 RR_TEST_BIN-skips
+unset, 536/0F/0E/0 skips with RR_TEST_BIN set; kwarg sweep OK: 65 module functions;
+GUI smoke == all good; protected hash d7cd4ce4... green; working-folder guard green.
+Committed on split; NOT merged/tagged/pushed.

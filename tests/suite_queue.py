@@ -11,6 +11,7 @@ from tests._common import (  # noqa: F401
     _patch_owners,
     _mk_init,
     _rr_src,
+    builtins,
     hashlib,
     io,
     json,
@@ -26,25 +27,78 @@ from tests._common import (  # noqa: F401
     urllib,
 )
 
-# The ffmpeg-dependent tests used to skip with "no local ffmpeg" because the repo's
-# bin/ holds git-tracked stubs and, post-split, tool_path reads ripper.tools' own
-# BIN_DIR. Default RR_TEST_BIN to the runtime copy's real tools (the GUI smoke does
-# the same) and point EVERY BIN_DIR holder at it, so the tests actually run.
-_TEST_BIN = os.environ.get("RR_TEST_BIN") or os.path.join(r"Z:\scratch rip", "bin")
-
-
+# The ffmpeg-dependent tests run against the folder named by RR_TEST_BIN (read-only
+# to the suite); with no RR_TEST_BIN they skip. Post-split tool_path reads
+# ripper.tools' own BIN_DIR, so every holder gets pointed at the folder.
 def _point_bin_at_real_tools(test):
-    if not os.path.isfile(os.path.join(_TEST_BIN, "ffmpeg.exe")):
-        return  # no real tools on this machine: the skip stays
+    test_bin = os.environ.get("RR_TEST_BIN")
+    if not test_bin or not os.path.isfile(os.path.join(test_bin, "ffmpeg.exe")):
+        return False
     saved = [(o, getattr(o, "BIN_DIR")) for o in _holders("BIN_DIR")]
     test.addCleanup(lambda: [setattr(o, "BIN_DIR", v) for o, v in saved])
     for o, _v in saved:
-        o.BIN_DIR = _TEST_BIN
+        o.BIN_DIR = test_bin
+    # the tools folder is read-only: opening anything in it for writing (or
+    # removing/renaming/mkdir inside it) fails the test
+    test_bin_abs = os.path.abspath(test_bin) + os.sep
+    real_open, real_remove = builtins.open, os.remove
+    real_replace = os.replace
+    real_rename = os.rename
+    real_mkdir, real_makedirs = os.mkdir, os.makedirs
+
+    def _inside(p):
+        try:
+            return os.path.abspath(p).startswith(test_bin_abs)
+        except (TypeError, ValueError):
+            return False
+
+    def guarded_open(file, mode="r", *a, **k):
+        if _inside(file) and any(m in mode for m in ("w", "a", "+")):
+            raise AssertionError("test opened %r for writing - RR_TEST_BIN is read-only" % (file,))
+        return real_open(file, mode, *a, **k)
+
+    def guarded_remove(p, *a, **k):
+        if _inside(p):
+            raise AssertionError("test removed %r - RR_TEST_BIN is read-only" % (p,))
+        return real_remove(p, *a, **k)
+
+    def guarded_replace(src, dst, *a, **k):
+        if _inside(src) or _inside(dst):
+            raise AssertionError("test replaced %r -> %r - RR_TEST_BIN is read-only" % (src, dst))
+        return real_replace(src, dst, *a, **k)
+
+    def guarded_rename(src, dst, *a, **k):
+        if _inside(src) or _inside(dst):
+            raise AssertionError("test renamed %r -> %r - RR_TEST_BIN is read-only" % (src, dst))
+        return real_rename(src, dst, *a, **k)
+
+    def guarded_mkdir(p, *a, **k):
+        if _inside(p):
+            raise AssertionError("test mkdir'd %r - RR_TEST_BIN is read-only" % (p,))
+        return real_mkdir(p, *a, **k)
+
+    def guarded_makedirs(p, *a, **k):
+        if _inside(p):
+            raise AssertionError("test makedirs'd %r - RR_TEST_BIN is read-only" % (p,))
+        return real_makedirs(p, *a, **k)
+
+    saved_globals = (builtins.open, os.remove, os.replace, os.rename, os.mkdir, os.makedirs)
+    test.addCleanup(lambda: (setattr(builtins, "open", saved_globals[0]),
+                             setattr(os, "remove", saved_globals[1]),
+                             setattr(os, "replace", saved_globals[2]),
+                             setattr(os, "rename", saved_globals[3]),
+                             setattr(os, "mkdir", saved_globals[4]),
+                             setattr(os, "makedirs", saved_globals[5])))
+    builtins.open = guarded_open
+    os.remove, os.replace, os.rename = guarded_remove, guarded_replace, guarded_rename
+    os.mkdir, os.makedirs = guarded_mkdir, guarded_makedirs
+    return True
 
 
 class RetryAndVerifyTests(unittest.TestCase):
     def setUp(self):
-        _point_bin_at_real_tools(self)
+        if not _point_bin_at_real_tools(self):
+            self.skipTest("set RR_TEST_BIN to a folder with ffmpeg/ffprobe to run this")
     def test_transient_error_classification(self):
         lock = ("yt-dlp: error: PermissionError: [WinError 32] The process cannot access the file "
                 "because it is being used by another process: video.temp.mp4")
@@ -120,11 +174,8 @@ class SidecarSrtTests(unittest.TestCase):
     # ffmpeg-dependent; the suite skips when there's no local ffmpeg. Point RR_TEST_BIN
     # at a folder holding ffmpeg.exe/ffprobe.exe to test against a particular copy.
     def setUp(self):
-        _point_bin_at_real_tools(self)
-        self.addCleanup(setattr, ripper.jobs, "BIN_DIR", ripper.jobs.BIN_DIR)
-        test_bin = os.environ.get("RR_TEST_BIN")
-        if test_bin and os.path.isdir(test_bin):
-            ripper.jobs.BIN_DIR = test_bin
+        if not _point_bin_at_real_tools(self):
+            self.skipTest("set RR_TEST_BIN to a folder with ffmpeg/ffprobe to run this")
 
     def _mk_mp4(self, tmp, langs=("eng",)):
         """A tiny mp4 (testsrc + sine) with mov_text subtitle track(s), or skip."""
@@ -781,7 +832,8 @@ class DecodeVerifyTests(unittest.TestCase):
     site-changed compare."""
 
     def setUp(self):
-        _point_bin_at_real_tools(self)
+        if not _point_bin_at_real_tools(self):
+            self.skipTest("set RR_TEST_BIN to a folder with ffmpeg/ffprobe to run this")
         self.tmp = tempfile.mkdtemp(prefix="decodeverify-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
