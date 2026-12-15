@@ -1777,3 +1777,107 @@ Committed on split; NOT merged/tagged/pushed.
 536 -> 541 (+5: MANIFEST drift guard, lazy-import guard, PruneStaleModulesTests x3).
 All gates green on 3.14 and 3.12.10 (see the step-15 report table).
 Not merged/tagged/pushed; no release published.
+
+## 2026-12-15 - post-rehearsal follow-ups: R1 restored, bat BOMs, headless_update tests, thread crash hooks, tools/make_release.py (split branch)
+
+Owner's six items after approving the step-15 rehearsal. All gates re-run on 3.14.6 and
+3.12.10 at the end; nothing merged/tagged/pushed, no release published.
+
+### 1. R1 restored: _PYWIDEVINE_PINS is back in royalripper.py
+- The rehearsal's fix 2 had retargeted build_exe's import to `ripper.jobs` - that
+  tolerated the drift instead of undoing it. The pins block (comment + string) moved
+  back into royalripper.py beside clean_cdm_temp, byte-identical to pre-split main
+  (verified against `git show fc58dfd:royalripper.py` before the move: 1517 chars,
+  identical), and build_exe lazy-imports it from royalripper again, as R1 says.
+- **Only _PYWIDEVINE_PINS had moved** of the eight R1 names; the other seven
+  (nz_prot_pssh, _tvnz_licence_headers, tvnz_authorize, tvnz_resolve, threenow_resolve,
+  nz_resolve, clean_cdm_temp) never left royalripper.py. ripper/nz.py imports four of
+  them from royalripper (that was always the deal); _PYINSTALLER_PINS also lives in
+  ripper/tools.py with build_exe, but it isn't an R1 name (it ships with the exe build,
+  not the protected route).
+- New guard: `SplitGuards.test_r1_names_live_in_royalripper_with_pre_split_text` -
+  every R1 name must be defined at top level of royalripper.py and in NO ripper module
+  (an import is fine), and each one's source text must equal fc58dfd's, via
+  `git show` (skips when git/the commit isn't available, like the other pre-split
+  tests).
+
+### 2. The .bat BOM: found, fixed, fenced
+- **What wrote it**: commit 0987caf (the custom-engines retirement release prep) saved
+  the launchers with a PowerShell BOM-writing UTF-8 encoding; every later save kept it.
+  All three tracked .bats (RoyalRipper.bat, Update RoyalRipper.bat,
+  RoyalRipper-AV-fix.bat) started with EF BB BF.
+- **The symptom**: cmd reads the BOM bytes as part of the first command, so `@echo off`
+  never runs and every bat line echoes onto the console - visible in the rehearsal
+  transcripts (`exit /b 0` lines printed). Harmless-looking, wrong.
+- **The fix**: all three bats rewritten BOM-free, content otherwise byte-identical,
+  CRLF preserved.
+- **The fence**: new tests/suite_release.py checks every shipped .bat three ways -
+  the repo files as they sit on disk, the bats inside the zip tools/make_release.py
+  builds, and the launchers after stamping: no BOM, starts `@echo off`, CRLF-only
+  (no bare LF), launchers carry `rem RoyalRipper-bat-version: <VERSION>`. make_release
+  itself refuses to ship a BOM'd / bare-LF / no-@echo-off bat (test feeds it a BOM'd
+  launcher and expects the refusal).
+
+### 3. headless_update(full=False/True), end to end
+No test existed. HeadlessUpdateTests in tests/suite_release.py now runs the real
+`royalripper.py --update` flow with every download mocked: full=False tops up missing
+setup tools, ensures engines, installs extras and updates yt-dlp in place
+(`--update-to <channel>`, stamp written, first-run install self-check records itself);
+full=True reinstalls every setup AND extra tool (mkvmerge, SubtitleEdit, 7zr included)
+and skips the extras. Both pass.
+
+### 4. Background crashes are never silent
+- `ripper/logs.py: install_thread_hooks(log, status=None)`: sets threading.excepthook
+  so an uncaught exception in any thread lands in the app log (scrubbed at the source,
+  so every log path is safe) and, when wired, one short status-line note
+  ("A background step failed - see the log"). For the frozen exe (no console),
+  sys.excepthook catches the main thread the same way.
+- Wired in App.__init__ (ripper/gui/window.py) as soon as the status line exists:
+  `install_thread_hooks(self.log, lambda t: self.ui(...status.set(t)))` - the log path
+  is already thread-safe (the pump queue) and the status set hops to the window thread.
+  This is the direct answer to the rehearsal's silent extras-thread death.
+- ThreadHookTests: a worker-thread exception reaches the log with the thread name, the
+  traceback, and scrubbing proof (an email becomes [email]); with sys.frozen patched,
+  a main-thread exception reaches the log via sys.excepthook.
+
+### 5. tools/make_release.py - the release zip from an explicit list
+- The ship list is explicit, not a tree sweep: CORE_FILES (royalripper.py, both
+  launchers, build_exe.bat, README.md, SECURITY.md, .gitignore, bin/engines/README.txt)
+  + every ripper module per ripper/MANIFEST.txt (the prune list IS the ship list) +
+  BUNDLED_PLUGINS (the six sbsfix2026/tackons2026 files). SHIPPED_FILES must be a
+  subset (checked, not auto-added). Deliberately absent: tests/, docs/, AGENTS.md,
+  CLAUDE.md, .github/, tools/ - and RoyalRipper-AV-fix.bat, which ships BESIDE the zip
+  (owner confirmed; its Defender commands tripped an antivirus from inside an archive).
+- Stamps the launcher bats' version markers in the staged copy if behind, refuses BOM'd
+  bats, writes SHA256SUMS.txt (`<sha256>  RoyalRipper-v<VERSION>.zip`, the v1.3.2 shape).
+- MakeReleaseTests: the zip's file list equals the expected list EXACTLY (36 files,
+  no duplicates, AV-fix out, no tests/docs/tools/.github members, SHIPPED_FILES aboard),
+  the sums file's hash matches the built zip, BUNDLED_PLUGINS matches the tree (a new
+  bundled plugin must be added on purpose).
+- **check h re-run on the zip make_release makes** (fresh v1.3.2 install, leg A, real
+  v1.3.2 updater code against the local GitHub stand-in): SHA-256 verified against
+  SHA256SUMS.txt, install-update.bat ran, and ALL 36 zip members landed in the install
+  byte-identical (compared member-by-member against bin/.app-update/release.zip);
+  VERSION = 1.4.0, launchers stamped 1.4.0 BOM-free, the stale ripper/old_module.py
+  dropped pre-update was pruned. PASS.
+
+### 6. RoyalRipper-AV-fix.bat ships with 1.4.0
+Beside the zip as a release asset (as 1.3.2 did). README's "New in 1.4.0" gains the
+line: if you ran the antivirus fix from an older version, run
+`RoyalRipper-AV-fix.bat remove` once to clear the old folder-wide exclusion, then run
+it again from the new folder.
+
+### Gates (both interpreters)
+- Suite: 541 -> 554 (R1 guard +1; suite_release +10: 2 repo-bat, 5 make-release,
+  3 headless_update; thread hooks +2). 0 failures, 0 errors, 0 skips on 3.14.6 and
+  3.12.10 (RR_TEST_BIN='Z:\scratch rip\bin'). The first 3.14 run of the day showed
+  one extra failure that never reproduced (the two later full runs on each interpreter
+  were clean); the one real break found and fixed was suite_net's pins test still
+  reading _PYWIDEVINE_PINS from ripper.jobs after the R1 move - now it reads it from
+  royalripper, matching the new guard.
+- pyflakes clean on both; kwarg sweep "OK: 65 module functions" on both; GUI smoke
+  "== all good" on both; fresh-process imports all 11 ripper modules OK and fresh
+  `import royalripper` -> 1.4.0 on both.
+- logs/rel140/ holds the make_release zip + SHA256SUMS.txt built from this HEAD
+  (sha256 976ed83a848984330198a31be021f5b8a2c83288d736354f9e251b5240e4e999); the real
+  release zip is built fresh at publish time.

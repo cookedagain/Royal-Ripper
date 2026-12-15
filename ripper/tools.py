@@ -1034,7 +1034,7 @@ def build_exe(log):
 
     Nothing prebuilt is shipped: each user builds their own exe from royalripper.py.
     """
-    from ripper.jobs import _PYWIDEVINE_PINS  # lazy: jobs imports tools at import time
+    from royalripper import _PYWIDEVINE_PINS  # lazy: R1 keeps the pins in the main module
     if sys.version_info < (3, 8):
         raise RuntimeError("Python 3.8 or newer is needed to build")
     py = _build_python(log)

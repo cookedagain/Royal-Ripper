@@ -317,6 +317,72 @@ class SplitGuards(unittest.TestCase):
                             bad.append("%s: from royalripper import %s" % (rel, a.name))
         self.assertEqual(bad, [], "lazy imports that don't resolve: %s" % bad)
 
+    def test_r1_names_live_in_royalripper_with_pre_split_text(self):
+        # R1 (the split rule): the protected route's shared pieces stay defined in
+        # royalripper.py and in NO ripper module, and each one's source text must be
+        # byte-identical to the pre-split main (fc58dfd). Found live in the rehearsal
+        # (2026-12-15): step 14 had moved _PYWIDEVINE_PINS into ripper.jobs, which
+        # broke build_exe's lazy import and left every exe rebuild failed.
+        import ast
+        import subprocess
+        R1_NAMES = ("nz_prot_pssh", "_tvnz_licence_headers", "tvnz_authorize",
+                    "tvnz_resolve", "threenow_resolve", "nz_resolve",
+                    "_PYWIDEVINE_PINS", "clean_cdm_temp")
+        try:
+            p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
+                               capture_output=True, cwd=BASE, timeout=30)
+        except OSError:
+            self.skipTest("git not available")
+        if p.returncode != 0:
+            self.skipTest("pre-split commit fc58dfd not available: %s"
+                          % p.stderr.decode("utf-8", "replace").strip())
+
+        def named_defs(tree, src):
+            # top-level def / single-target assignment -> normalized source segment
+            out = {}
+            lines = src.splitlines()
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name = node.name
+                    span = (node.lineno - 1, node.end_lineno)
+                elif isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                        and isinstance(node.targets[0], ast.Name):
+                    name = node.targets[0].id
+                    span = (node.lineno - 1, node.end_lineno)
+                else:
+                    continue
+                if name in R1_NAMES:
+                    seg = "\n".join(l.rstrip() for l in lines[span[0]:span[1]])
+                    out[name] = seg
+            return out
+
+        old_src = p.stdout.decode("utf-8-sig")
+        old_defs = named_defs(ast.parse(old_src), old_src)
+        with open(os.path.join(BASE, "royalripper.py"), encoding="utf-8") as f:
+            new_src = f.read()
+        new_defs = named_defs(ast.parse(new_src), new_src)
+        for name in R1_NAMES:
+            self.assertIn(name, new_defs,
+                          "R1 name %s is no longer defined in royalripper.py" % name)
+            self.assertIn(name, old_defs,
+                          "R1 name %s isn't defined at top level of pre-split fc58dfd" % name)
+            self.assertEqual(new_defs[name], old_defs[name],
+                             "R1 name %s's source text drifted from pre-split fc58dfd" % name)
+        # and no ripper module may define any of them (an import from royalripper is fine)
+        import glob as _glob
+        for f in (sorted(_glob.glob(os.path.join(BASE, "ripper", "*.py")))
+                  + sorted(_glob.glob(os.path.join(BASE, "ripper", "gui", "*.py")))):
+            with open(f, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                        and node.name in R1_NAMES:
+                    self.fail("R1 name %s defined again in %s" % (node.name, f))
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                        and isinstance(node.targets[0], ast.Name) \
+                        and node.targets[0].id in R1_NAMES:
+                    self.fail("R1 name %s defined again in %s" % (node.targets[0].id, f))
+
     def test_the_manifest_lists_every_ripper_module(self):
         # ripper/MANIFEST.txt must name exactly the ripper/*.py files in the tree
         # (plus itself): a new module without a MANIFEST line would be deleted by
@@ -1022,3 +1088,45 @@ class SigninStateTests(unittest.TestCase):
         self.assertEqual(ripper.sites.signin_state("sbs.com.au", "Edge"), ("edge", "ready"))
         self.assertEqual(seen, [("sbs.com.au", "Edge")])
         self.assertNotIn("sbs.com.au", ripper.sites._FF_CACHE)  # a stale cached verdict is dropped first
+
+class ThreadHookTests(unittest.TestCase):
+    """A crash in any worker thread reaches the log (scrubbed) and the status line -
+    never silently lost (the startup extras thread died quietly once, 1.4.0 rehearsal)."""
+
+    def test_worker_thread_crash_reaches_the_log(self):
+        import threading as _threading
+        import ripper.logs
+        logged, status = [], []
+        old_hook = _threading.excepthook
+        self.addCleanup(setattr, _threading, "excepthook", old_hook)
+        ripper.logs.install_thread_hooks(logged.append, status.append)
+        def boom():
+            raise RuntimeError("mail bob@example.com about it")
+        t = _threading.Thread(target=boom, name="rr-test-worker")
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(logged), 1, "the worker's crash never reached the log")
+        self.assertIn("rr-test-worker", logged[0])
+        self.assertIn("RuntimeError", logged[0])
+        self.assertIn("[email]", logged[0])          # the log path scrubs
+        self.assertNotIn("bob@example.com", logged[0])
+        self.assertEqual(status, ["A background step failed - see the log"])
+
+    def test_frozen_exe_also_catches_the_main_thread(self):
+        import sys as _sys
+        import ripper.logs
+        logged = []
+        old_hook, old_frozen = _sys.excepthook, getattr(_sys, "frozen", False)
+        self.addCleanup(setattr, _sys, "excepthook", old_hook)
+        self.addCleanup(setattr, _sys, "frozen", old_frozen, )
+        mock.patch.object(_sys, "frozen", True, create=True).start()
+        self.addCleanup(mock.patch.stopall)
+        ripper.logs.install_thread_hooks(logged.append)
+        try:
+            raise ValueError("main thread blew up")
+        except ValueError:
+            _sys.excepthook(*sys.exc_info())
+        self.assertEqual(len(logged), 1)
+        self.assertIn("[main]", logged[0])
+        self.assertIn("main thread blew up", logged[0])

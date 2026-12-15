@@ -1,5 +1,8 @@
 """Log hygiene: scrubbing account details and turning yt-dlp's error text plain."""
 import re
+import sys
+import threading
+import traceback
 
 # ------------------------------------------------------------- noisy warnings
 # yt-dlp warnings that print on every run of a site and only worry people - App.log drops
@@ -105,3 +108,35 @@ def scrub(text):
     for rx, sub in _SCRUB:
         text = rx.sub(sub, text)
     return text
+
+
+def install_thread_hooks(log, status=None):
+    """Never lose a background crash: threading.excepthook sends any uncaught
+    exception in any thread to the app log (the GUI log path scrubs on the way to
+    the file) and, when `status` is given, posts one short status-line note.
+    In the frozen exe (no console to print on) sys.excepthook catches the main
+    thread the same way. Found live in the 1.4.0 rehearsal: an ImportError in the
+    startup extras thread killed it and nothing anywhere said so."""
+    def _thread_hook(args):
+        name = args.thread.name if args.thread is not None else "thread"
+        try:
+            log(scrub("[thread %s] crashed: %s" % (
+                name, "".join(traceback.format_exception(args.exc_type, args.exc_value,
+                                                         args.exc_traceback)).strip())))
+        except Exception:
+            pass
+        if status is not None:
+            try:
+                status("A background step failed - see the log")
+            except Exception:
+                pass
+
+    threading.excepthook = _thread_hook
+    if getattr(sys, "frozen", False):
+        def _main_hook(typ, val, tb):
+            try:
+                log(scrub("[main] crashed: " +
+                          "".join(traceback.format_exception(typ, val, tb)).strip()))
+            except Exception:
+                pass
+        sys.excepthook = _main_hook

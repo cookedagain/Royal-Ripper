@@ -179,14 +179,16 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(ripper.tools._sha_check("a" * 64, "b" * 64, "thing", strict=False))
 
     def test_pins_files_are_well_formed(self):
-        for pins in (ripper.tools._PYINSTALLER_PINS, ripper.jobs._PYWIDEVINE_PINS):
+        # _PYWIDEVINE_PINS is an R1 name: it lives in royalripper.py beside the
+        # protected route (SplitGuards enforces that; this checks the pins' shape)
+        for pins in (ripper.tools._PYINSTALLER_PINS, rr._PYWIDEVINE_PINS):
             for line in pins.strip().splitlines():
                 if line.startswith("--hash="):
                     self.assertRegex(line, r"^--hash=sha256:[0-9a-f]{64}$")
                 else:
                     self.assertRegex(line, r"^[\w.-]+==[\d.]+(?: --hash=sha256:[0-9a-f]{64})+$")
-        self.assertIn("pywidevine==1.9.0", ripper.jobs._PYWIDEVINE_PINS)
-        self.assertIn("construct==2.8.8", ripper.jobs._PYWIDEVINE_PINS)
+        self.assertIn("pywidevine==1.9.0", rr._PYWIDEVINE_PINS)
+        self.assertIn("construct==2.8.8", rr._PYWIDEVINE_PINS)
         self.assertRegex(ripper.tools.SEVENZIP_SHA256, r"^[0-9a-f]{64}$")
 
     def test_defender_exclusion_is_gone(self):

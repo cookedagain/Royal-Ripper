@@ -297,6 +297,11 @@ class WindowMixin:
         self.total.pack(fill="x", padx=8)
         self.status = tk.StringVar(value="Ready")
         ttk.Label(self.root, textvariable=self.status, anchor="w").pack(fill="x", padx=8, pady=(2, 6))
+        # from here on, a crash in any worker thread reaches the log and the status
+        # line instead of vanishing (the extras thread died silently once - rehearsal 1.4.0)
+        from ripper.logs import install_thread_hooks
+        install_thread_hooks(self.log,
+                             lambda t: self.ui(lambda text=t: self.status.set(text)))
 
     def _combo(self, parent, label, key, values, width, first=False):
         ttk.Label(parent, text=label).pack(side="left", padx=(0 if first else 12, 4))
