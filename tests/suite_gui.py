@@ -1330,3 +1330,278 @@ class KeyBindingsTests(unittest.TestCase):
         self.assertIn("<Control-Up>", src)         # task 4's row moves stay on the tree
         self.assertIn("<Control-Down>", src)
         self.assertNotIn('self.tree.bind("<Delete>"', src)  # Delete asks first now
+
+
+class _FakeTree:
+    """A main-window table: columns, widths, headings, sort commands and movable rows."""
+
+    def __init__(self, cols, rows=()):
+        self._cols = list(cols)
+        self.widths = {c: 100 for c in self._cols}
+        self.heads = {c: c for c in self._cols}
+        self.commands = {}
+        self.rows = list(rows)
+        self.cells = {}
+
+    def __getitem__(self, key):
+        return self._cols
+
+    def column(self, cid, option=None, width=None):
+        if width is not None:
+            self.widths[cid] = width
+            return ""
+        return self.widths.get(cid)
+
+    def heading(self, cid, option=None, text=None, command=None):
+        if command is not None:
+            self.commands[cid] = command
+            return ""
+        if text is not None:
+            self.heads[cid] = text
+            return ""
+        return self.heads.get(cid, "")   # heading(cid, "text") reads the current text
+
+    def get_children(self):
+        return list(self.rows)
+
+    def set(self, iid, col):
+        return self.cells.get((iid, col), "")
+
+    def move(self, iid, parent, index):
+        self.rows.remove(iid)
+        self.rows.insert(index, iid)
+
+
+class _FakeRoot:
+    """A window that records geometry() and answers the screen questions."""
+
+    def __init__(self, sw=1920, sh=1080, mapped=True):
+        self.geoms = []
+        self.sw, self.sh, self.mapped = sw, sh, mapped
+
+    def geometry(self, g=None):
+        if g is not None:
+            self.geoms.append(g)
+            return ""
+        return "1200x800+10+10"
+
+    def winfo_width(self):
+        return 1200 if self.mapped else 1
+
+    def winfo_height(self):
+        return 800 if self.mapped else 1
+
+    def winfo_x(self):
+        return 10
+
+    def winfo_y(self):
+        return 10
+
+    def winfo_screenwidth(self):
+        return self.sw
+
+    def winfo_screenheight(self):
+        return self.sh
+
+
+class _FakeTabs:
+    """A notebook that remembers what was picked and what is open."""
+
+    def __init__(self, n=3):
+        self.n = n
+        self.current = 0
+        self.picked = []
+
+    def select(self, i=None):
+        if i is None:
+            return "tab%d" % self.current
+        self.picked.append(i)
+        self.current = i
+        return i
+
+    def index(self, tab_id):
+        return int(str(tab_id)[3:])
+
+    def tabs(self):
+        return ["tab%d" % i for i in range(self.n)]
+
+
+def _lvar(initial):
+    box = {"v": initial}
+    return SimpleNamespace(get=lambda b=box: b["v"], set=lambda nv, b=box: b.update(v=nv))
+
+
+class LayoutTests(unittest.TestCase):
+    """Remember the layout (1.4.1 task 8): the window's size and position come back
+    (pulled on-screen when the monitor they were saved on is gone), every main-window
+    table gets its column widths back, the tables that are not the queue sort by
+    clicking a heading and come back sorted (and re-sort after a refill), the last
+    open tab is remembered, and the layout setting survives a 1.4.0 file and a
+    stray value."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="layout-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _app(self, screen=(1920, 1080), clamp=True):
+        app = SimpleNamespace(
+            root=_FakeRoot(*screen), tabs=_FakeTabs(),
+            v={"layout": _lvar("{}")}, _sort_state={}, _sort_labels={},
+            tree=_FakeTree(["title", "site"]),
+            h_tree=_FakeTree(["when", "title", "site"], rows=("h1", "h2", "h3")))
+        app.h_tree.cells = {("h1", "title"): "B", ("h2", "title"): "A", ("h3", "title"): "C",
+                            ("h1", "when"): "2", ("h2", "when"): "1", ("h3", "when"): "3"}
+        for m in ("_install_layout", "_install_sort", "_sort_tree", "_resort",
+                  "_layout_screen", "_remember_layout", "_restore_layout"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        app._sort_key = rr.App._sort_key   # a staticmethod: carried as a plain function
+        app._layout_screen = lambda px, py: (screen[0], screen[1], clamp)
+        return app
+
+    def test_the_clamp_pulls_a_window_back_where_it_can_be_seen(self):
+        c = ripper.gui.window.clamped_geometry
+        self.assertEqual(c(1200, 800, 300, 200, 1920, 1080), (1200, 800, 300, 200))
+        self.assertEqual(c(1200, 800, 3000, 400, 1920, 1080), (1200, 800, 1820, 400))
+        self.assertEqual(c(1200, 800, -800, 0, 1920, 1080), (1200, 800, -800, 0))
+        self.assertEqual(c(1200, 800, -1500, 0, 1920, 1080), (1200, 800, -1100, 0))
+        self.assertEqual(c(1200, 800, 0, 1500, 1920, 1080), (1200, 800, 0, 980))
+        self.assertEqual(c(3400, 1200, 0, 0, 1920, 1080), (1920, 1080, 0, 0))
+        self.assertEqual(c(1200, 800, 5000, 5000, 800, 600), (800, 600, 700, 500))
+
+    def test_a_gone_monitor_is_clamped_and_a_real_one_is_trusted(self):
+        app = self._app(clamp=True)   # no monitor over the saved spot: its monitor is gone
+        app.v["layout"].set('{"win": "1200x800+3000+400"}')
+        app._restore_layout()
+        self.assertEqual(app.root.geoms, ["1200x800+1820+400"])
+        app2 = self._app(clamp=False)  # a real monitor holds the spot: trusted as it is
+        app2.v["layout"].set('{"win": "1200x800+3000+400"}')
+        app2._restore_layout()
+        self.assertEqual(app2.root.geoms, ["1200x800+3000+400"])
+
+    def test_remember_gathers_the_window_the_tables_the_sort_and_the_tab(self):
+        app = self._app()
+        app._sort_state["history"] = ("title", True)
+        app._remember_layout()
+        got = json.loads(app.v["layout"].get())
+        self.assertEqual(got["win"], "1200x800+10+10")
+        self.assertEqual(set(got["cols"]), {"queue", "history"})
+        self.assertEqual(got["cols"]["queue"], {"title": 100, "site": 100})
+        self.assertEqual(got["sort"], {"history": ["title", True]})
+        self.assertEqual(got["tab"], 0)
+        # a save before the window is laid out (still 1px) keeps what the setting had
+        app2 = self._app()
+        app2.v["layout"].set('{"sort": {"history": ["when", false]}}')
+        app2.root.mapped = False
+        app2._remember_layout()
+        got2 = json.loads(app2.v["layout"].get())
+        self.assertNotIn("win", got2)
+        self.assertEqual(got2["sort"], {"history": ["when", False]})
+        self.assertEqual(set(got2["cols"]), {"queue", "history"})
+
+    def test_restore_applies_widths_sort_and_tab_and_ignores_garbage(self):
+        app = self._app()
+        app._install_sort(app.h_tree, "history")
+        app.v["layout"].set(json.dumps({
+            "win": "1100x760+22+33",
+            "cols": {"history": {"title": 250, "when": 90}, "queue": {"title": 300},
+                     "junk": {"x": 5}},
+            "sort": {"history": ["title", False], "junk": ["x", True]},
+            "tab": 2}))
+        app._restore_layout()
+        self.assertEqual(app.root.geoms, ["1100x760+22+33"])   # a real monitor: trusted
+        self.assertEqual(app.h_tree.widths["title"], 250)
+        self.assertEqual(app.h_tree.widths["when"], 90)
+        self.assertEqual(app.tree.widths["title"], 300)
+        self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])  # titles A, B, C ascending
+        self.assertIn("\u25b4", app.h_tree.heads["title"])
+        self.assertEqual(app.tabs.picked, [2])
+        # every malformed piece is skipped, and a non-object layout does nothing
+        app2 = self._app()
+        app2.v["layout"].set(json.dumps({
+            "win": "nonsense", "cols": {"history": "nope"},
+            "sort": {"history": [1, 2, 3]}, "tab": "nine"}))
+        app2._restore_layout()
+        self.assertEqual(app2.root.geoms, [])
+        self.assertEqual(app2.h_tree.rows, ["h1", "h2", "h3"])
+        self.assertEqual(app2.tabs.picked, [])
+        app2.v["layout"].set("[1,2]")
+        app2._restore_layout()
+        self.assertEqual(app2.root.geoms, [])
+
+    def test_a_sort_click_sorts_then_flips_and_saves(self):
+        app = self._app()
+        saves = []
+        app.save_settings = lambda: saves.append(1)
+        app._install_sort(app.h_tree, "history")
+        app.h_tree.commands["title"]()               # first click: A to Z
+        self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])
+        self.assertIn("\u25b4", app.h_tree.heads["title"])
+        app.h_tree.commands["title"]()               # again: Z to A
+        self.assertEqual(app.h_tree.rows, ["h3", "h1", "h2"])
+        self.assertIn("\u25be", app.h_tree.heads["title"])
+        app.h_tree.commands["when"]()                # another column: ascending again
+        self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])   # 1, 2, 3
+        self.assertIn("\u25b4", app.h_tree.heads["when"])
+        self.assertEqual(app.h_tree.heads["title"], "title")    # the other mark cleared
+        self.assertEqual(app._sort_state["history"], ("when", False))
+        self.assertEqual(saves, [1, 1, 1])           # every click is saved
+
+    def test_the_sort_key_reads_numbers_as_numbers(self):
+        self.assertEqual(rr.App._sort_key("1,234"), (0, 1234.0, ""))
+        self.assertEqual(rr.App._sort_key(" 42 "), (0, 42.0, ""))
+        self.assertEqual(rr.App._sort_key("Beta"), (1, 0.0, "beta"))
+        self.assertEqual(rr.App._sort_key(""), (1, 0.0, ""))
+
+    def test_refills_reapply_the_saved_sort(self):
+        app = self._app()
+        app._install_sort(app.h_tree, "history")
+        app._sort_state["history"] = ("title", False)
+        app._sort_tree(app.h_tree, "history", "title", False)
+        self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])
+        app.h_tree.rows = ["h1", "h2", "h3"]         # a refill put the store order back
+        app._resort("history")
+        self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])   # and the sort came back
+        app._sort_state.pop("history")
+        app.h_tree.rows = ["h1", "h2", "h3"]
+        app._resort("history")
+        self.assertEqual(app.h_tree.rows, ["h1", "h2", "h3"])   # nothing remembered: no-op
+
+    def test_the_queue_keeps_its_widths_but_is_never_sorted(self):
+        self.assertIn(("queue", "tree"), ripper.gui.window.LAYOUT_TABLES)
+        self.assertEqual({name for name, _a in ripper.gui.window.SORT_TABLES},
+                         {"history", "watch", "leaving", "plugins", "installed"})
+
+    def test_restore_tells_the_display_recheck_where_the_window_now_sits(self):
+        # the restore's own placement must not look like a move to _recheck_display,
+        # or it re-fits the window over the size that was just put back
+        app = self._app()
+        app._display_state = ("old", 1.0)
+        saved_at = ripper.gui.window._monitor_at
+        saved_dpi = ripper.gui.window._monitor_dpi_scale
+        self.addCleanup(setattr, ripper.gui.window, "_monitor_at", saved_at)
+        self.addCleanup(setattr, ripper.gui.window, "_monitor_dpi_scale", saved_dpi)
+        ripper.gui.window._monitor_at = lambda px, py: "MON2"
+        ripper.gui.window._monitor_dpi_scale = lambda mon: 1.25
+        app.v["layout"].set('{"win": "1200x800+3000+400"}')
+        app._restore_layout()
+        self.assertEqual(app._display_state, ("MON2", 1.25))
+        app2 = self._app()                         # nothing remembered: no re-arm either
+        app2._display_state = ("old", 1.0)
+        app2._restore_layout()
+        self.assertEqual(app2._display_state, ("old", 1.0))
+
+    def test_the_layout_setting_survives_a_140_file_and_a_stray_value(self):
+        p = os.path.join(self.tmp, "settings.json")
+        saved = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
+        ripper.paths.SETTINGS_FILE = p
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "cfg_ver": "2"}, f)      # a 1.4.0 file: no layout key
+        self.assertEqual(ripper.paths.load_settings()["layout"], "{}")
+        for stray in ("[1,2]", "{not json", 12, None):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"layout": stray}, f)
+            self.assertEqual(ripper.paths.load_settings()["layout"], "{}")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"layout": '{"tab": 1}'}, f)               # a good layout travels
+        self.assertEqual(ripper.paths.load_settings()["layout"], '{"tab": 1}')

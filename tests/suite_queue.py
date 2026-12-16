@@ -2068,8 +2068,9 @@ class LeavingSoonTests(unittest.TestCase):
         app._enqueue = lambda url, o, label=None, extra=None: app.queued.append((url, o))
         app.opts = lambda: {"outdir": self.tmp}
         app._summary = lambda: None
+        app._sort_state = {}  # nothing sorted yet: the fills' re-sort is a no-op
         for m in ("_fill_history", "_fill_watch", "_fill_leaving", "_get_leaving",
-                  "_watch_leaving", "_finished_file"):
+                  "_watch_leaving", "_finished_file", "_resort"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 

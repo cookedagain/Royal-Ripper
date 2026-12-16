@@ -124,6 +124,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   Ctrl+F jumps to the History search, F5 checks the watch list now, and Ctrl+, opens
   Settings. The Ctrl+Up / Ctrl+Down row moves stay, and Help > Keyboard shortcuts
   lists them all.
+- **The layout is remembered.** The window comes back the size and place you left it
+  (pulled back on-screen if that monitor is gone), the columns of every list keep
+  their widths, clicking a heading sorts History / Watch list / Leaving soon /
+  Plugins (click again to flip, and the sort survives a restart and a refill), and
+  the app reopens on the tab you last had open. The queue's order is the download
+  order, so its headings don't sort it - Move up / Move down still runs that.
 
 ## New in 1.4.0
 

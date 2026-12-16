@@ -2820,3 +2820,77 @@ on both; kwarg sweep OK (65); GUI smoke == all good, zero TclError/Traceback lin
 all seven preset and shortcut checks passing. The smoke's binding probe first used
 root.bindinfo, which doesn't exist in tkinter - the query form is root.bind(seq)
 with no callback, which returns the bound script.
+
+## 2026-12-16 - 1.4.1 task 8: remember the layout
+
+The plan's scope, all riding on one new "layout" setting (a JSON object in
+settings.json, DEFAULTS "{}", validated on load like presets - survives a 1.4.0
+file and stray values, and travels with settings.json everywhere it goes, which
+is the export/import story): the window's size and position, the column widths
+of the six main-window tables (queue, history, watch, leaving, plugins,
+installed), each sortable table's sort, and the last open tab.
+
+Remember side: save_settings() now calls _remember_layout() first, so EVERY save
+carries the current layout - a crash still keeps it. _remember_layout folds the
+live values into what the setting already holds (a save before the window is
+laid out keeps last time's shape instead of writing a 1x1), and every piece is
+guarded on its own. Restore side: _restore_layout() runs at the end of __init__
+(wrapped, like _restore_queue - a broken layout can't stop the app); each piece
+is checked separately and malformed pieces are skipped.
+
+Window: the saved "WxH+X+Y" is clamped back where it can be seen when no real
+monitor sits over its centre (clamped_geometry: size never grows past the
+screen, position keeps 100px of the window inside on each out-of-range edge) -
+the app travels on USB sticks and the saved monitor may not exist. A monitor
+that IS there is trusted as it is: a window living on a second display must not
+be yanked back. _monitor_at() asks Windows MonitorFromPoint with
+MONITOR_DEFAULTTONULL, so a gone monitor answers None and the primary's
+winfo_screenwidth/height clamp applies. The restore then re-arms
+_display_state with the restored monitor's handle and DPI, so the pending
+_recheck_display (every root <Configure> schedules it, 350ms debounce) doesn't
+mistake the app's own placement for a move onto another monitor and re-fit the
+size over the one just put back. Note: fonts keep the start-up monitor's scale
+until the next real move - the size the user chose wins over a re-fit.
+
+Sorting: _install_sort (wired by _install_layout for every table but the queue)
+makes headings clickable - one click sorts ascending, the same heading again
+flips, another column starts ascending again. _sort_tree re-sorts the rows
+(numbers as numbers via _sort_key - commas and spaces stripped, 1,234 sorts as
+1234; everything else case-blind) and marks the sorted heading with an
+ascending/descending arrow, restoring the plain texts kept in _sort_labels so
+arrows never pile up. Every click saves (the layout rides along). The queue is
+excluded on purpose: its row order IS the download order (task 4's Move up /
+Move down), so its headings don't sort. Refills would undo a sort, so each
+fill method ends with _resort(name) - History fill, watch fill, leaving fill,
+plugin catalog fill and refresh_installed - which re-applies the remembered
+sort; row iids are stable (history, watch and leaving use the store index,
+plugins their row map), so a re-sorted table still maps
+selections to the right records.
+
+Tests: LayoutTests in suite_gui.py (10 tests, fakes only) - the clamp's
+arithmetic (on-screen stays, off-right/off-left/off-bottom pull back, oversize
+shrinks, tiny screens), gone-monitor clamps while a real monitor is trusted,
+remember gathering win + all six tables' widths + sort + tab (and keeping what
+the setting held when the window is still 1px), restore applying widths, sort,
+mark and tab while skipping every malformed piece and a non-object layout, a
+click sorting then flipping then switching columns (with the saves), the sort
+key's number reading, refills re-applying the saved sort (and no-op when
+nothing is remembered), the queue in LAYOUT_TABLES but not SORT_TABLES, the
+restore re-arming the display state, and the layout setting surviving a 1.4.0
+file and stray values. Smoke: the layout round-trips on the real window
+(remember sees win + all six tables + tab; a changed column width comes back),
+a heading sort really reorders the History tree and shows the mark (then the
+old order and plain headings go back), and a gone monitor's window is pulled
+back on-screen. The clamp check records the geometry WRITE instead of reading
+it back - on Windows the read-back of a just-set geometry follows the window
+manager, not the request (a withdrawn window reads back its real HWND size),
+which first looked like the re-fit overwriting the restore.
+
+Two suite fakes needed the new call bound: LeavingSoonTests._app (suite_queue)
+binds the real _resort with an empty _sort_state - the no-op path - and
+PluginStartupQuietTests._app (suite_updates) carries an explicit no-op lambda.
+The first full-gate pass caught all eight errors (the two fakes' five
+leaving-soon tests and two plugin-quiet tests, plus the shared one); both fixed
+and re-verified, then the full suites went 665 OK on 3.14.6 and 3.12.10
+(~212 s each), pyflakes clean on both, kwarg sweep OK (65), GUI smoke == all
+good with zero TclError/Traceback lines and all layout checks passing.

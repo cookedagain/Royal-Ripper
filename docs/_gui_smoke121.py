@@ -5,6 +5,7 @@ Read-only: nothing is downloaded, no settings are written.
 Post-split every gui mixin carries its own ``from tkinter import messagebox``
 binding, so the smoke patches messagebox on every module that holds one and
 RECORDS the calls instead of letting a real dialog appear on screen."""
+import json
 import sys
 
 sys.path.insert(0, r"Z:\Royal-Ripper")
@@ -385,6 +386,95 @@ def _delete_asks_first():
 
 
 check("Delete asks before removing when a row is running", _delete_asks_first)
+
+
+def _layout_roundtrip():
+    # 1.4.1 task 8: the layout is remembered (window, every table's widths, the tab)
+    # and restore puts it back - nothing is written to settings.json
+    saved_var = app.v["layout"].get()
+    saved_save = app.save_settings
+    app.save_settings = lambda: None
+    try:
+        app._remember_layout()
+        got = json.loads(app.v["layout"].get())
+        if not (isinstance(got.get("win"), str)
+                and set(got.get("cols", {})) == {"queue", "history", "watch", "leaving",
+                                                 "plugins", "installed"}
+                and isinstance(got.get("tab"), int)):
+            raise AssertionError("remembered layout: %r" % got)
+        w0 = app.tree.column("title", "width")
+        app.tree.column("title", width=int(w0) + 40)
+        app._restore_layout()
+        back = app.tree.column("title", "width")
+        if back != w0:
+            raise AssertionError("column width %s did not come back (wanted %s)" % (back, w0))
+        return ("win + %d tables + tab remembered; a changed column width came back"
+                % len(got["cols"]))
+    finally:
+        app.v["layout"].set(saved_var)
+        app.save_settings = saved_save
+
+
+check("the layout round-trips (remember, then restore puts it back)", _layout_roundtrip)
+
+
+def _sort_roundtrip():
+    # clicking a History heading sorts it (numbers as numbers) and marks the column;
+    # the smoke then puts the store's order and the plain headings back
+    saved_save = app.save_settings
+    app.save_settings = lambda: None
+    order0 = list(app.h_tree.get_children())
+    try:
+        app._sort_tree(app.h_tree, "history", "title", False)
+        order1 = list(app.h_tree.get_children())
+        head = app.h_tree.heading("title", "text")
+        moved = order1 != order0 or not order0
+        if not (moved and "\u25b4" in head):
+            raise AssertionError("order moved=%s heading=%r" % (moved, head))
+        for n, iid in enumerate(order0):
+            app.h_tree.move(iid, "", n)
+        for cid in app.h_tree["columns"]:
+            app.h_tree.heading(cid, text=app._sort_labels["history"][cid])
+        return "History sorted by title (ascending mark shown), then the old order went back"
+    finally:
+        app.save_settings = saved_save
+
+
+check("a table's heading sorts its rows and shows the direction", _sort_roundtrip)
+
+
+def _layout_clamped():
+    # a layout saved on a monitor that is gone comes back on-screen (the real
+    # geometry and the layout setting go back afterwards). The check records the
+    # geometry write instead of reading it back: on Windows the read-back of a
+    # just-set geometry follows the window manager, not the request.
+    saved_var = app.v["layout"].get()
+    saved_geom = app.root.geometry()
+    saved_screen = app._layout_screen
+    saved_geom_fn = app.root.geometry
+    writes = []
+
+    def _rec(g=None):
+        if g is not None:
+            writes.append(g)
+        return saved_geom_fn(g)
+
+    app._layout_screen = lambda px, py: (1920, 1080, True)
+    app.root.geometry = _rec
+    try:
+        app.v["layout"].set('{"win": "1200x800+3000+400"}')
+        app._restore_layout()
+        if not writes or not writes[-1].startswith("1200x800+1820+400"):
+            raise AssertionError("geometry writes: %r" % (writes,))
+        return "a gone monitor's window comes back to 1200x800+1820+400"
+    finally:
+        app.root.geometry = saved_geom_fn
+        app._layout_screen = saved_screen
+        app.v["layout"].set(saved_var)
+        saved_geom_fn(saved_geom)
+
+
+check("a window saved on a gone monitor is pulled back on-screen", _layout_clamped)
 
 check("every pop-up was recorded, none was a real dialog", lambda: (
     "pop-ups recorded: %s" % popped if popped else "none recorded"))

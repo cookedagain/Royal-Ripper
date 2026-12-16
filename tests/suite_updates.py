@@ -545,6 +545,8 @@ class PluginStartupQuietTests(unittest.TestCase):
                                log=lambda t: None, p_status=_FakeVar(), p_term=_FakeVar(),
                                p_tree=_FakeTree(), p_inst=_FakeTree(), plugin_rows={},
                                v={"app_updates": _FakeVar(True)},
+                               _sort_state={},  # nothing sorted: the fills' re-sort is a no-op
+                               _resort=lambda name: None,
                                _auto_app_check=lambda force=False: None,
                                root=SimpleNamespace(after=lambda *a, **k: None))
 

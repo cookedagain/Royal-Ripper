@@ -73,6 +73,7 @@ class LibraryMixin:
             if shown >= 2000:
                 break
         self.h_count.set("%d download(s)" % len(self.history))
+        self._resort("history")
 
     def _history_action(self, act):
         sel = self.h_tree.selection()
@@ -172,6 +173,7 @@ class LibraryMixin:
             last += leave_badge(len(leaving))
             self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
                                                               last, w.get("got", 0)))
+        self._resort("watch")
         self._fill_leaving()
 
     def _fill_leaving(self):
@@ -196,6 +198,7 @@ class LibraryMixin:
         self.l_rows = rows
         self.l_count.set("%d leaving soon" % len(rows) if rows else "")
         self.l_get.state(["!disabled"] if rows else ["disabled"])
+        self._resort("leaving")
 
     def _get_leaving(self):
         """Get them now: queue the leaving-soon list's episodes (the selected rows, or

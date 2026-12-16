@@ -97,6 +97,7 @@ class PluginsMixin:
         if not self.catalog_loading:
             self.p_status.set("%d of %d plugins shown. Double-click to read about one."
                               % (len(self.plugin_rows), len(self.catalog)))
+        self._resort("plugins")
 
     def _selected_row(self):
         sel = self.p_tree.selection()
@@ -186,6 +187,7 @@ class PluginsMixin:
         self.p_inst.delete(*self.p_inst.get_children())
         for row in installed_plugins():
             self.p_inst.insert("", "end", values=row)
+        self._resort("installed")
 
     def _plugin_msg(self, msg):
         result, err = msg[-2], msg[-1]

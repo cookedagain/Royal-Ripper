@@ -2,6 +2,7 @@
 import json
 import os
 import queue as queue_mod
+import re
 import shutil
 import ripper
 import sys
@@ -41,6 +42,43 @@ KEYBINDS = (
 KEYHELP = tuple((key, does) for _seq, _name, key, does in KEYBINDS) + (
     ("Ctrl+Up / Ctrl+Down", "Move the selected queue rows up / down"),
 )
+
+# Remember the layout (1.4.1 task 8): the main window's tables as (settings key,
+# tree attribute). Every table remembers its column widths; every table but the
+# queue also gets a sort hook - the queue's row order IS the download order
+# (task 4's Move up / Move down), so its headings don't sort it.
+LAYOUT_TABLES = (("queue", "tree"), ("history", "h_tree"), ("watch", "w_tree"),
+                 ("leaving", "l_tree"), ("plugins", "p_tree"), ("installed", "p_inst"))
+SORT_TABLES = tuple((name, attr) for name, attr in LAYOUT_TABLES if name != "queue")
+SORT_ATTRS = dict(LAYOUT_TABLES)
+
+
+def clamped_geometry(w, h, x, y, sw, sh, margin=100):
+    """Pull a saved window back where it can be seen (the app travels on USB sticks,
+    and the monitor it was saved on may not exist any more): the size never grows
+    past the screen, and the position keeps at least `margin` pixels of the window
+    inside it on each edge that is out of range."""
+    w = max(1, min(int(w), int(sw)))
+    h = max(1, min(int(h), int(sh)))
+    x = min(max(int(x), margin - w), int(sw) - margin)
+    y = min(max(int(y), 0), int(sh) - margin)
+    return w, h, x, y
+
+
+def _monitor_at(px, py):
+    """The handle of the monitor holding a point, or None when no real monitor does
+    (MONITOR_DEFAULTTONULL) - a saved window whose monitor is gone answers None."""
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+
+        class _PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        return ctypes.windll.user32.MonitorFromPoint(_PT(int(px), int(py)), 0) or None
+    except Exception:
+        return None
 
 
 class WindowMixin:
@@ -87,6 +125,8 @@ class WindowMixin:
         self.catalog_loading = False
         self.login = None        # (username, password) for this session only - never saved
         self.site_logins = {}    # site -> (email, password) entered without "remember"
+        self._sort_state = {}    # table -> (column, descending) the user sorted by
+        self._sort_labels = {}   # table -> {column: heading text without the sort arrow}
         self.item_lines = None   # error/warning lines from the item being downloaded
         self.settings_win = None
         self.live_procs = {}     # iid -> running live recording process
@@ -125,6 +165,10 @@ class WindowMixin:
             self._restore_queue()
         except Exception as e:
             self.log("Couldn't restore last time's queue: %s" % e)
+        try:
+            self._install_layout()
+        except Exception as e:
+            self.log("Couldn't put last time's layout back: %s" % e)
 
     # ---- display scaling (the window follows the screen it is on)
     def _on_root_configure(self, event):
@@ -534,6 +578,178 @@ class WindowMixin:
         self.settings_dialog()
         return None
 
+    # ---- remember the layout (1.4.1 task 8)
+
+    def _install_layout(self):
+        """Wire the tables' sort hooks and put last time's layout back: the window's
+        size and position, the columns' widths, each sortable table's sort, and the
+        last open tab. Runs once at the end of the start-up build."""
+        for name, attr in SORT_TABLES:
+            tree = getattr(self, attr, None)
+            if tree is not None:
+                self._install_sort(tree, name)
+        self._restore_layout()
+
+    def _install_sort(self, tree, name):
+        """Make a table's headings clickable: click once to sort by that column,
+        click it again to flip the direction. The original heading texts are kept
+        so the direction marks never pile up."""
+        self._sort_labels[name] = {cid: tree.heading(cid, "text") for cid in tree["columns"]}
+
+        def click(cid):
+            col, desc = self._sort_state.get(name, (None, False))
+            self._sort_state[name] = (cid, not desc if col == cid else False)
+            self._sort_tree(tree, name, *self._sort_state[name])
+            self.save_settings()  # _remember_layout runs inside the save
+
+        for cid in tree["columns"]:
+            tree.heading(cid, command=lambda c=cid: click(c))
+
+    def _sort_tree(self, tree, name, col, desc):
+        """Re-sort a table's rows by one column - numbers as numbers, everything else
+        case-blind - and mark the sorted heading with the direction."""
+        try:
+            cols = list(tree["columns"])
+            if col not in cols:
+                return
+            rows = [(self._sort_key(tree.set(iid, col)), iid) for iid in tree.get_children()]
+            rows.sort(reverse=desc)
+            for n, (_key, iid) in enumerate(rows):
+                tree.move(iid, "", n)
+            for cid in cols:
+                text = self._sort_labels.get(name, {}).get(cid)
+                if text is not None:
+                    tree.heading(cid, text=text + ("\u25be" if cid == col and desc else
+                                                   "\u25b4" if cid == col else ""))
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _sort_key(text):
+        t = (text or "").strip().replace(",", "")
+        try:
+            return (0, float(t), "")
+        except ValueError:
+            return (1, 0.0, t.lower())
+
+    def _resort(self, name):
+        """Re-apply a table's remembered sort after a refill puts the rows back in the
+        store's order. Nothing (or a table with no hook) is a no-op."""
+        tree = getattr(self, SORT_ATTRS.get(name, ""), None)
+        state = self._sort_state.get(name)
+        if tree is not None and state:
+            self._sort_tree(tree, name, *state)
+
+    def _layout_screen(self, px, py):
+        """(width, height, clamp) for putting a saved window back. A point on a real
+        monitor is trusted as it is - a window living on a second display must not be
+        yanked back. No monitor over the point (its monitor is gone, or the Windows
+        API couldn't be asked) means clamp it into the primary screen."""
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        return sw, sh, _monitor_at(px, py) is None
+
+    def _remember_layout(self):
+        """Fold the current layout into the layout setting so the next save writes it:
+        the window's size and position, every table's column widths, each sortable
+        table's sort, and the last open tab. It merges into what the setting already
+        holds, so a save before the window is laid out (still 1px) keeps last time's
+        shape, and every piece is guarded on its own."""
+        got = {}
+        try:
+            if self.root.winfo_width() > 1:
+                got["win"] = "%dx%d+%d+%d" % (self.root.winfo_width(), self.root.winfo_height(),
+                                              self.root.winfo_x(), self.root.winfo_y())
+        except Exception:
+            pass
+        cols = {}
+        for name, attr in LAYOUT_TABLES:
+            tree = getattr(self, attr, None)
+            if tree is None:
+                continue
+            try:
+                cols[name] = {cid: int(tree.column(cid, "width")) for cid in tree["columns"]}
+            except Exception:
+                pass
+        if cols:
+            got["cols"] = cols
+        if self._sort_state:
+            got["sort"] = {k: [c, d] for k, (c, d) in self._sort_state.items()}
+        try:
+            got["tab"] = self.tabs.index(self.tabs.select())
+        except Exception:
+            pass
+        try:
+            old = json.loads(self.v["layout"].get())
+        except (ValueError, TypeError):
+            old = {}
+        if isinstance(old, dict):
+            old.update(got)
+            got = old
+        self.v["layout"].set(json.dumps(got))
+
+    def _restore_layout(self):
+        """Put last time's layout back - nothing of it has to be there: the window's
+        size and position (clamped back on-screen when its monitor is gone), the
+        tables' column widths, each table's sort, and the last open tab."""
+        try:
+            got = json.loads(self.v["layout"].get())
+        except (ValueError, TypeError):
+            got = {}
+        if not isinstance(got, dict):
+            got = {}
+        win = got.get("win")
+        if isinstance(win, str) and win:
+            m = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", win)
+            if m:
+                w, h, x, y = (int(g) for g in m.groups())
+                try:
+                    sw, sh, clamp = self._layout_screen(x + w // 2, y + h // 2)
+                except Exception:
+                    sw, sh, clamp = 1920, 1080, True
+                if clamp:
+                    w, h, x, y = clamped_geometry(w, h, x, y, sw, sh)
+                self.root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+                # the window now sits where last time had it: tell the display
+                # re-check, so it doesn't mistake our own placement for a move
+                # onto another monitor and re-fit the size over the saved one
+                try:
+                    mon = _monitor_at(x + w // 2, y + h // 2)
+                    if mon:
+                        dpi = _monitor_dpi_scale(mon) or _system_dpi_scale()
+                        self._display_state = (mon, round(dpi, 3))
+                except Exception:
+                    pass
+        cols = got.get("cols")
+        if isinstance(cols, dict):
+            for name, widths in cols.items():
+                tree = getattr(self, SORT_ATTRS.get(name, ""), None)
+                if not isinstance(widths, dict) or tree is None:
+                    continue
+                for cid, wd in widths.items():
+                    try:
+                        tree.column(cid, width=int(wd))
+                    except (tk.TclError, TypeError, ValueError):
+                        pass
+        sort = got.get("sort")
+        if isinstance(sort, dict):
+            for name, sp in sort.items():
+                try:
+                    col, desc = sp
+                except (TypeError, ValueError):
+                    continue
+                col, desc = str(col), bool(desc)
+                tree = getattr(self, SORT_ATTRS.get(name, ""), None)
+                if tree is not None:
+                    self._sort_state[name] = (col, desc)
+                    self._sort_tree(tree, name, col, desc)
+        tab = got.get("tab")
+        if isinstance(tab, int) and 0 <= tab < len(self.tabs.tabs()):
+            try:
+                self.tabs.select(tab)
+            except tk.TclError:
+                pass
+
     # ---- plugins tab
     PCOLS = (("have", "", 30), ("repo", "Repository", 270), ("stars", "Stars", 60),
              ("updated", "Updated", 90), ("desc", "Description", 450))
@@ -790,6 +1006,10 @@ class WindowMixin:
         return {k: var.get() for k, var in self.v.items()}
 
     def save_settings(self):
+        try:  # the layout rides along on every save, so a crash keeps it too
+            self._remember_layout()
+        except Exception:
+            pass
         try:
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.opts(), f, indent=2)

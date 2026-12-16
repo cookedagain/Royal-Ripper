@@ -218,6 +218,7 @@ def _starter_presets():
 
 
 DEFAULTS["presets"] = json.dumps(_starter_presets())  # option presets travel as JSON in settings.json
+DEFAULTS["layout"] = "{}"  # the remembered window layout (task 8): win, cols, sort, tab - a JSON object
 AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
 WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)
 WEATHER_CAP = 10 * 60   # the auto-retry gate gives up waiting and tries anyway after this
@@ -291,6 +292,12 @@ def load_settings():
             and all(isinstance(val, (str, bool)) for val in preset.values())
             for name, preset in got.items())):
         s["presets"] = DEFAULTS["presets"]
+    try:  # the remembered window layout (task 8): a JSON object, checked piece by piece on use
+        got = json.loads(s["layout"])
+    except (ValueError, TypeError):
+        got = None
+    if not isinstance(got, dict):
+        s["layout"] = DEFAULTS["layout"]
     if not str(s["outdir"]).strip():
         s["outdir"] = DEFAULTS["outdir"]
     if migrated:
