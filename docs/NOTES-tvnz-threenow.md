@@ -2251,4 +2251,63 @@ folder-layout option users rely on:
   every touched file; kwarg sweep OK (65 module functions); GUI smoke == all good
   on both.
 
+## 2026-12-16 — 1.4.1 QoL task 2: the leaving-soon view (branch qol-1.4.1)
+
+First, at the owner's request before the task: docs/PROPOSAL-module-split.md deleted
+(commit 56ddd631) - superseded by docs/ARCHITECTURE.md since the split's step 16.
+The five live references were re-pointed (ARCHITECTURE.md's intro sentence,
+ripper/__init__.py's docstring, tests/test_royalripper.py + suite_gui.py +
+suite_queue.py docstrings/comments now say "the module split's step N"); the NOTES
+history's mentions stay as the record. Verified with git grep outside NOTES: clean.
+
+Task 2: the leaving-soon view. A finished download now records when the site drops
+it and which watch show it came from, and the app can act on it:
+
+- Data: _finished_file (gui/queue.py) adds entry["expires"] from item["expires"]
+  (expiry_of's result, already computed per episode in _run_recipe) and
+  entry["watch"] from the watch list's name when the download came from a watch
+  check. Pre-1.4.1 history entries carry neither and are simply never listed -
+  no invented data. nz.py and the archive read history .get()-loose, so the new
+  keys ride along harmlessly.
+- Core helpers in ripper/library.py beside expiry_of: days_setting (the saved
+  string -> int, default 7 on blank/junk/negative), expiring_soon(history, days,
+  now=None) (entries whose expires is within [now, now + days*86400], soonest
+  first; 0 = never; bool/junk/non-dict rows skipped) and leave_badge(count)
+  ('' / ' - 1 leaves soon' / ' - 2 leave soon').
+- History tab (gui/library.py): a "Leaving soon" checkbutton next to the search
+  box switches the list to just the expiring entries, soonest first regardless of
+  how far back they sit, with the count saying "N leaving soon"; a fifth "Leaves"
+  column shows the site's leaving date (Fri 26 Dec) on any entry that carries one,
+  in both views; and a "Get them now" button - enabled only while the view is on
+  and rows are shown - re-queues exactly what the list is showing (search box
+  included), logs "Get them now: queued N episode(s) the site drops soon." and
+  jumps to the Downloads tab like Download again does.
+- Watch list: a show's row notes when its own downloads are leaving, appended to
+  the Last-checked cell after the "next airs" note (" - 2 leave soon"), counted
+  from the history entries stamped with that show's name.
+- Settings: "expiring_days" (string "7" like the other number settings) in
+  DEFAULTS - the var, opts() ride-along, save-on-Close and missing-key-in-a-1.4.0-
+  file default all come free via dict(DEFAULTS). Settings > General row: "Count an
+  episode as leaving soon when the site drops it within [7] days (0 = never)".
+  The failed-row warning ("failed and leaves the site ... - retry before then")
+  now uses this setting instead of its hardcoded 7 days.
+- Tests: LeavingSoonTests in tests/suite_queue.py (9 tests, fake-tree harness
+  beside WatchAirTests): days_setting's fallbacks; expiring_soon's window edges
+  (now itself and the window's last day in, past it / already-gone / no-date /
+  junk-date / bool / non-dict out) and ordering; _finished_file records both new
+  keys and omits them when absent (items with no opts key included - this caught
+  the first draft KeyErroring the two existing _finished_file characterisation
+  tests, fixed with (item.get("opts") or {}) rather than touching those tests);
+  the view's sorting + count + button arming; Get them now queueing the shown rows
+  (also through a search filter) and the empty-list showinfo; the watch badge
+  counts, pluralises and stacks with the next-airs note; the setting survives a
+  1.4.0 settings file and an export/import setup-zip round trip; the failed-row
+  wiring pinned by source. The GUI smoke gained an "opts() carries the
+  leaving-soon window" check.
+- Gates, all green: full suite 570 tests OK on 3.14.6 AND 3.12.10 (561 + 9, run
+  sequentially); pyflakes clean on both over every touched file (one caught unused
+  import fixed); kwarg sweep OK (65 module functions); GUI smoke == all good on
+  both.
+
+
 

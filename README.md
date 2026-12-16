@@ -58,6 +58,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
 
 ## New in 1.4.1
 
+- **Leaving soon.** The History tab can show just the episodes a site drops within the next few
+  days (how many days is yours to set in Settings > General), with a "Get them now" button that
+  queues fresh copies before they go - and a watched show's row notes when its downloads are
+  leaving. Episodes keep the leaving date the site states when they're downloaded; older history
+  entries don't carry one and simply stay out of the list.
+
 - **Plain file naming.** The folder-layout naming option is now called "Show / Season folders"
   (the folders themselves are unchanged), and the XML .nfo option is retired - settings that
   used the old names move over by themselves the first time 1.4.1 starts, and the log says so.

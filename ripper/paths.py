@@ -196,6 +196,7 @@ DEFAULTS = {
     "running_beta": False,  # this install came from a pre-release (set when it's installed, cleared on a stable)
     "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
+    "expiring_days": "7",  # how soon "leaving soon" means, in days (the History tab's leaving-soon view)
 }
 AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
 WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)

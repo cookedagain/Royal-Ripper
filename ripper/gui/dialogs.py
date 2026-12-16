@@ -476,6 +476,10 @@ class DialogsMixin:
         ttk.Label(r, text="Pause the queue when the save drive has less than").pack(side="left")
         ttk.Entry(r, textvariable=self.v["min_free_gb"], width=5).pack(side="left", padx=4)
         ttk.Label(r, text="GB free  (0 = never)").pack(side="left")
+        r = row(g)
+        ttk.Label(r, text="Count an episode as leaving soon when the site drops it within").pack(side="left")
+        ttk.Entry(r, textvariable=self.v["expiring_days"], width=4).pack(side="left", padx=4)
+        ttk.Label(r, text="days (0 = never)").pack(side="left")
         ttk.Checkbutton(g, text="Check the watch list for new episodes once a day",
                         variable=self.v["watch_daily"]).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Check GitHub for a new %s version once a day" % APP_NAME,

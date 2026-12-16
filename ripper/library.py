@@ -247,6 +247,38 @@ def expiry_of(info):
         except (ValueError, OverflowError):
             continue
     return None
+
+
+def days_setting(v, default=7):
+    """The 'within N days' number a saved setting holds (a string, like the other
+    number settings) - the default when it's blank, junk or negative."""
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+    return n if n >= 0 else default
+
+
+def expiring_soon(history, days, now=None):
+    """History entries the site drops within the next |days| days, soonest first.
+    Only entries carrying a leaving date (taken from the site's own details at
+    download time) can be listed - older entries never recorded one."""
+    now = time.time() if now is None else now
+    days = days_setting(days)
+    if days <= 0:
+        return []
+    end = now + days * 86400
+    out = [e for e in history if isinstance(e, dict) and isinstance(e.get("expires"), (int, float))
+           and not isinstance(e["expires"], bool) and now <= e["expires"] <= end]
+    out.sort(key=lambda e: e["expires"])
+    return out
+
+
+def leave_badge(count):
+    """The watch row's leaving-soon note: '' or ' - 2 leave soon'."""
+    if count <= 0:
+        return ""
+    return " - %d %s soon" % (count, "leaves" if count == 1 else "leave")
 # ---------------------------------------------  show / season folder layout
 def show_season_rel(info, ext, audio=False):
     """Where the Show / Season folders layout puts this file, relative to the save folder."""

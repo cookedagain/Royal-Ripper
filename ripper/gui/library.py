@@ -8,7 +8,7 @@ from royalripper import refresh_banked_keys
 from tkinter import ttk, messagebox
 
 from ripper.checkup import show_in_folder
-from ripper.library import save_watch, stamp_age, write_stamp
+from ripper.library import expiring_soon, leave_badge, save_watch, stamp_age, write_stamp
 from ripper.net import tls_args
 from ripper.nz import (_pretty_day, air_due, expect_air_note, hold_future_episodes,
                        threenow_air_dates)
@@ -30,10 +30,16 @@ class LibraryMixin:
         self.h_term.trace_add("write", lambda *a: self._fill_history())
         self.h_count = tk.StringVar()
         ttk.Label(r, textvariable=self.h_count).pack(side="left", padx=8)
+        self.h_soon = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r, text="Leaving soon", variable=self.h_soon,
+                        command=self._fill_history).pack(side="left", padx=(10, 4))
+        self.h_get_soon = ttk.Button(r, text="Get them now", command=self._get_expiring, state="disabled")
+        self.h_get_soon.pack(side="left")
         f = ttk.Frame(page); f.pack(fill="both", expand=True, padx=8, pady=4)
-        self.h_tree = ttk.Treeview(f, columns=("when", "title", "site", "file"), show="headings", selectmode="browse")
+        self.h_tree = ttk.Treeview(f, columns=("when", "title", "site", "file", "leaves"),
+                                   show="headings", selectmode="browse")
         for cid, text, w in (("when", "Downloaded", 120), ("title", "Title", 360), ("site", "Site", 120),
-                             ("file", "File", 320)):
+                             ("file", "File", 320), ("leaves", "Leaves", 90)):
             self.h_tree.heading(cid, text=text)
             self.h_tree.column(cid, width=w, anchor="w", stretch=cid in ("title", "file"))
         sb = ttk.Scrollbar(f, command=self.h_tree.yview)
@@ -53,18 +59,45 @@ class LibraryMixin:
             return
         self.h_tree.delete(*self.h_tree.get_children())
         term = self.h_term.get().strip().lower()
+        if self.h_soon.get():  # the leaving-soon view: soonest first, however far back they sit
+            soon = {id(e) for e in expiring_soon(self.history, self.v["expiring_days"].get())}
+            rows = sorted(((n, e) for n, e in enumerate(self.history) if id(e) in soon),
+                          key=lambda p: p[1]["expires"])
+        else:
+            rows = list(enumerate(self.history))[::-1]
         shown = 0
-        for n in range(len(self.history) - 1, -1, -1):
-            e = self.history[n]
+        for n, e in rows:
             files = e.get("files") or [""]
             if term and term not in ("%s %s %s %s" % (e.get("title"), e.get("site"), e.get("url"), files[0])).lower():
                 continue
+            exp = e.get("expires")
             self.h_tree.insert("", "end", iid=str(n), values=(e.get("time", ""), e.get("title", ""),
-                                                               e.get("site", ""), os.path.basename(files[0])))
+                                                              e.get("site", ""), os.path.basename(files[0]),
+                                                              time.strftime("%a %d %b", time.localtime(exp))
+                                                              if isinstance(exp, (int, float))
+                                                              and not isinstance(exp, bool) else ""))
             shown += 1
             if shown >= 2000:
                 break
-        self.h_count.set("%d download(s)" % len(self.history))
+        if self.h_soon.get():
+            self.h_count.set("%d leaving soon" % shown)
+            self.h_get_soon.state(["!disabled"] if shown else ["disabled"])
+        else:
+            self.h_count.set("%d download(s)" % len(self.history))
+            self.h_get_soon.state(["disabled"])
+
+    def _get_expiring(self):
+        """Get them now: queue everything the leaving-soon list is showing, before the site drops it."""
+        if not self.h_soon.get():
+            return
+        rows = [self.history[int(i)] for i in self.h_tree.get_children()]
+        if not rows:
+            return messagebox.showinfo(APP_NAME, "Nothing is leaving the site soon - the list is empty.")
+        for e in rows:
+            self._enqueue(e["url"], self.opts())
+        self.log("Get them now: queued %d episode(s) the site drops soon." % len(rows))
+        self._summary()
+        self.tabs.select(0)
 
     def _history_action(self, act):
         sel = self.h_tree.selection()
@@ -136,12 +169,18 @@ class LibraryMixin:
         self._fill_watch()
 
     def _fill_watch(self):
+        soon = {}  # watch-show name -> how many of its downloads the site drops within the window
+        for e in expiring_soon(self.history, self.v["expiring_days"].get()):
+            name = e.get("watch")
+            if name:
+                soon[name] = soon.get(name, 0) + 1
         self.w_tree.delete(*self.w_tree.get_children())
         for n, w in enumerate(self.watch):
             last = w.get("last", "never")
             ea = w.get("expect_air") or {}
             if ea.get("date"):  # the premiere the watch list is waiting for
                 last += " - next airs %s" % _pretty_day(ea["date"])
+            last += leave_badge(soon.get(w.get("name") or w["url"], 0))
             self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
                                                               last, w.get("got", 0)))
 

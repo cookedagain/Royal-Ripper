@@ -1990,6 +1990,212 @@ class WatchAirTests(unittest.TestCase):
         # queue-only-new filter, then queue what's left
         self.assertIn('" - next airs %s" % _pretty_day(ea["date"])', src)  # the watch tab shows the day
 
+
+class _FakeTree:
+    """Just enough of a ttk.Treeview for the history and watch fills."""
+
+    def __init__(self):
+        self.rows = []
+
+    def delete(self, *a):
+        self.rows = []
+
+    def insert(self, parent, index, iid=None, values=()):
+        self.rows.append((iid, tuple(values)))
+
+    def get_children(self):
+        return [iid for iid, _ in self.rows]
+
+    def selection(self):
+        return []
+
+
+class _Recorder:
+    """A tk.StringVar-shaped stand-in that remembers what was set."""
+
+    def __init__(self):
+        self.value = ""
+
+    def set(self, v):
+        self.value = v
+
+    def get(self):
+        return self.value
+
+
+class LeavingSoonTests(unittest.TestCase):
+    """The leaving-soon view (1.4.1 task 2): a finished download records when the
+    site drops it (from the site's own details, when it says) and which watch show
+    it came from; the History tab can list just the episodes leaving within the
+    setting's days (soonest first) and queue them again with Get them now; a watch
+    row notes when its show's downloads are leaving. Pre-1.4.1 entries carry no
+    leaving date and are simply never listed."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="leavingsoon-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _patch(self, name, value):
+        targets = _patch_owners(name)
+        saved = [(o, a, getattr(o, a)) for o, a in targets]
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a in targets:
+            setattr(o, a, value)
+
+    def _app(self, history=(), watch=()):
+        """A windowless App carrying the leaving-soon machinery, with fake trees."""
+        logs = []
+        app = SimpleNamespace(history=list(history), watch=list(watch), logs=logs, log=logs.append,
+                              ui=lambda f: f(), queued=[],
+                              v={"expiring_days": SimpleNamespace(get=lambda: "7")})
+        app.soon = {"on": False}
+        app.h_tree, app.w_tree = _FakeTree(), _FakeTree()
+        app.h_term = SimpleNamespace(get=lambda: "")
+        app.h_soon = SimpleNamespace(get=lambda: app.soon["on"])
+        app.h_count = _Recorder()
+        app.h_states = []
+        app.h_get_soon = SimpleNamespace(state=lambda states: app.h_states.extend(states))
+        app._enqueue = lambda url, o, label=None, extra=None: app.queued.append(url)
+        app.opts = lambda: {"outdir": self.tmp}
+        app._summary = lambda: None
+        app.tabs = SimpleNamespace(select=lambda i: None)
+        for m in ("_fill_history", "_fill_watch", "_get_expiring", "_finished_file"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def test_the_days_setting_falls_back_to_7_when_it_is_junk(self):
+        ds = ripper.library.days_setting
+        self.assertEqual(ds("7"), 7)
+        self.assertEqual(ds("14"), 14)
+        self.assertEqual(ds("0"), 0)      # 0 = never: the view stays empty
+        self.assertEqual(ds(" 7 "), 7)    # a hand-edited file's padding
+        self.assertEqual(ds(""), 7)       # blank
+        self.assertEqual(ds("soon"), 7)   # junk
+        self.assertEqual(ds("-3"), 7)     # negative is junk too
+        self.assertEqual(ds(None), 7)
+
+    def test_expiring_soon_lists_the_window_soonest_first(self):
+        now = 1800000000
+        h = [{"url": "u0", "expires": now},              # leaves right now: in
+             {"url": "u1", "expires": now + 3600},
+             {"url": "u3", "expires": now + 2 * 86400},
+             {"url": "u6", "expires": now + 7 * 86400},  # the window's last day: in
+             {"url": "u8", "expires": now + 8 * 86400},  # past the window: out
+             {"url": "up", "expires": now - 3600},       # already gone: out
+             {"url": "un"},                              # a pre-1.4.1 entry, no date: out
+             {"url": "us", "expires": "tomorrow"},       # a date that isn't one: out
+             {"url": "ub", "expires": True},             # still not a date: out
+             "not a dict"]
+        ls = lambda days: [e["url"] for e in ripper.library.expiring_soon(h, days, now=now)]
+        self.assertEqual(ls("7"), ["u0", "u1", "u3", "u6"])  # soonest first
+        self.assertEqual(ls("2"), ["u0", "u1", "u3"])        # a tighter window
+        self.assertEqual(ls("0"), [])                        # 0 = never
+        self.assertEqual(ls("junk"), ["u0", "u1", "u3", "u6"])  # junk days means 7
+        self.assertEqual(ls("30"), ["u0", "u1", "u3", "u6", "u8"])
+
+    def test_a_finished_download_records_its_leaving_date_and_watch_show(self):
+        f = os.path.join(self.tmp, "ep.mp4")
+        open(f, "wb").close()
+        saved = []
+        self._patch("add_history", lambda entry: saved.append(dict(entry)))
+        app = self._app()
+        app._finished_file("i1", {"url": "https://iview.xxx/ep1", "title": "Show S01E01",
+                                  "files": [f], "opts": {"watch": "Show"}, "expires": 1893456000})
+        self.assertEqual(saved[0]["expires"], 1893456000)
+        self.assertEqual(saved[0]["watch"], "Show")
+        app._finished_file("i2", {"url": "https://iview.xxx/ep2", "title": "Other", "files": [f], "opts": {}})
+        self.assertNotIn("expires", saved[1])  # no date from the site: none is recorded
+        self.assertNotIn("watch", saved[1])    # a plain queue download: no watch show either
+
+    def test_the_leaving_soon_view_lists_soonest_first_and_arms_the_button(self):
+        now = time.time()
+        h = [{"url": "late", "title": "Late", "expires": now + 5 * 86400},
+             {"url": "soon", "title": "Soon", "expires": now + 3600},
+             {"url": "gone", "title": "Gone", "expires": now - 3600},
+             {"url": "old", "title": "Old"}]
+        app = self._app(history=h)
+        app._fill_history()
+        self.assertEqual(app.h_count.value, "4 download(s)")  # the plain view: everything, newest first
+        self.assertEqual([r[1][1] for r in app.h_tree.rows], ["Old", "Gone", "Soon", "Late"])
+        self.assertEqual(app.h_states, ["disabled"])  # the button waits for the view
+        app.soon["on"] = True
+        app._fill_history()
+        self.assertEqual([r[1][1] for r in app.h_tree.rows], ["Soon", "Late"])  # soonest first
+        self.assertEqual(app.h_count.value, "2 leaving soon")
+        self.assertEqual(app.h_states, ["disabled", "!disabled"])
+
+    def test_get_them_now_queues_what_the_list_shows(self):
+        now = time.time()
+        h = [{"url": "u1", "title": "A", "expires": now + 3600},
+             {"url": "u2", "title": "B", "expires": now + 2 * 86400},
+             {"url": "u3", "title": "C", "expires": now - 3600}]
+        app = self._app(history=h)
+        app.soon["on"] = True
+        app._fill_history()
+        app._get_expiring()
+        self.assertEqual(app.queued, ["u1", "u2"])  # the list's rows, soonest first
+        self.assertEqual(app.logs, ["Get them now: queued 2 episode(s) the site drops soon."])
+        empty = self._app(history=h)  # nothing shown: it says so instead of queueing nothing
+        empty.soon["on"] = True
+        popped = []
+        self._patch("messagebox", SimpleNamespace(showinfo=lambda *a, **k: popped.append(a)))
+        empty._get_expiring()
+        self.assertEqual(len(popped), 1)
+        self.assertEqual(empty.queued, [])
+        term = self._app(history=h)  # a search filters the list, and Get them now follows it
+        term.soon["on"] = True
+        term.h_term = SimpleNamespace(get=lambda: "b")
+        term._fill_history()
+        term._get_expiring()
+        self.assertEqual(term.queued, ["u2"])
+
+    def test_a_watch_row_notes_when_its_downloads_are_leaving(self):
+        now = time.time()
+        h = [{"url": "a", "watch": "Show", "expires": now + 3600},
+             {"url": "b", "watch": "Show", "expires": now + 2 * 86400},
+             {"url": "c", "expires": now + 3600},                   # a plain download: no badge anywhere
+             {"url": "d", "watch": "Other", "expires": now + 3600},
+             {"url": "e", "watch": "Show", "expires": now - 3600}]  # already gone: not counted
+        app = self._app(history=h, watch=[{"url": "https://s/x", "name": "Show", "last": "2026-12-10 09:00"},
+                                          {"url": "https://s/y", "name": "Quiet", "last": "never"}])
+        app._fill_watch()
+        last0 = app.w_tree.rows[0][1][3]
+        self.assertTrue(last0.startswith("2026-12-10 09:00"))
+        self.assertTrue(last0.endswith(" - 2 leave soon"))
+        self.assertNotIn("soon", app.w_tree.rows[1][1][3])  # nothing of Quiet's is leaving
+        both = self._app(history=[{"url": "q", "watch": "Both", "expires": now + 3600}],
+                         watch=[{"url": "https://s/z", "name": "Both", "last": "never",
+                                 "expect_air": {"date": "2027-01-02"}}])
+        both._fill_watch()
+        self.assertEqual(both.w_tree.rows[0][1][3], "never - next airs Sat 02 Jan - 1 leaves soon")
+
+    def test_the_badge_wording_pluralises(self):
+        lb = ripper.library.leave_badge
+        self.assertEqual(lb(0), "")
+        self.assertEqual(lb(1), " - 1 leaves soon")
+        self.assertEqual(lb(2), " - 2 leave soon")
+
+    def test_the_setting_survives_a_140_settings_file_and_the_setup_zip(self):
+        self.assertEqual(ripper.paths.DEFAULTS["expiring_days"], "7")
+        p = os.path.join(self.tmp, "settings.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "quality": "1080p", "template": "Title", "cfg_ver": "2"}, f)
+        self._patch("SETTINGS_FILE", p)
+        self.assertEqual(ripper.paths.load_settings()["expiring_days"], "7")  # a 1.4.0 file without the key
+        self._patch("BASE_DIR", self.tmp)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"expiring_days": "9"}, f)
+        z = os.path.join(self.tmp, "setup.zip")
+        self.assertGreaterEqual(ripper.update.export_setup(z), 1)
+        os.remove(p)
+        ripper.update.import_setup(z)
+        self.assertEqual(ripper.paths.load_settings()["expiring_days"], "9")  # it travels in the setup zip
+
+    def test_the_failed_row_warns_inside_the_setting_window(self):
+        src = _rr_src()
+        self.assertIn('days_setting(item["opts"].get("expiring_days")) * 86400', src)
+
+
 class RunRecipeCharacterisationTests(unittest.TestCase):
     """Characterisation for App._run_recipe before it is carved into phases
     (the module split's step 12): the same fake app must give the

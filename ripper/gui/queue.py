@@ -23,7 +23,8 @@ import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
                            AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
-from ripper.library import add_history, archive_id, expiry_of, in_archive, probe_media, save_thumbnail, show_season_move, show_season_rel, unseen_episodes, write_nfo
+from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, probe_media,
+                            save_thumbnail, show_season_move, show_season_rel, unseen_episodes, write_nfo)
 from ripper.logs import friendly_error, mask_args, scrub
 from ripper.net import canonical_site, cert_hint, host_matches, proxy_for, tls_args, url_host
 from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
@@ -628,7 +629,7 @@ class QueueMixin:
                 self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
                 why = self._arm_auto_retry(iid, item, why)
                 exp = item.get("expires")
-                if exp and exp - time.time() < 7 * 86400:
+                if exp and exp - time.time() < days_setting(item["opts"].get("expiring_days")) * 86400:
                     why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
                     notify(APP_NAME, "%s failed and leaves the site %s - retry before then" % (
                         item.get("title") or "An episode", time.strftime("%a %d %b", time.localtime(exp))),
@@ -1805,6 +1806,10 @@ class QueueMixin:
         if item.get("fingerprint"):
             entry["fingerprint"] = item["fingerprint"]  # what the site delivered, content-wise
             entry["aid"] = archive_id((item.get("infos") or [{}])[0])
+        if item.get("expires"):
+            entry["expires"] = item["expires"]  # when the site drops this episode (the leaving-soon view)
+        if (item.get("opts") or {}).get("watch"):
+            entry["watch"] = item["opts"]["watch"]  # it came from the watch list (the leaving-soon badge)
         add_history(entry)
         self.history = getattr(self, "history", [])
         self.history.append(entry)

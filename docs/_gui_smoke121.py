@@ -63,6 +63,10 @@ check("opts() carries the NZ connection setting", lambda: (
     "nz_proxy" in app.opts() and "nz_proxy setting reads: %r" % app.opts()["nz_proxy"] or
     "nz_proxy missing from opts!"))
 
+check("opts() carries the leaving-soon window", lambda: (
+    app.opts().get("expiring_days") == "7" or
+    "expiring_days reads %r" % app.opts().get("expiring_days")))
+
 
 def open_and_close(name, fn):
     def run():
