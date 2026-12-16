@@ -2571,3 +2571,39 @@ sequential, ~211-216 s each); pyflakes clean on both over royalripper.py,
 tests/test_royalripper.py, suite_queue.py, the touched ripper modules and the
 smoke; kwarg sweep OK (65 module functions); GUI smoke == all good (16 checks,
 queue control included).
+
+Owner fixes after approval (same session, all four tested): (1) a download that
+runs in-process - the slice crawler, the DRM last resort inside _recipe_run -
+can't be half-stopped, so it now sets item["in_process"] around the crawl and
+Pause is disabled for such rows with the reason as the menu label ("Pause (this
+download can't be paused - let it finish or Remove it after it stops)"); the
+_pause_selected guard logs the same if a pause somehow reaches it. (2) Live
+rows: Pause is refused ("Pause (a recording can't be paused - stop it instead)")
+and the menu's stop entry is now "Stop recording (what's recorded is kept)" via
+_stop_live_clicked, which asks "Stop this recording? What's been recorded so far
+is kept." first (askyesno; a Cancel recording gets its own confirm) - stop()
+still stops everything without per-row confirms. (3) Pausing mid re-encode or
+mux: _encode_item and _recipe_finish record the step's temp output
+(.mrenc.ext / .mrtmp.ext / its .tags.xml) in item["step_tmps"] (the pop skips
+while pause_req is pending), _paused_result banks them as paused_step_tmps (plus
+step_redo -> redo_encode for encode sources), and _resume_selected deletes the
+half-written files, logs it, and leaves redo_encode so the next attempt's
+_encode_item re-encodes the kept original regardless of its mtime - a
+half-written output is never treated as finished (mux_pack itself clears its tmp
+when the process dies; the recipe re-runs wholly, so no redo mark there). (4)
+The mid-smoke TclError: it was the harness - open_and_close destroyed every
+child of root, and the app builds its main UI directly on root, so the first
+dialog open/close took the notebook (and the queue tree) with it; everything
+after only passed by touching plain state. The harness now snapshots root's
+children before the dialog and destroys only the new ones - and the queue-control
+probe was moved back after the dialog section, where passing proves the main
+widgets survived every open/close. Smoke output now has zero TclError/Traceback
+noise (checked the full captured output).
+
+Tests: QueueControlTests grew to 15 - in-process rows refuse pause (state, label,
+guard, and the marker's placement around _slice_crawl in the source), live rows
+refuse pause and _stop_live_clicked confirms (askyesno recorded; yes stops and
+keeps, no keeps recording), the mid-step pause/resume cycle with a fake process
+(kill observed, .mrenc tmp deleted on resume, original kept, redo_encode drives a
+stubbed encode_file on the resumed attempt), and the mux tmp cleared with no redo
+mark.

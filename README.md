@@ -84,9 +84,14 @@ Every release tells its own story in a "New in ..." section below, newest first 
 - **Queue control.** Right-click a queue row for Move up, Move down and Download next
   (Ctrl+Up / Ctrl+Down move the selected rows too), Pause and Resume. Pausing a running
   download stops it cleanly - yt-dlp's partial files are kept - and the log says whether
-  resuming picks up from them or starts from the top. Retry, Remove, Pause and the moves work
-  on several selected rows at once (Ctrl/Shift-click), and the queue's order and its paused
-  rows are saved with the queue so they come back next start.
+  resuming picks up from them or starts from the top. A download that runs inside the app
+  itself can't be half-stopped, so its Pause says so ("let it finish or Remove it after it
+  stops"); a live recording is stopped, not paused - "Stop recording (what's recorded is
+  kept)" asks first. Pausing during the re-encode or the final mux is remembered, and
+  resuming deletes that step's half-written output so the step is redone from the kept
+  original - a half-written file is never treated as finished. Retry, Remove, Pause and the
+  moves work on several selected rows at once (Ctrl/Shift-click), and the queue's order and
+  its paused rows are saved with the queue so they come back next start.
 
 ## New in 1.4.0
 

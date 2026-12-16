@@ -2609,7 +2609,8 @@ class QueueControlTests(unittest.TestCase):
         for m in ("_requeue_row", "_sync_order", "_movable", "_menu_selection",
                   "_move_selected", "_download_next", "_pause_selected", "_resume_selected",
                   "_apply_pause", "_paused_result", "_partial_stems", "_retry_selected",
-                  "_retry_one", "remove_selected"):
+                  "_retry_one", "remove_selected", "_pause_state", "_stop_live_clicked",
+                  "_encode_item", "stop_live", "_set_proc"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 
@@ -2779,3 +2780,107 @@ class QueueControlTests(unittest.TestCase):
                          ["Paused", "Queued"])  # Paused comes back as Paused
         self.assertEqual([r[1][2] for r in app2.tree.rows],
                          ["Paused", "Queued"])  # the row text comes back too
+
+    def test_pause_is_refused_for_a_download_that_runs_in_process(self):
+        app = self._app()
+        self._row(app, "a", "Working", in_process=True, title="Show S01E01")
+        self._row(app, "b", "Queued")
+        ok, label = app._pause_state(["a"])
+        self.assertFalse(ok)
+        self.assertIn("can't be paused", label)
+        self.assertIn("let it finish", label)
+        self.assertEqual(app._pause_state(["b"]), (True, "Pause"))
+        self.assertEqual(app._pause_state(["a", "b"])[0], False)  # one in-process row wins
+        # the guard keeps a stray pause from half-stopping the row
+        app.tree.selection_set("a")
+        app._pause_selected()
+        self.assertEqual(app.items["a"]["status"], "Working")
+        self.assertNotIn("pause_req", app.items["a"])
+        self.assertTrue(any("can't be paused" in l for l in app.logs))
+        # the marker is set around the slice crawler, the download that runs in-process
+        src = open(ripper.gui.queue.__file__, encoding="utf-8").read()
+        i = src.index("_slice_crawl(")
+        self.assertIn('item["in_process"] = True', src[max(0, i - 400):i])
+        self.assertIn('item.pop("in_process", None)', src[i:i + 400])
+
+    def test_live_rows_stop_instead_of_pause_and_the_stop_confirms(self):
+        app = self._app()
+        self._row(app, "r", "Recording", live={"name": "News"}, title="News")
+        self.assertEqual(app._pause_state(["r"]),
+                         (False, "Pause (a recording can't be paused - stop it instead)"))
+        saved_mb = ripper.gui.queue.messagebox
+        saved_kt = ripper.gui.queue.kill_tree
+        self.addCleanup(setattr, ripper.gui.queue, "messagebox", saved_mb)
+        self.addCleanup(setattr, ripper.gui.queue, "kill_tree", saved_kt)
+        asks = []
+        ripper.gui.queue.messagebox = SimpleNamespace(
+            askyesno=lambda *a, **k: asks.append(a) or True)
+        ripper.gui.queue.kill_tree = lambda p: None
+        ripper.gui.dialogs.kill_tree = lambda p: None
+        app.live_stop, app.live_procs = set(), {"r": object()}
+        app.tree.selection_set("r")
+        app._stop_live_clicked("r")
+        self.assertEqual(len(asks), 1)
+        self.assertIn("kept", asks[0][1])  # "what's been recorded so far is kept"
+        self.assertIn("r", app.live_stop)  # yes: the recording stops
+        app.live_stop.clear()
+        ripper.gui.queue.messagebox = SimpleNamespace(askyesno=lambda *a, **k: False)
+        app._stop_live_clicked("r")
+        self.assertEqual(app.live_stop, set())  # no: it keeps recording
+
+    def test_pausing_mid_step_deletes_the_half_written_output_on_resume(self):
+        app = self._app()
+        src = os.path.join(self.tmp, "ep.mp4")
+        open(src, "wb").write(b"x" * 10)
+        tmp = os.path.join(self.tmp, "ep.mp4.mrenc.mp4")
+        open(tmp, "wb").write(b"half")
+        self._row(app, "a", "Working", title="Show S01E01", step_tmps=[tmp], step_redo=[src])
+        killed = []
+        saved_kt = ripper.gui.queue.kill_tree
+        self.addCleanup(setattr, ripper.gui.queue, "kill_tree", saved_kt)
+        ripper.gui.queue.kill_tree = lambda p: killed.append(p)
+        app._row_procs = {"a": {object()}}  # the re-encode's (fake) process
+        app.tree.selection_set("a")
+        app._pause_selected()
+        self.assertEqual(len(killed), 1)
+        self.assertTrue(os.path.isfile(tmp))  # not deleted yet - that's resume's job
+        result = app._apply_pause(app.items["a"], "Failed")
+        app.items["a"]["status"] = result
+        self.assertEqual(result, "Paused")
+        self.assertEqual(app.items["a"]["paused_step_tmps"], [tmp])
+        self.assertEqual(app.items["a"]["redo_encode"], [src])
+        app.tree.selection_set("a")
+        app._resume_selected()
+        self.assertFalse(os.path.exists(tmp))  # the half-written output is gone
+        self.assertTrue(os.path.isfile(src))   # the download itself is kept
+        self.assertEqual(app.items["a"]["status"], "Queued")
+        self.assertTrue(any("half-written" in l for l in app.logs))
+        self.assertEqual(app.items["a"]["redo_encode"], [src])  # the step is marked for redo
+        # the resumed attempt re-encodes the kept source (a fake process does the encode)
+        calls = []
+        saved_ef = ripper.gui.queue.encode_file
+        self.addCleanup(setattr, ripper.gui.queue, "encode_file", saved_ef)
+        ripper.gui.queue.encode_file = lambda f, o, on_pct, sp, log, stopped=None: calls.append(f) or "fakeenc"
+        app.items["a"]["opts"].update(encode=True, mode="Video")
+        app.stop_flag = False
+        result, _label = app._encode_item("a", app.items["a"], "")
+        self.assertEqual(result, "Done")
+        self.assertEqual(calls, [src])
+        self.assertIn(os.path.normcase(os.path.abspath(src)),
+                      [os.path.normcase(p) for p in app.items["a"]["reencoded"]])
+
+    def test_a_half_written_mux_output_is_cleared_on_resume_with_no_redo_mark(self):
+        app = self._app()
+        mtmp = os.path.join(self.tmp, "ep.mrtmp.mkv")
+        open(mtmp, "wb").write(b"half")
+        self._row(app, "a", "Working", step_tmps=[mtmp])
+        app.tree.selection_set("a")
+        app._pause_selected()
+        app.items["a"]["status"] = app._apply_pause(app.items["a"], "Failed")
+        self.assertEqual(app.items["a"]["status"], "Paused")
+        self.assertEqual(app.items["a"]["paused_step_tmps"], [mtmp])
+        self.assertNotIn("redo_encode", app.items["a"])  # the recipe re-runs wholly instead
+        app.tree.selection_set("a")
+        app._resume_selected()
+        self.assertFalse(os.path.exists(mtmp))
+        self.assertEqual(app.items["a"]["status"], "Queued")

@@ -78,10 +78,26 @@ check("the Watch tab carries the leaving-soon list", lambda: (
         app.l_get.state(), app.l_count.get())))
 
 
+def open_and_close(name, fn):
+    def run():
+        before = {str(w) for w in root.winfo_children()}  # the main UI lives on root too:
+        fn()                                              # only close what the dialog opened
+        for _ in range(6):
+            root.update()
+        kids = [w for w in root.winfo_children() if str(w) not in before]
+        for w in kids:
+            w.destroy()
+        for _ in range(3):
+            root.update()
+        return "%d window(s) opened and closed" % len(kids)
+    return run
+
+
 def check_queue_control():
     # queue control (1.4.1 task 4): move the last row up one place, pause it, resume
     # it - the claim order (items) follows the tree, nothing is written to disk. Runs
-    # before the dialog section below: open_and_close destroys the main widgets.
+    # after every dialog has been opened and closed: the queue tree is still alive,
+    # so no dialog closing can take the main window's widgets with it.
     saved_soon = app._save_queue_soon
     app._save_queue_soon = lambda: None
     made = []
@@ -104,23 +120,6 @@ def check_queue_control():
                 app.tree.delete(iid)
             app.items.pop(iid, None)
         app._save_queue_soon = saved_soon
-
-
-check("queue control: move, pause and resume a row", check_queue_control)
-
-
-def open_and_close(name, fn):
-    def run():
-        fn()
-        for _ in range(6):
-            root.update()
-        kids = root.winfo_children()
-        for w in kids:
-            w.destroy()
-        for _ in range(3):
-            root.update()
-        return "%d window(s) opened and closed" % len(kids)
-    return run
 
 
 check("Per-site proxies dialog opens", open_and_close("proxies", app.proxies_dialog))
@@ -188,6 +187,8 @@ check("'Show what I have' lists the had rows with why each counted", lambda: (
     check_gaps_show_have() == ["\u2611/", "\u2713/number"] or
     "rows differ: %s" % (["/" in r and r.replace("\u2611", "TICK").replace("\u2713", "HAD")
                           for r in check_gaps_show_have()],)))
+
+check("queue control: move, pause and resume a row", check_queue_control)
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
 

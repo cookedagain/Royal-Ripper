@@ -110,6 +110,28 @@ class QueueMixin:
         it = self.items.get(iid) or {}
         return it.get("status") not in ("Working", "Recording", "Scheduled") and not it.get("live")
 
+    def _pause_state(self, sel):
+        """(enabled, menu label) for Pause over the selected rows. A queued row or a
+        running row whose download is a tool process can be paused. A running row
+        whose download runs inside Royal Ripper (the slice crawler) can't be
+        half-stopped, and a live recording is stopped, not paused."""
+        rows = [self.items.get(s, {}) for s in sel]
+        if any(it.get("live") for it in rows):
+            return False, "Pause (a recording can't be paused - stop it instead)"
+        if any(it.get("status") == "Working" and it.get("in_process") for it in rows):
+            return False, "Pause (this download can't be paused - let it finish or Remove it after it stops)"
+        ok = any(it.get("status") in ("Queued", "Working") and not it.get("live") for it in rows)
+        return ok, "Pause"
+
+    def _stop_live_clicked(self, iid):
+        """The row menu's Stop / Cancel recording: confirm first - stopping keeps
+        whatever has been recorded so far."""
+        item = self.items.get(iid) or {}
+        if not messagebox.askyesno(APP_NAME, "Stop this recording?\n\nWhat's been recorded so far is kept."
+                                   if item.get("status") == "Recording" else "Cancel this scheduled recording?"):
+            return
+        self.stop_live(iid)
+
     def _row_menu(self, event):
         iid = self.tree.identify_row(event.y)
         if not iid or iid not in self.items:
@@ -125,17 +147,19 @@ class QueueMixin:
         m.add_command(label="Show in folder", command=lambda: show_in_folder(f) if f else open_path(item["opts"]["outdir"]))
         m.add_separator()
         if item.get("live"):
-            m.add_command(label="Stop recording" if item["status"] == "Recording" else "Cancel recording",
+            m.add_command(label="Stop recording (what's recorded is kept)"
+                          if item["status"] == "Recording" else "Cancel recording",
                           state="normal" if item["status"] in ("Recording", "Scheduled") else "disabled",
-                          command=lambda: self.stop_live(iid))
+                          command=lambda: self._stop_live_clicked(iid))
         m.add_command(label="Move up", state="normal" if movable else "disabled",
                       command=lambda: self._move_selected(-1))
         m.add_command(label="Move down", state="normal" if movable else "disabled",
                       command=lambda: self._move_selected(1))
         m.add_command(label="Download next", state="normal" if any(
             s in ("Queued", "Paused") for s in stats) else "disabled", command=self._download_next)
-        m.add_command(label="Pause", state="normal" if any(
-            s in ("Queued", "Working") for s in stats) else "disabled", command=self._pause_selected)
+        pausable, pause_label = self._pause_state(sel)
+        m.add_command(label=pause_label, state="normal" if pausable else "disabled",
+                      command=self._pause_selected)
         m.add_command(label="Resume", state="normal" if "Paused" in stats else "disabled",
                       command=self._resume_selected)
         m.add_command(label="Retry", state="normal" if any(
@@ -295,6 +319,9 @@ class QueueMixin:
             if not item or item.get("live"):
                 continue
             if item["status"] == "Working":
+                if item.get("in_process"):
+                    self.log("This download can't be paused - let it finish, or Remove it once it stops.")
+                    continue
                 item["pause_req"] = True
                 for p in list(self.__dict__.get("_row_procs", {}).get(iid, ())):
                     kill_tree(p)
@@ -312,6 +339,16 @@ class QueueMixin:
             item = self.items.get(iid)
             if not item or item.get("live") or item["status"] != "Paused":
                 continue
+            gone = 0
+            for t in item.pop("paused_step_tmps", None) or []:  # the half-written
+                try:                                            # re-encode / mux output
+                    os.remove(t)
+                    gone += 1
+                except OSError:
+                    pass
+            if gone:
+                self.log("Deleted %d half-written output file(s) from the interrupted step - "
+                         "the step will be redone." % gone)
             n = item.pop("paused_partials", 0) or 0
             self.log("Resuming %s%s." % (item.get("title") or item["url"],
                       " - its %d partial file(s) are kept and the download picks up from them" % n
@@ -347,8 +384,18 @@ class QueueMixin:
 
     def _paused_result(self, item):
         """The worker's attempt unwound because the row was paused (not failed): say
-        whether a resume will pick up from the partial files or start from the top."""
+        whether a resume will pick up from the partial files or start from the top,
+        and remember any half-written re-encode / mux output so resume can clear it
+        and the step is redone."""
         n = self._partial_stems(item)
+        tmps = [t for t in (item.pop("step_tmps", None) or []) if os.path.isfile(t)]
+        if tmps:
+            item["paused_step_tmps"] = tmps
+            redos = [s for s in (item.pop("step_redo", None) or []) if os.path.isfile(s)]
+            if redos:
+                item["redo_encode"] = redos
+        else:
+            item.pop("step_redo", None)
         item["paused_partials"] = n
         self.log("Paused %s - %s" % (item["url"],
                  "%d download(s) were part-way; resuming picks up from them." % n if n
@@ -847,6 +894,9 @@ class QueueMixin:
             return "Done", label
         files = [f for f in item.get("files") or [] if f.lower().endswith(VIDEO_EXTS) and os.path.isfile(f)
                  and os.path.getmtime(f) >= item.get("started", 0) - 5]  # never re-encode older files
+        for f in item.pop("redo_encode", None) or []:  # paused mid-encode last attempt:
+            if os.path.isfile(f) and f not in files:   # the step is redone regardless
+                files.append(f)
         for n, f in enumerate(files, 1):
             if self.stop_flag:
                 return "Stopped", label
@@ -860,6 +910,9 @@ class QueueMixin:
                     last[0] = v
                     self.q.put(("item", iid, {"status": "Encoding %d%%" % v + (" (%d/%d)" % (n, len(files)) if len(files) > 1 else ""),
                                               "pct": "%.0f%%" % v, "speed": "", "eta": ""}))
+            tmp = os.path.splitext(f)[0] + ".mrenc" + os.path.splitext(f)[1]
+            item["step_tmps"] = [tmp]  # so a pause here can clear it on resume
+            item["step_redo"] = [f]
             try:
                 used = encode_file(f, o, on_pct, self._set_proc, self.log, stopped=lambda: self.stop_flag)
             except RuntimeError as e:
@@ -867,6 +920,10 @@ class QueueMixin:
                     return "Stopped", label
                 self.log("Couldn't encode %s: %s (the original download was kept)" % (name, e))
                 return "Failed", "Re-encoding failed - the original was kept"
+            finally:
+                if not item.get("pause_req"):  # a pause keeps the record for resume
+                    item.pop("step_tmps", None)
+                    item.pop("step_redo", None)
             self.log("Re-encoded %s with %s: %.0f MB -> %.0f MB" % (name, used, before / 1048576, os.path.getsize(f) / 1048576))
             item.setdefault("reencoded", []).append(os.path.normcase(os.path.abspath(f)))
         return "Done", label
@@ -1715,9 +1772,14 @@ class QueueMixin:
             # one the protected flow itself read (a DRM episode's yt-dlp formats
             # carry no manifest_url, and the crawler's parser refuses to guess
             # where the segments hang without one).
-            got = _slice_crawl(st.protected_src or st.manifest, st.mpd_text, st.url, st.work, best=best, log=self.log,
-                               status=st.status, should_stop=lambda: self.stop_flag,
-                               prefer_ad=bool(st.o.get("audiodesc")))
+            got = None
+            item["in_process"] = True  # a pause can't end a download that runs in here
+            try:
+                got = _slice_crawl(st.protected_src or st.manifest, st.mpd_text, st.url, st.work, best=best, log=self.log,
+                                   status=st.status, should_stop=lambda: self.stop_flag,
+                                   prefer_ad=bool(st.o.get("audiodesc")))
+            finally:
+                item.pop("in_process", None)
             if got:
                 self._journal_note(item, route="slice crawler")
                 st.media = got
@@ -1802,6 +1864,9 @@ class QueueMixin:
             # the old copy must not be touched before the verdict: the new one is muxed
             # inside the work dir and only moves out once the compare has had its say
             new_final = os.path.join(st.work, os.path.basename(st.final))
+        item["step_tmps"] = [new_final[:-4] + ".mrtmp" + new_final[-4:]] + (
+            [new_final[:-4] + ".mrtmp.mkv.tags.xml"] if mkvmerge else [])
+        item.pop("step_redo", None)  # the whole recipe re-runs on resume: nothing to redo here
         try:
             if mkvmerge:
                 try:
@@ -1815,6 +1880,9 @@ class QueueMixin:
         except RuntimeError as e:
             self.log(str(e))
             return "Failed", 1
+        finally:
+            if not item.get("pause_req"):  # a pause keeps the record for resume
+                item.pop("step_tmps", None)
         if item.get("site_compare"):
             verdict = self._site_changed_resolve(iid, item, st.info, st.final, new_final, st.work, st.r["name"])
             if not isinstance(verdict, str):
