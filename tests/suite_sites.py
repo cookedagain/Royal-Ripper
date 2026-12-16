@@ -192,6 +192,37 @@ class SbsLdJsonTests(unittest.TestCase):
         self.assertNotIn("https://catalogue.pr.sbsod.com/tv-programs/chan-1", calls)
 
 
+class SbsLeavingTests(unittest.TestCase):
+    """sbs_leaving: the catalogue read that gives a watch check each episode's
+    availability end - the only place SBS publishes per-episode leaving dates
+    (the ld+json route sbs_episodes reads doesn't carry them)."""
+
+    def test_the_catalogue_gives_each_episode_its_leaving_date(self):
+        def fake_api(url, headers=None, timeout=15):
+            if "content-search" in url:
+                return {"items": [{"slug": "the-dry", "id": "UUID1", "entityType": "TV_SERIES"},
+                                   {"slug": "other-show", "id": "UUID9", "entityType": "TV_SERIES"}]}
+            if "tv-series/UUID1" in url:
+                return {"seasons": [{"episodes": [
+                    {"mpxMediaID": "111222333444", "availability": {"start": "2026-01-01T00:00:00Z",
+                                                                    "end": "2026-12-20T00:00:00Z"}},
+                    {"mpxMediaID": "222222333444"},  # the site hasn't dated this one
+                    {"title": "No id", "availability": {"end": "2026-12-19T00:00:00Z"}},
+                    {"mpxMediaID": "not-an-id", "availability": {"end": "2026-12-18T00:00:00Z"}}]}]}
+            return {}  # the other shapes hold nothing for this show
+        saved = ripper.sites._api_json
+        self.addCleanup(setattr, ripper.sites, "_api_json", saved)
+        ripper.sites._api_json = fake_api
+        self.assertEqual(ripper.sites.sbs_leaving("tv-series", "the-dry"),
+                         {"111222333444": "2026-12-20T00:00:00Z"})
+        ripper.sites._api_json = lambda url, headers=None, timeout=15: {"items": []}
+        self.assertEqual(ripper.sites.sbs_leaving("tv-series", "the-dry"), {})  # the catalogue doesn't know it
+        def dead(url, headers=None, timeout=15):
+            raise urllib.error.URLError("no connection")
+        ripper.sites._api_json = dead
+        self.assertEqual(ripper.sites.sbs_leaving("tv-series", "the-dry"), {})  # a failed read: unlisted
+
+
 class SevenRenditionsTests(unittest.TestCase):
     def behaviour_url(self, behaviour):
         return ("https://manifest.prod.boltdns.net/dash/live-baseurl/bccenc/x/manifest.mpd"

@@ -2309,5 +2309,104 @@ it and which watch show it came from, and the app can act on it:
   import fixed); kwarg sweep OK (65 module functions); GUI smoke == all good on
   both.
 
+## 2026-12-16 — 1.4.1 QoL task 2 rework: the leaving-soon view reads the services' own listings (branch qol-1.4.1)
+
+Owner rework of the task-2 view: the data source is the services' own episode
+listings, not the download history - "which of this show's episodes is the site
+about to drop that I haven't got yet" can only be answered while a watch check is
+looking at the show anyway. The v1 history view is gone. What each service
+actually publishes, probed live this session (probes in logs\rel141\
+_leaving_probe*.py, raw answers in _leaving_findings*.json):
+
+- TVNZ+ (catalogue field ed_dt) and ThreeNow (expiryDate): both already flow into
+  the NZ resolve info as expiry_date and are seen by expiry_of at _recipe_prepare
+  (the "Available until" log line proved it) - zero extra network calls; the date
+  just had nowhere to go before. Now it lands in the watch entry.
+- SBS: the series-shaped catalogue endpoints (catalogue.pr.sbsod.com/tv-series|
+  news-series/<uuid>) carry per-episode availability {start, end} + mpxMediaID
+  (verified: Insight = 576 dated episodes); the tv-programs base returns only the
+  show entity. New sbs_leaving(kind, slug, log) in ripper/sites.py does one
+  content-search lookup + one catalogue read per SBS watch check (not per
+  episode), series shapes first with every matching entity taking a turn under
+  its own base, and returns {mpxMediaID: ISO end text}.
+- Skipped, with the reason on record: ABC iView (show page and /v3/shows/...
+  carry no dates; only the singular /v3/video/<id> has expireDate and the bulk
+  /v3/videos?ids= form 404s - dating a season would cost one fetch per episode);
+  7plus (the expiresOn phrases are static decoration - a January episode still
+  said "Available for 6 weeks" and still played 337 days later); 10 (only
+  per-episode pages carry an expires field, season pages none - too many
+  fetches); 9Now (no availability field anywhere).
+
+The app side, all in ripper/gui/queue.py + ripper/gui/library.py:
+
+- Each watch entry gains w["leaving"]: records {aid, url, title, expires} saved
+  with the watch list. The harvest sits in _recipe_prepare where the child's
+  details are known: expiry_of(st.info) first (NZ: ed_dt/expiryDate), else the
+  show's _leaving_map[(watch name)][exact child url] (SBS), then a record goes to
+  the UI thread via self.ui -> _watch_leaving. The harvest runs before the
+  archive-skip return, so an already-downloaded child still records its date.
+- _sbs_leaving_map (one call per SBS show expansion, before _only_new so
+  history-skipped children are dated too): collects the /ondemand/video/<10-14
+  digit> ids from the child urls, calls sbs_leaving once, converts ISO ->
+  epoch via expiry_of({"availability_end": t}), keys the map by the exact child
+  url and keeps only dates inside the setting's window. A failed read is logged
+  and the show simply stays unlisted.
+- _watch_leaving(name, records) merges by aid (a re-check refreshes a date),
+  drops records whose day has passed or that carry no real date, sorts soonest
+  first, saves the watch list and refills the tab.
+- Watch tab: a "Leaving soon" panel under the watch list - columns Show /
+  Episode / Service / Leaves, rows sorted soonest first, listing only episodes
+  inside the window whose aid is NOT in archive.txt (leave_text renders "Fri 26
+  Dec - in 3 days" on calendar-day arithmetic: today, tomorrow, gone). "Get them
+  now" queues the selected rows or all of them, skipping anything already in the
+  archive or already Queued/Working, with the show's own watch options
+  (archive=True, playlist=True, watch=name, match=...), label "Watch: <name>".
+- The watch row's badge now counts that show's not-yet-downloaded episodes
+  leaving inside the window (from w["leaving"] + the archive filter), replacing
+  the history-derived badge; the plural wording (leave_badge) is unchanged.
+- Removed with the history view: the History tab's "Leaving soon" checkbutton
+  and its Get-them-now (History returns to plain newest-first; the fifth "Leaves"
+  column stays, filled from entry["expires"] as before). Kept: the expiring_days
+  setting and its Settings > General row, and the failed-row warning, now built
+  by library.leaving_note(expires, days) (same window, behaviour-tested).
+- New library helpers beside expiring_soon/days_setting: archive_set() (the
+  archive ids in one read), leave_text / leaving_day (the column's text),
+  leaving_note (the failed-row tail), service_label (SOURCE_TAGS first name,
+  with a www-stripped NZ fallback dict -> TVNZ+ / ThreeNow).
+
+Tests: LeavingSoonTests rebuilt in tests/suite_queue.py (17 tests, behaviour
+not source-pins, saved fixtures only - no live network): days_setting fallbacks;
+expiring_soon's window edges and ordering; _finished_file keeps recording both
+keys; the History tab's Leaves cell (blank when the site never said); the merge
+rules of _watch_leaving (replace by aid, prune the passed, junk out, every merge
+saved); the list's archive/no-date/window filters, soonest-first order, count
+and button state; Get them now queueing only the missing ones with the show's
+watch options (selected-rows mode included, and the nothing-to-queue log line);
+the badge counting only unarchived leaving episodes and stacking with the
+next-airs note; leave_text's calendar-day wording; service_label across all
+seven services; the setting surviving a 1.4.0 file and a setup-zip round trip;
+leaving_note's window edges; _sbs_leaving_map against a fake sbs_leaving (one
+call, window filter, quiet when there's nothing to read, failure logged); and
+three _recipe_prepare harness tests: a TVNZ child records its date from the
+resolve details (nz_resolve faked) - including one already in the archive, which
+still records; an SBS child takes its date from the pre-seeded map; the SBS show
+expansion fetches the catalogue once per check (and a plain queue fetches
+nothing). Harness lessons worth keeping: a watch entry reused across app
+instances carries its records with it (use a fresh dict for the nothing-recorded
+assertion), the SBS ids must be 10-14 digits or the url-keyed map builds empty,
+and _recipe_app needs stop_flag plus a _fill_watch stub because _watch_leaving
+refills the tab. SbsLeavingTests added to tests/suite_sites.py beside the other
+SBS tests (fixture _api_json: the dated episode kept, the undated one out, an
+mpxMediaID that isn't 10-14 digits out, the unknown show and a dead API both
+return {}). The GUI smoke gained a "the Watch tab carries the leaving-soon
+list" check (headings + disabled button while the list is empty). The old
+source-pin test_the_failed_row_warns_inside_the_setting_window is now a
+behaviour test of leaving_note.
+
+Gates, all green: full suite 579 tests OK on 3.14.6 AND 3.12.10 (570 - 9 v1
+tests + 18, run sequentially, ~211 s each); pyflakes clean on both over
+royalripper.py, the touched ripper modules, the two suites and the smoke script;
+kwarg sweep OK (65 module functions); GUI smoke == all good on both.
+
 
 

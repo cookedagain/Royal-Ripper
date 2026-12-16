@@ -58,11 +58,15 @@ Every release tells its own story in a "New in ..." section below, newest first 
 
 ## New in 1.4.1
 
-- **Leaving soon.** The History tab can show just the episodes a site drops within the next few
-  days (how many days is yours to set in Settings > General), with a "Get them now" button that
-  queues fresh copies before they go - and a watched show's row notes when its downloads are
-  leaving. Episodes keep the leaving date the site states when they're downloaded; older history
-  entries don't carry one and simply stay out of the list.
+- **Leaving soon.** The Watch tab now lists each watched show's episodes that the service says
+  it's about to drop - the ones you haven't downloaded yet, soonest first - with a "Get them
+  now" button that queues them the way the show's own watch check would (the selected rows, or
+  all of them). How far ahead the list looks is yours to set in Settings > General. TVNZ+ and
+  ThreeNow publish each episode's leaving date in the details the app reads anyway, and SBS
+  shows get one extra catalogue read per check; services that don't say when episodes leave
+  (ABC iView, 7plus, 10, 9Now) simply never appear in the list. Downloads still keep the
+  leaving date the site states for the History tab's Leaves column, and a downloaded episode
+  stays out of the list even when its date is still ahead.
 
 - **Plain file naming.** The folder-layout naming option is now called "Show / Season folders"
   (the folders themselves are unchanged), and the XML .nfo option is retired - settings that

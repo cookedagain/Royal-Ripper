@@ -2024,12 +2024,14 @@ class _Recorder:
 
 
 class LeavingSoonTests(unittest.TestCase):
-    """The leaving-soon view (1.4.1 task 2): a finished download records when the
-    site drops it (from the site's own details, when it says) and which watch show
-    it came from; the History tab can list just the episodes leaving within the
-    setting's days (soonest first) and queue them again with Get them now; a watch
-    row notes when its show's downloads are leaving. Pre-1.4.1 entries carry no
-    leaving date and are simply never listed."""
+    """The leaving-soon view (1.4.1 task 2), built on the services' own episode
+    listings: the watch checks record what each show's service says about its
+    episodes' leaving dates - TVNZ+ and ThreeNow from the episode details the app
+    resolves anyway, SBS from one catalogue read per check - and the Watch tab lists
+    the ones that leave within the setting's days and aren't downloaded yet (soonest
+    first), with a Get them now button that queues them the way the watch check
+    would. A show the site gives no dates for simply never appears. Downloads still
+    record their leaving date for the History tab's Leaves column."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="leavingsoon-")
@@ -2042,24 +2044,54 @@ class LeavingSoonTests(unittest.TestCase):
         for o, a in targets:
             setattr(o, a, value)
 
-    def _app(self, history=(), watch=()):
+    def _archive(self, lines=()):
+        """A live archive.txt for the downloaded-already checks."""
+        p = os.path.join(self.tmp, "archive.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in lines))
+        self._patch("ARCHIVE_FILE", p)
+
+    def _app(self, watch=(), history=()):
         """A windowless App carrying the leaving-soon machinery, with fake trees."""
         logs = []
         app = SimpleNamespace(history=list(history), watch=list(watch), logs=logs, log=logs.append,
-                              ui=lambda f: f(), queued=[],
+                              ui=lambda f: f(), queued=[], items={},
                               v={"expiring_days": SimpleNamespace(get=lambda: "7")})
-        app.soon = {"on": False}
-        app.h_tree, app.w_tree = _FakeTree(), _FakeTree()
+        app.saved_watch = []
+        self._archive()
+        self._patch("save_watch", lambda items: app.saved_watch.append(json.loads(json.dumps(items))))
+        app.h_tree, app.w_tree, app.l_tree = _FakeTree(), _FakeTree(), _FakeTree()
         app.h_term = SimpleNamespace(get=lambda: "")
-        app.h_soon = SimpleNamespace(get=lambda: app.soon["on"])
-        app.h_count = _Recorder()
-        app.h_states = []
-        app.h_get_soon = SimpleNamespace(state=lambda states: app.h_states.extend(states))
-        app._enqueue = lambda url, o, label=None, extra=None: app.queued.append(url)
+        app.h_count, app.l_count = _Recorder(), _Recorder()
+        app.l_states = []
+        app.l_get = SimpleNamespace(state=lambda states: app.l_states.extend(states))
+        app._enqueue = lambda url, o, label=None, extra=None: app.queued.append((url, o))
         app.opts = lambda: {"outdir": self.tmp}
         app._summary = lambda: None
-        app.tabs = SimpleNamespace(select=lambda i: None)
-        for m in ("_fill_history", "_fill_watch", "_get_expiring", "_finished_file"):
+        for m in ("_fill_history", "_fill_watch", "_fill_leaving", "_get_leaving",
+                  "_watch_leaving", "_finished_file"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    @staticmethod
+    def _st():
+        st = SimpleNamespace()
+        st.status = lambda *a, **k: None
+        return st
+
+    def _recipe_app(self, out, watch=(), archive_lines=()):
+        """An app that can run _recipe_prepare against a canned yt-dlp answer."""
+        self._archive(archive_lines)
+        logs = []
+        app = SimpleNamespace(q=SimpleNamespace(put=lambda *a: None), ui=lambda f: f(),
+                              watch=list(watch), _leaving_map={}, stop_flag=False)
+        app.logs = logs
+        app.log = logs.append
+        app._capture = lambda args, cwd=None: (0, out, "")
+        app._only_new = lambda urls, o: (urls, 0)
+        app._queue_after = lambda iid, urls: app.logs.append("expanded %d" % len(urls))
+        app._fill_watch = lambda: None  # the real one needs the watch tab's trees
+        for m in ("_recipe_prepare", "_sbs_leaving_map", "_watch_leaving"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 
@@ -2107,65 +2139,122 @@ class LeavingSoonTests(unittest.TestCase):
         self.assertNotIn("expires", saved[1])  # no date from the site: none is recorded
         self.assertNotIn("watch", saved[1])    # a plain queue download: no watch show either
 
-    def test_the_leaving_soon_view_lists_soonest_first_and_arms_the_button(self):
+    def test_the_history_tab_still_shows_when_an_episode_leaves(self):
         now = time.time()
-        h = [{"url": "late", "title": "Late", "expires": now + 5 * 86400},
-             {"url": "soon", "title": "Soon", "expires": now + 3600},
-             {"url": "gone", "title": "Gone", "expires": now - 3600},
-             {"url": "old", "title": "Old"}]
+        h = [{"url": "u1", "title": "A", "site": "SBS On Demand", "expires": now + 3600},
+             {"url": "u2", "title": "B", "site": "10"}]
         app = self._app(history=h)
         app._fill_history()
-        self.assertEqual(app.h_count.value, "4 download(s)")  # the plain view: everything, newest first
-        self.assertEqual([r[1][1] for r in app.h_tree.rows], ["Old", "Gone", "Soon", "Late"])
-        self.assertEqual(app.h_states, ["disabled"])  # the button waits for the view
-        app.soon["on"] = True
-        app._fill_history()
-        self.assertEqual([r[1][1] for r in app.h_tree.rows], ["Soon", "Late"])  # soonest first
-        self.assertEqual(app.h_count.value, "2 leaving soon")
-        self.assertEqual(app.h_states, ["disabled", "!disabled"])
+        self.assertEqual(app.h_count.value, "2 download(s)")  # newest first, everything
+        self.assertEqual(app.h_tree.rows[0][1][4], "")  # no date from the site: blank, still listed
+        self.assertEqual(app.h_tree.rows[1][1][4], ripper.library.leaving_day(now + 3600))
 
-    def test_get_them_now_queues_what_the_list_shows(self):
+    def test_a_watch_check_merges_what_it_learned_about_leaving_episodes(self):
+        w = {"url": "https://www.tvnz.co.nz/shows/x", "name": "X", "last": "never", "got": 0}
+        app = self._app(watch=[w])
         now = time.time()
-        h = [{"url": "u1", "title": "A", "expires": now + 3600},
-             {"url": "u2", "title": "B", "expires": now + 2 * 86400},
-             {"url": "u3", "title": "C", "expires": now - 3600}]
-        app = self._app(history=h)
-        app.soon["on"] = True
-        app._fill_history()
-        app._get_expiring()
-        self.assertEqual(app.queued, ["u1", "u2"])  # the list's rows, soonest first
-        self.assertEqual(app.logs, ["Get them now: queued 2 episode(s) the site drops soon."])
-        empty = self._app(history=h)  # nothing shown: it says so instead of queueing nothing
-        empty.soon["on"] = True
-        popped = []
-        self._patch("messagebox", SimpleNamespace(showinfo=lambda *a, **k: popped.append(a)))
-        empty._get_expiring()
-        self.assertEqual(len(popped), 1)
-        self.assertEqual(empty.queued, [])
-        term = self._app(history=h)  # a search filters the list, and Get them now follows it
-        term.soon["on"] = True
-        term.h_term = SimpleNamespace(get=lambda: "b")
-        term._fill_history()
-        term._get_expiring()
-        self.assertEqual(term.queued, ["u2"])
+        app._watch_leaving("X", [{"aid": "tvnz v1", "url": "u1", "title": "Ep 1", "expires": now + 3600},
+                                 {"aid": "tvnz v2", "url": "u2", "title": "Ep 2", "expires": now + 2 * 86400},
+                                 {"aid": "tvnz v3", "url": "u3", "title": "Ep 3", "expires": now - 3600}])
+        self.assertEqual([r["aid"] for r in w["leaving"]], ["tvnz v1", "tvnz v2"])  # soonest first, gone dropped
+        app._watch_leaving("X", [{"aid": "tvnz v1", "url": "u1", "title": "Ep 1", "expires": now + 5 * 86400},
+                                 {"aid": "tvnz v4", "url": "u4", "title": "Ep 4", "expires": now + 3600}])
+        self.assertEqual([r["aid"] for r in w["leaving"]], ["tvnz v4", "tvnz v2", "tvnz v1"])
+        self.assertEqual(w["leaving"][2]["expires"], now + 5 * 86400)  # the re-check refreshed the date
+        app._watch_leaving("Other", [{"aid": "t v9", "url": "u9", "title": "E", "expires": now + 3600}])
+        self.assertEqual(len(app.saved_watch), 3)  # every merge is saved
+        self.assertEqual([r["aid"] for r in w["leaving"]], ["tvnz v4", "tvnz v2", "tvnz v1"])
+        junk = self._app(watch=[{"url": "https://www.tvnz.co.nz/shows/x", "name": "X",
+                                 "last": "never", "got": 0}])
+        junk._watch_leaving("X", [{"aid": "", "expires": now + 3600}, "nope", {"aid": "v", "expires": "soon"}])
+        self.assertEqual(junk.watch[0].get("leaving"), [])  # a record without a real date never lands
 
-    def test_a_watch_row_notes_when_its_downloads_are_leaving(self):
+    def test_the_leaving_soon_view_lists_what_hasnt_been_downloaded_soonest_first(self):
         now = time.time()
-        h = [{"url": "a", "watch": "Show", "expires": now + 3600},
-             {"url": "b", "watch": "Show", "expires": now + 2 * 86400},
-             {"url": "c", "expires": now + 3600},                   # a plain download: no badge anywhere
-             {"url": "d", "watch": "Other", "expires": now + 3600},
-             {"url": "e", "watch": "Show", "expires": now - 3600}]  # already gone: not counted
-        app = self._app(history=h, watch=[{"url": "https://s/x", "name": "Show", "last": "2026-12-10 09:00"},
-                                          {"url": "https://s/y", "name": "Quiet", "last": "never"}])
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "last": "never", "got": 0,
+              "leaving": [{"aid": "sbs 111", "url": "https://www.sbs.com.au/ondemand/video/111",
+                           "title": "S1 E1 - Soon", "expires": now + 3600},
+                          {"aid": "sbs 444", "url": "https://www.sbs.com.au/ondemand/video/444",
+                           "title": "S1 E2 - Got it", "expires": now + 2 * 86400},
+                          {"aid": "sbs 222", "url": "https://www.sbs.com.au/ondemand/video/222",
+                           "title": "S1 E3 - Later", "expires": now + 7 * 86400},
+                          {"aid": "sbs 333", "url": "https://www.sbs.com.au/ondemand/video/333",
+                           "title": "S1 E4 - Far off", "expires": now + 20 * 86400},
+                          {"aid": "sbs 555", "url": "https://www.sbs.com.au/ondemand/video/555",
+                           "title": "S1 E5 - Already gone", "expires": now - 3600},
+                          {"aid": "sbs 666", "url": "https://www.sbs.com.au/ondemand/video/666",
+                           "title": "S1 E6 - No date from the site"}]}]
+        app = self._app(watch=w)
+        self._archive(["sbs 444"])  # one of the episodes is already on the drive
+        app._fill_leaving()
+        # in the window, not downloaded: listed; the rest (archive, far off, gone,
+        # no date) never make the list
+        self.assertEqual([r[1][1] for r in app.l_tree.rows], ["S1 E1 - Soon", "S1 E3 - Later"])
+        self.assertEqual(app.l_count.value, "2 leaving soon")
+        self.assertEqual(app.l_states, ["!disabled"])
+        first = app.l_tree.rows[0][1]
+        self.assertEqual(first[0], "The Dry")
+        self.assertEqual(first[2], "SBS On Demand")
+        self.assertEqual(first[3], ripper.library.leave_text(now + 3600))
+        self.assertEqual(app.l_rows[0][1], "The Dry")
+
+    def test_get_them_now_queues_only_the_missing_ones_the_show_way(self):
+        now = time.time()
+        leaving = [{"aid": "sbs 111", "url": "https://www.sbs.com.au/ondemand/video/111",
+                    "title": "S1 E1", "expires": now + 3600},
+                   {"aid": "sbs 222", "url": "https://www.sbs.com.au/ondemand/video/222",
+                    "title": "S1 E2", "expires": now + 2 * 86400},
+                   {"aid": "sbs 333", "url": "https://www.sbs.com.au/ondemand/video/333",
+                    "title": "S1 E3", "expires": now + 3 * 86400}]
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "match": "S1 ", "last": "never", "got": 0, "leaving": leaving}]
+        app = self._app(watch=w)
+        self._archive(["sbs 222"])
+        app.items = {"i9": {"url": "https://www.sbs.com.au/ondemand/video/333", "status": "Queued"}}
+        app._fill_leaving()
+        app._get_leaving()
+        self.assertEqual([u for u, _o in app.queued],
+                         ["https://www.sbs.com.au/ondemand/video/111"])  # 222 is in the archive, 333 already queued
+        url, o = app.queued[0]
+        self.assertEqual(o["watch"], "The Dry")
+        self.assertEqual(o["match"], "S1 ")  # the show's own watch options
+        self.assertTrue(o["archive"] and o["playlist"])
+        self.assertEqual(app.logs, ["Get them now: queued 1 episode(s) the site drops soon."])
+        picked = self._app(watch=w)  # a selection queues just those rows (after the archive check)
+        picked.items = {}
+        picked._fill_leaving()
+        picked.l_tree = SimpleNamespace(selection=lambda: ["0", "2"])
+        picked._get_leaving()
+        self.assertEqual([u for u, _o in picked.queued],
+                         ["https://www.sbs.com.au/ondemand/video/111",
+                          "https://www.sbs.com.au/ondemand/video/333"])
+        allgot = self._app(watch=w)  # everything already had: it says so instead of queueing nothing
+        allgot._fill_leaving()
+        self._archive(["sbs 111", "sbs 222", "sbs 333"])
+        allgot._get_leaving()
+        self.assertEqual(allgot.queued, [])
+        self.assertEqual(allgot.logs[-1],
+                         "Get them now: nothing to queue - they're downloaded or already in the queue.")
+
+    def test_a_watch_row_notes_its_own_leaving_episodes(self):
+        now = time.time()
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "last": "2026-12-10 09:00", "got": 0,
+              "leaving": [{"aid": "sbs 111", "url": "u1", "title": "E1", "expires": now + 3600},
+                          {"aid": "sbs 222", "url": "u2", "title": "E2", "expires": now + 3600},
+                          {"aid": "sbs 333", "url": "u3", "title": "E3", "expires": now - 3600}]},
+             {"url": "https://www.tvnz.co.nz/shows/q", "name": "Quiet", "last": "never", "got": 0}]
+        app = self._app(watch=w)
+        self._archive(["sbs 222"])
         app._fill_watch()
         last0 = app.w_tree.rows[0][1][3]
         self.assertTrue(last0.startswith("2026-12-10 09:00"))
-        self.assertTrue(last0.endswith(" - 2 leave soon"))
-        self.assertNotIn("soon", app.w_tree.rows[1][1][3])  # nothing of Quiet's is leaving
-        both = self._app(history=[{"url": "q", "watch": "Both", "expires": now + 3600}],
-                         watch=[{"url": "https://s/z", "name": "Both", "last": "never",
-                                 "expect_air": {"date": "2027-01-02"}}])
+        self.assertTrue(last0.endswith(" - 1 leaves soon"))  # only the one still to grab counts
+        self.assertNotIn("soon", app.w_tree.rows[1][1][3])   # nothing of Quiet's is leaving
+        both = self._app(watch=[{"url": "https://s/z", "name": "Both", "last": "never", "got": 0,
+                                 "expect_air": {"date": "2027-01-02"},
+                                 "leaving": [{"aid": "x 1", "url": "u", "title": "E", "expires": now + 3600}]}])
         both._fill_watch()
         self.assertEqual(both.w_tree.rows[0][1][3], "never - next airs Sat 02 Jan - 1 leaves soon")
 
@@ -2174,6 +2263,27 @@ class LeavingSoonTests(unittest.TestCase):
         self.assertEqual(lb(0), "")
         self.assertEqual(lb(1), " - 1 leaves soon")
         self.assertEqual(lb(2), " - 2 leave soon")
+
+    def test_the_leaving_column_reads_plainly(self):
+        lt = ripper.library.leave_text
+        day = time.mktime(time.strptime("2026-12-16 10:00", "%Y-%m-%d %H:%M"))
+        lbl = lambda t: time.strftime("%a %d %b", time.localtime(t))
+        self.assertEqual(lt(day + 3 * 86400, now=day), "%s - in 3 days" % lbl(day + 3 * 86400))
+        self.assertEqual(lt(day + 2 * 3600, now=day), "%s - today" % lbl(day + 2 * 3600))
+        self.assertEqual(lt(day + 26 * 3600, now=day),
+                         "%s - tomorrow" % lbl(day + 26 * 3600))  # the day after, whatever the clock
+        self.assertEqual(lt(day - 3600, now=day), "%s - today" % lbl(day - 3600))  # earlier today: still here
+        self.assertEqual(lt(day - 26 * 3600, now=day), "%s - gone" % lbl(day - 26 * 3600))
+
+    def test_the_service_column_names_the_service(self):
+        sl = ripper.library.service_label
+        self.assertEqual(sl("https://www.sbs.com.au/ondemand/video/123"), "SBS On Demand")
+        self.assertEqual(sl("https://iview.abc.net.au/video/CH123"), "ABC iView")
+        self.assertEqual(sl("https://10.com.au/neighbours/season-42"), "10")
+        self.assertEqual(sl("https://7plus.com.au/HAAW?episode-id=HAAW39-702"), "7plus")
+        self.assertEqual(sl("https://www.9now.com.au/the-block/season-22/episode-50"), "9Now")
+        self.assertEqual(sl("https://www.tvnz.co.nz/shows/x"), "TVNZ+")
+        self.assertEqual(sl("https://www.threenow.co.nz/shows/the-blame"), "ThreeNow")
 
     def test_the_setting_survives_a_140_settings_file_and_the_setup_zip(self):
         self.assertEqual(ripper.paths.DEFAULTS["expiring_days"], "7")
@@ -2192,8 +2302,133 @@ class LeavingSoonTests(unittest.TestCase):
         self.assertEqual(ripper.paths.load_settings()["expiring_days"], "9")  # it travels in the setup zip
 
     def test_the_failed_row_warns_inside_the_setting_window(self):
-        src = _rr_src()
-        self.assertIn('days_setting(item["opts"].get("expiring_days")) * 86400', src)
+        ln = ripper.library.leaving_note
+        now = 1800000000
+        self.assertEqual(ln(now + 3600, "7", now=now),
+                         " (leaves %s)" % ripper.library.leaving_day(now + 3600))
+        self.assertEqual(ln(now + 7 * 86400, "7", now=now), "")   # the window's edge is outside the warning
+        self.assertEqual(ln(now + 8 * 86400, "7", now=now), "")
+        self.assertEqual(ln(now + 3600, "0", now=now), "")        # 0 = never warns
+        self.assertEqual(ln(now + 3600, "junk", now=now), ln(now + 3600, "7", now=now))
+        self.assertEqual(ln("tomorrow", "7", now=now), "")        # not a date: no warning
+        self.assertEqual(ln(None, "7", now=now), "")
+        self.assertEqual(ln(True, "7", now=now), "")
+
+    def test_the_sbs_check_learns_the_leaving_dates_from_the_catalogue(self):
+        now = time.time()
+        calls = []
+
+        def fake_leaving(kind, slug, log=None):
+            calls.append((kind, slug))
+            return {"1112223334444": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3 * 86400)),
+                    "2222223334444": "2030-01-01T00:00:00Z"}  # beyond the window: not collected
+
+        self._patch("sbs_leaving", fake_leaving)
+        logs = []
+        app = SimpleNamespace(logs=logs, _leaving_map={})
+        app.log = logs.append
+        app._sbs_leaving_map = rr.App._sbs_leaving_map.__get__(app)
+        app._sbs_leaving_map("The Dry", "https://www.sbs.com.au/ondemand/tv-series/the-dry",
+                             ["https://www.sbs.com.au/ondemand/video/1112223334444",
+                              "https://www.sbs.com.au/ondemand/video/8882223334444"],
+                             {"expiring_days": "7"})
+        self.assertEqual(calls, [("tv-series", "the-dry")])  # one search and one catalogue read
+        self.assertEqual(list(app._leaving_map["The Dry"]),
+                         ["https://www.sbs.com.au/ondemand/video/1112223334444"])
+        quiet = SimpleNamespace(logs=[])
+        quiet.log = quiet.logs.append
+        quiet._sbs_leaving_map = rr.App._sbs_leaving_map.__get__(quiet)
+        quiet._sbs_leaving_map("X", "https://www.sbs.com.au/ondemand/video/1112223334444", [], {"expiring_days": "7"})
+        self.assertEqual(quiet.logs, [])  # not a show page (or no video addresses): no read at all
+        broken = SimpleNamespace(logs=[], _leaving_map={})
+        broken.log = broken.logs.append
+        broken._sbs_leaving_map = rr.App._sbs_leaving_map.__get__(broken)
+        self._patch("sbs_leaving", lambda kind, slug, log=None: (_ for _ in ()).throw(OSError("down")))
+        broken._sbs_leaving_map("X", "https://www.sbs.com.au/ondemand/tv-series/the-dry",
+                                ["https://www.sbs.com.au/ondemand/video/1112223334444"], {"expiring_days": "7"})
+        self.assertTrue(any("leaving dates" in l for l in broken.logs))
+        self.assertNotIn("X", broken._leaving_map)  # a failed read leaves the show simply unlisted
+
+    def test_a_watch_child_records_its_leaving_date_when_it_is_processed(self):
+        now = time.time()
+        details = {"id": "ep-1", "title": "The Blame S01E01", "extractor_key": "TVNZ",
+                   "webpage_url": "https://www.tvnz.co.nz/player/tvepisode/ep-1",
+                   "expiry_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 2 * 86400))}
+        w = [{"url": "https://www.tvnz.co.nz/shows/the-blame", "name": "The Blame", "last": "never", "got": 0}]
+        self._patch("nz_resolve", lambda site, url, log=None: {"fname": "The Blame S01E01.mp4",
+                                                               "info": details})
+        app = self._recipe_app("", watch=w)
+        o = dict(ripper.paths.DEFAULTS, outdir=self.tmp, archive=True, watch="The Blame", onlynew=False)
+        item = {"url": details["webpage_url"], "opts": o}
+        res = app._recipe_prepare("yt-dlp", "i1", item, ("tvnz.co.nz", {"name": "TVNZ+"}), None, self._st())
+        self.assertIsNone(res)  # it went on to download
+        self.assertEqual(item["expires"], ripper.library.expiry_of({"expiry_date": details["expiry_date"]}))
+        self.assertEqual([r["aid"] for r in w[0]["leaving"]], ["tvnz ep-1"])
+        rec = w[0]["leaving"][0]
+        self.assertEqual(rec["url"], details["webpage_url"])
+        self.assertEqual(rec["title"], "The Blame S01E01")
+        self.assertEqual(rec["expires"], item["expires"])
+        archived = self._recipe_app("", watch=w, archive_lines=["tvnz ep-1"])
+        item2 = {"url": details["webpage_url"], "opts": dict(o)}
+        res = archived._recipe_prepare("yt-dlp", "i1", item2, ("tvnz.co.nz", {"name": "TVNZ+"}),
+                                       None, self._st())
+        self.assertEqual(res, ("Done", 0, "Skipped (archive)"))
+        self.assertEqual([r["aid"] for r in w[0]["leaving"]], ["tvnz ep-1"])  # recorded all the same
+
+    def test_an_sbs_child_takes_its_leaving_date_from_the_catalogue_read(self):
+        now = time.time()
+        details = {"id": "777", "title": "The Dry S01E01", "extractor_key": "SBS",
+                   "webpage_url": "https://www.sbs.com.au/ondemand/video/777"}
+        out = "The Dry S01E01.mp4\n" + json.dumps(details) + "\n"
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "last": "never", "got": 0}]
+        app = self._recipe_app(out, watch=w)
+        exp = now + 2 * 86400
+        app._leaving_map = {"The Dry": {details["webpage_url"]: exp}}
+        o = dict(ripper.paths.DEFAULTS, outdir=self.tmp, archive=True, watch="The Dry", onlynew=False)
+        item = {"url": details["webpage_url"], "opts": o}
+        app._recipe_prepare("yt-dlp", "i1", item, ("sbs.com.au", {"name": "SBS On Demand"}), None, self._st())
+        self.assertEqual(item["expires"], exp)  # the failed-row warning sees it too
+        self.assertEqual(w[0]["leaving"][0]["expires"], exp)
+        self.assertEqual(w[0]["leaving"][0]["aid"], "sbs 777")
+        w2 = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+               "last": "never", "got": 0}]
+        no_date = self._recipe_app(out, watch=w2)  # nothing from the site or the map: nothing recorded
+        nd = dict(ripper.paths.DEFAULTS, outdir=self.tmp, archive=False, watch="The Dry")
+        no_date._recipe_prepare("yt-dlp", "i1", {"url": details["webpage_url"], "opts": nd},
+                                ("sbs.com.au", {"name": "SBS On Demand"}), None, self._st())
+        self.assertEqual(w2[0].get("leaving"), None)
+
+    def test_the_sbs_show_expansion_fetches_the_leaving_dates_once(self):
+        now = time.time()
+        eps = [{"webpage_url": "https://www.sbs.com.au/ondemand/video/1112223334444", "title": "S1 E1"},
+               {"webpage_url": "https://www.sbs.com.au/ondemand/video/8882223334444", "title": "S1 E2"}]
+        out = "".join("The Dry %s.mp4\n%s\n" % (e["title"], json.dumps(e)) for e in eps)
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "last": "never", "got": 0}]
+        app = self._recipe_app(out, watch=w)
+        calls = []
+
+        def fake_leaving(kind, slug, log=None):
+            calls.append((kind, slug))
+            return {"1112223334444": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3 * 86400))}
+
+        self._patch("sbs_leaving", fake_leaving)
+        o = dict(ripper.paths.DEFAULTS, outdir=self.tmp, archive=True, watch="The Dry",
+                 onlynew=False, playlist=True)
+        res = app._recipe_prepare("yt-dlp", "i1",
+                                  {"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "opts": o},
+                                  ("sbs.com.au", {"name": "SBS On Demand"}), None, self._st())
+        self.assertEqual(res, ("Done", 0, "Queued 2 episodes"))
+        self.assertEqual(calls, [("tv-series", "the-dry")])  # one read per check, not per episode
+        self.assertEqual(list(app._leaving_map["The Dry"]),
+                         ["https://www.sbs.com.au/ondemand/video/1112223334444"])
+        plain = self._recipe_app(out)  # a plain queue of the same page reads nothing extra
+        po = dict(ripper.paths.DEFAULTS, outdir=self.tmp, playlist=True)
+        plain._recipe_prepare("yt-dlp", "i1",
+                              {"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "opts": po},
+                              ("sbs.com.au", {"name": "SBS On Demand"}), None, self._st())
+        self.assertEqual(calls, [("tv-series", "the-dry")])
 
 
 class RunRecipeCharacterisationTests(unittest.TestCase):

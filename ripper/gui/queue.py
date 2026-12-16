@@ -23,14 +23,19 @@ import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
                            AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
-from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, probe_media,
-                            save_thumbnail, show_season_move, show_season_rel, unseen_episodes, write_nfo)
+from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
+                            leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
+                            unseen_episodes, write_nfo)
 from ripper.logs import friendly_error, mask_args, scrub
 from ripper.net import canonical_site, cert_hint, host_matches, proxy_for, tls_args, url_host
 from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
 from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE, SHOW_SEASON, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
 from ripper.plugins import plugin_args
-from ripper.sites import BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback, WORK_DIR, drop_login_configs, find_feed, firefox_site, is_audio_page, login_site, recipe_for, saved_login_usable, signin_browser, ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons, ten_show_slug
+from ripper.sites import (BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback,
+                          SBS_SHOW, WORK_DIR, drop_login_configs, find_feed, firefox_site, is_audio_page,
+                          login_site, recipe_for, saved_login_usable, sbs_leaving, signin_browser,
+                          ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons,
+                          ten_show_slug)
 from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, tool_path, tool_version
 from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs, fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args, nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached, widevine_keys_patient
 class QueueMixin:
@@ -628,11 +633,11 @@ class QueueMixin:
                 why = label or friendly_error(self.item_lines) or "Failed - see the log"
                 self.log("FAILED: %s - %s%s" % (item["url"], why, " (%d error lines above)" % errors if errors else ""))
                 why = self._arm_auto_retry(iid, item, why)
-                exp = item.get("expires")
-                if exp and exp - time.time() < days_setting(item["opts"].get("expiring_days")) * 86400:
-                    why += " (leaves %s)" % time.strftime("%a %d %b", time.localtime(exp))
+                note = leaving_note(item.get("expires"), item["opts"].get("expiring_days"))
+                if note:
+                    why += note
                     notify(APP_NAME, "%s failed and leaves the site %s - retry before then" % (
-                        item.get("title") or "An episode", time.strftime("%a %d %b", time.localtime(exp))),
+                        item.get("title") or "An episode", leaving_day(item.get("expires"))),
                         item["opts"].get("sound", True))
                 shown = why + "  - double-click for a report"
             elif result == "Done":
@@ -723,6 +728,31 @@ class QueueMixin:
             self.log("Queue only new: %d of those %d episode(s) are already in your history "
                      "- queued the other %d." % (skipped, len(urls), len(kept)))
         return kept, skipped
+
+    def _sbs_leaving_map(self, name, show_url, urls, o):
+        """One catalogue read per SBS watch check: yt-dlp's own listing doesn't carry
+        the episodes' leaving dates, SBS's catalogue does. The dates are remembered
+        by the exact address each child will queue (read back when the child's details
+        come in), inside the setting's window so a long-running show doesn't hoard
+        every episode it ever had."""
+        m = SBS_SHOW.search(show_url or "")
+        want = {}
+        for u in urls:
+            v = re.search(r"/ondemand/video/(\d{10,14})", u or "")
+            if v:
+                want[v.group(1)] = u
+        if not (m and want):
+            return
+        try:
+            ends = sbs_leaving(m.group(1), m.group(2), self.log)
+        except Exception as e:
+            self.log("  (couldn't read SBS's leaving dates: %s)" % e)
+            return
+        now = time.time()
+        horizon = now + days_setting(o.get("expiring_days")) * 86400
+        found = {want[v]: expiry_of({"availability_end": t}) for v, t in ends.items() if v in want}
+        self._leaving_map = getattr(self, "_leaving_map", {})
+        self._leaving_map[name] = {u: e for u, e in found.items() if e and now <= e <= horizon}
 
     def _run_item(self, exe, iid, item):
         """Download one queue item. Returns (result, error_count[, status label])."""
@@ -1164,6 +1194,8 @@ class QueueMixin:
                 return "Done", 0, "Nothing matches the filter"
             if not urls:  # several videos on this one page, not links to episode pages
                 raise RecipeFallback("this page holds several videos rather than episode links")
+            if st.o.get("watch"):
+                self._sbs_leaving_map(st.o["watch"], st.url, urls, st.o)
             urls, _skipped = self._only_new(urls, st.o)
             if not urls:
                 self.log("Every episode on that page is already in your history - nothing new to queue.")
@@ -1191,10 +1223,16 @@ class QueueMixin:
             return "Done", 0, "Skipped (filter)"
         self.q.put(("item", iid, {"title": st.title}))
         exp = expiry_of(st.info)
+        watch_name = st.o.get("watch")
+        if not exp and watch_name:  # SBS: the date came from the catalogue read at expansion time
+            exp = (getattr(self, "_leaving_map", {}) or {}).get(watch_name, {}).get(st.url)
         if exp:
             item["expires"] = exp
             self.log("Available until %s." % time.strftime("%a %d %b %Y", time.localtime(exp)))
         st.aid = archive_id(st.info)
+        if watch_name and exp and st.aid:  # the check notes what the site will drop, had or not
+            self.ui(lambda w=watch_name, r={"aid": st.aid, "url": st.url, "title": st.title,
+                                            "expires": exp}: self._watch_leaving(w, [r]))
         item["site_compare"] = None  # reset per episode: a season page loops through here
         if st.o["archive"] and st.aid and in_archive(st.aid):
             old_fp = None if st.o.get("watch") else stored_fingerprint(

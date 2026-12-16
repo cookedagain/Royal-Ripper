@@ -1335,6 +1335,51 @@ def sbs_episodes(kind, slug, log=lambda t: None):
     return out
 
 
+def sbs_leaving(kind, slug, log=lambda t: None):
+    """{mpxMediaID: when it leaves} for an SBS show's episodes, as the catalogue API
+    states it (ISO text; the caller turns it into a date). The catalogue is the only
+    place SBS publishes per-episode availability ends - the show page's ld+json that
+    sbs_episodes reads doesn't carry them - so a watch check pays one search and one
+    catalogue read here. A show's catch-up can sit under tv-series, news-series or
+    tv-programs (and a FAST channel can share the slug), so every matching entity
+    takes a turn - series shapes first - under its own base."""
+    try:
+        search = _api_json("https://content-search.pr.sbsod.com/catalogue?%s" % urllib.parse.urlencode(
+            {"q": slug.replace("-", " "), "limit": 30}),
+            headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+    except Exception as e:
+        log("  (couldn't search SBS's catalogue: %s)" % e)
+        return {}
+    base_of = {"TV_SERIES": "tv-series", "SPORTS_SERIES": "tv-series", "NEWS_SERIES": "news-series",
+               "TV_PROGRAM": "tv-programs", "NEWS_PROGRAM": "tv-programs", "SPORTS_PROGRAM": "tv-programs"}
+    hits, ids = [], set()
+    for d in _walk(search or {}):
+        if d.get("slug") == slug and d.get("id") and d.get("entityType") in base_of \
+                and d["id"] not in ids:
+            ids.add(d["id"])
+            hits.append((0 if str(d["entityType"]).endswith("SERIES") else 1,
+                         d["id"], base_of[d["entityType"]]))
+    hits.sort()
+    out = {}
+    for _, uuid, own in hits:
+        for base in [own] + [b for b in ("tv-series", "news-series", "tv-programs") if b != own]:
+            try:
+                data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
+                                 headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+            except Exception as e:
+                log("  (couldn't read SBS's show data: %s)" % e)
+                continue
+            for d in _walk(data or {}):
+                av = d.get("availability")
+                end = av.get("end") if isinstance(av, dict) else None
+                vid = str(d.get("mpxMediaID") or "")
+                if end and re.match(r"^\d{10,14}$", vid) and vid not in out:
+                    out[vid] = str(end)
+            if out:
+                break
+    return out
+
+
 def iview_show_episodes(slug, log=lambda t: None):
     """(title, address) for an iView show page - addresses like iview.abc.net.au/video/<id>.
     Reads the same page the browser gets; yt-dlp's own show-series reader has been tripping

@@ -279,6 +279,57 @@ def leave_badge(count):
     if count <= 0:
         return ""
     return " - %d %s soon" % (count, "leaves" if count == 1 else "leave")
+
+
+def archive_set():
+    """The archive file's ids in one read (the leaving-soon view checks a batch at a time)."""
+    try:
+        with open(ARCHIVE_FILE, encoding="utf-8") as f:
+            return {l.strip() for l in f}
+    except OSError:
+        return set()
+
+
+def leave_text(exp, now=None):
+    """The leaving-soon list's last column: 'Fri 26 Dec - in 3 days' (whole days left,
+    today and tomorrow by name)."""
+    import datetime
+    now = time.time() if now is None else now
+    day = time.strftime("%a %d %b", time.localtime(exp))
+    left = (datetime.date.fromtimestamp(exp) - datetime.date.fromtimestamp(now)).days
+    if left < 0:
+        return "%s - gone" % day
+    if left == 0:
+        return "%s - today" % day
+    if left == 1:
+        return "%s - tomorrow" % day
+    return "%s - in %d days" % (day, left)
+
+
+def leaving_day(exp):
+    """The short day an episode leaves the site: 'Fri 26 Dec'."""
+    return time.strftime("%a %d %b", time.localtime(exp))
+
+
+def leaving_note(exp, days, now=None):
+    """A failed download's warning tail when the site drops it inside the setting's
+    window: ' (leaves Fri 26 Dec)' - '' when there's time, no date, or 0 days."""
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return ""
+    days = days_setting(days)
+    now = time.time() if now is None else now
+    if days <= 0 or exp - now >= days * 86400:
+        return ""
+    return " (leaves %s)" % leaving_day(exp)
+
+
+def service_label(url):
+    """Which service an address belongs to, in words (the leaving-soon list's column)."""
+    host = canonical_site(url_host(url or "")).replace("www.", "")
+    for site, names in SOURCE_TAGS.items():
+        if host_matches(host, site):
+            return names[0]
+    return {"tvnz.co.nz": "TVNZ+", "threenow.co.nz": "ThreeNow"}.get(host, host or "")
 # ---------------------------------------------  show / season folder layout
 def show_season_rel(info, ext, audio=False):
     """Where the Show / Season folders layout puts this file, relative to the save folder."""

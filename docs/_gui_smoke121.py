@@ -67,6 +67,16 @@ check("opts() carries the leaving-soon window", lambda: (
     app.opts().get("expiring_days") == "7" or
     "expiring_days reads %r" % app.opts().get("expiring_days")))
 
+check("the Watch tab carries the leaving-soon list", lambda: (
+    app.l_tree.heading("show", "text") == "Show" and
+    app.l_tree.heading("episode", "text") == "Episode" and
+    app.l_tree.heading("service", "text") == "Service" and
+    app.l_tree.heading("leaves", "text") == "Leaves" and
+    "disabled" in app.l_get.state() and app.l_count.get() == "" or
+    "the leaving-soon list's headings/button/count look wrong: %r %r %r" % (
+        [app.l_tree.heading(c, "text") for c in ("show", "episode", "service", "leaves")],
+        app.l_get.state(), app.l_count.get())))
+
 
 def open_and_close(name, fn):
     def run():

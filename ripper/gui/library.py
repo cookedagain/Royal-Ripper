@@ -8,7 +8,8 @@ from royalripper import refresh_banked_keys
 from tkinter import ttk, messagebox
 
 from ripper.checkup import show_in_folder
-from ripper.library import expiring_soon, leave_badge, save_watch, stamp_age, write_stamp
+from ripper.library import (archive_set, expiring_soon, in_archive, leave_badge, leave_text,
+                            save_watch, service_label, stamp_age, write_stamp)
 from ripper.net import tls_args
 from ripper.nz import (_pretty_day, air_due, expect_air_note, hold_future_episodes,
                        threenow_air_dates)
@@ -30,11 +31,6 @@ class LibraryMixin:
         self.h_term.trace_add("write", lambda *a: self._fill_history())
         self.h_count = tk.StringVar()
         ttk.Label(r, textvariable=self.h_count).pack(side="left", padx=8)
-        self.h_soon = tk.BooleanVar(value=False)
-        ttk.Checkbutton(r, text="Leaving soon", variable=self.h_soon,
-                        command=self._fill_history).pack(side="left", padx=(10, 4))
-        self.h_get_soon = ttk.Button(r, text="Get them now", command=self._get_expiring, state="disabled")
-        self.h_get_soon.pack(side="left")
         f = ttk.Frame(page); f.pack(fill="both", expand=True, padx=8, pady=4)
         self.h_tree = ttk.Treeview(f, columns=("when", "title", "site", "file", "leaves"),
                                    show="headings", selectmode="browse")
@@ -59,14 +55,9 @@ class LibraryMixin:
             return
         self.h_tree.delete(*self.h_tree.get_children())
         term = self.h_term.get().strip().lower()
-        if self.h_soon.get():  # the leaving-soon view: soonest first, however far back they sit
-            soon = {id(e) for e in expiring_soon(self.history, self.v["expiring_days"].get())}
-            rows = sorted(((n, e) for n, e in enumerate(self.history) if id(e) in soon),
-                          key=lambda p: p[1]["expires"])
-        else:
-            rows = list(enumerate(self.history))[::-1]
         shown = 0
-        for n, e in rows:
+        for n in range(len(self.history) - 1, -1, -1):
+            e = self.history[n]
             files = e.get("files") or [""]
             if term and term not in ("%s %s %s %s" % (e.get("title"), e.get("site"), e.get("url"), files[0])).lower():
                 continue
@@ -79,25 +70,7 @@ class LibraryMixin:
             shown += 1
             if shown >= 2000:
                 break
-        if self.h_soon.get():
-            self.h_count.set("%d leaving soon" % shown)
-            self.h_get_soon.state(["!disabled"] if shown else ["disabled"])
-        else:
-            self.h_count.set("%d download(s)" % len(self.history))
-            self.h_get_soon.state(["disabled"])
-
-    def _get_expiring(self):
-        """Get them now: queue everything the leaving-soon list is showing, before the site drops it."""
-        if not self.h_soon.get():
-            return
-        rows = [self.history[int(i)] for i in self.h_tree.get_children()]
-        if not rows:
-            return messagebox.showinfo(APP_NAME, "Nothing is leaving the site soon - the list is empty.")
-        for e in rows:
-            self._enqueue(e["url"], self.opts())
-        self.log("Get them now: queued %d episode(s) the site drops soon." % len(rows))
-        self._summary()
-        self.tabs.select(0)
+        self.h_count.set("%d download(s)" % len(self.history))
 
     def _history_action(self, act):
         sel = self.h_tree.selection()
@@ -158,6 +131,21 @@ class LibraryMixin:
             self.w_tree.heading(cid, text=text)
             self.w_tree.column(cid, width=w, anchor="w", stretch=cid == "url")
         self.w_tree.pack(fill="both", expand=True)
+        lv = ttk.LabelFrame(f, text="Leaving soon")
+        lv.pack(fill="x", pady=(8, 0))
+        self.l_tree = ttk.Treeview(lv, columns=("show", "episode", "service", "leaves"),
+                                   show="headings", height=5)
+        for cid, text, w in (("show", "Show", 170), ("episode", "Episode", 330),
+                             ("service", "Service", 110), ("leaves", "Leaves", 150)):
+            self.l_tree.heading(cid, text=text)
+            self.l_tree.column(cid, width=w, anchor="w", stretch=cid in ("episode", "leaves"))
+        self.l_tree.pack(fill="x")
+        lb = ttk.Frame(lv); lb.pack(fill="x", pady=(4, 4))
+        self.l_get = ttk.Button(lb, text="Get them now", command=self._get_leaving, state="disabled")
+        self.l_get.pack(side="left")
+        ttk.Label(lb, text="the selected rows, or all of them").pack(side="left", padx=8)
+        self.l_count = tk.StringVar()
+        ttk.Label(lb, textvariable=self.l_count).pack(side="right")
         b = ttk.Frame(page); b.pack(fill="x", padx=8, pady=(4, 8))
         ttk.Button(b, text="Check all now", command=lambda: self.watch_check()).pack(side="left")
         ttk.Button(b, text="Check selected", command=lambda: self.watch_check(self.w_tree.selection())).pack(side="left", padx=6)
@@ -169,20 +157,88 @@ class LibraryMixin:
         self._fill_watch()
 
     def _fill_watch(self):
-        soon = {}  # watch-show name -> how many of its downloads the site drops within the window
-        for e in expiring_soon(self.history, self.v["expiring_days"].get()):
-            name = e.get("watch")
-            if name:
-                soon[name] = soon.get(name, 0) + 1
+        days = self.v["expiring_days"].get()
+        got = archive_set()
         self.w_tree.delete(*self.w_tree.get_children())
         for n, w in enumerate(self.watch):
             last = w.get("last", "never")
             ea = w.get("expect_air") or {}
             if ea.get("date"):  # the premiere the watch list is waiting for
                 last += " - next airs %s" % _pretty_day(ea["date"])
-            last += leave_badge(soon.get(w.get("name") or w["url"], 0))
+            leaving = [r for r in expiring_soon(w.get("leaving") or [], days)
+                       if r.get("aid") not in got]  # its episodes still to grab
+            last += leave_badge(len(leaving))
             self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
                                                               last, w.get("got", 0)))
+        self._fill_leaving()
+
+    def _fill_leaving(self):
+        """The leaving-soon list under the watch list: episodes of watched shows the site
+        drops within the setting's days and that haven't been downloaded yet, soonest
+        first. The store is what the watch checks record - a show the site gives no
+        dates for simply never appears."""
+        if not hasattr(self, "l_tree"):
+            return
+        self.l_tree.delete(*self.l_tree.get_children())
+        rows = []
+        for w in self.watch:
+            name = w.get("name") or w["url"]
+            for r in expiring_soon(w.get("leaving") or [], self.v["expiring_days"].get()):
+                if in_archive(r.get("aid")):
+                    continue  # already downloaded - it isn't going anywhere
+                rows.append((r["expires"], name, r))
+        rows.sort(key=lambda p: p[0])
+        for n, (exp, name, r) in enumerate(rows):
+            self.l_tree.insert("", "end", iid=str(n), values=(
+                name, r.get("title") or "", service_label(r.get("url") or ""), leave_text(exp)))
+        self.l_rows = rows
+        self.l_count.set("%d leaving soon" % len(rows) if rows else "")
+        self.l_get.state(["!disabled"] if rows else ["disabled"])
+
+    def _get_leaving(self):
+        """Get them now: queue the leaving-soon list's episodes (the selected rows, or
+        all of them) that aren't downloaded yet, the way each show's watch check would."""
+        sel = self.l_tree.selection()
+        picks = [self.l_rows[int(i)] for i in sel] if sel else list(self.l_rows)
+        if not picks:
+            return
+        known = {i["url"] for i in self.items.values() if i["status"] in ("Queued", "Working")}
+        queued = 0
+        for _exp, name, r in picks:
+            if in_archive(r.get("aid")) or r["url"] in known:
+                continue  # already downloaded, or already waiting in the queue
+            w = next((x for x in self.watch if (x.get("name") or x["url"]) == name), None)
+            self._enqueue(r["url"], dict(self.opts(), archive=True, playlist=True, watch=name,
+                                         match=(w or {}).get("match", "")),
+                          label="Watch: " + name[:30])
+            queued += 1
+        if queued:
+            self.log("Get them now: queued %d episode(s) the site drops soon." % queued)
+            self._summary()
+        else:
+            self.log("Get them now: nothing to queue - they're downloaded or already in the queue.")
+
+    def _watch_leaving(self, name, records):
+        """What a watch check learned about a show's episodes leaving the site: one
+        record per episode the site gives a leaving date for (from the check's own
+        resolve details, or SBS's catalogue read). Merged by archive id so a re-check
+        refreshes the dates; records whose day has passed are dropped."""
+        for w in self.watch:
+            if (w.get("name") or w["url"]) != name:
+                continue
+            now = time.time()
+            got = {r["aid"]: r for r in (w.get("leaving") or [])
+                   if isinstance(r, dict) and r.get("aid")
+                   and isinstance(r.get("expires"), (int, float))
+                   and not isinstance(r.get("expires"), bool) and r["expires"] > now}
+            for r in records or []:
+                if isinstance(r, dict) and r.get("aid") \
+                        and isinstance(r.get("expires"), (int, float)) \
+                        and not isinstance(r.get("expires"), bool) and r["expires"] > now:
+                    got[r["aid"]] = r
+            w["leaving"] = [got[k] for k in sorted(got, key=lambda k: got[k]["expires"])]
+        save_watch(self.watch)
+        self._fill_watch()
 
     def watch_add(self):
         url = self.w_url.get().strip()
