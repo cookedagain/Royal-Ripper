@@ -112,6 +112,11 @@ Every release tells its own story in a "New in ..." section below, newest first 
   Cancel button comes first, it's skipped entirely when a recording is running or
   anything failed, and stopping the queue yourself means nothing happens. Windows' own
   commands do the work (shutdown /s /t 0; sleep via SetSuspendState).
+- **Option presets.** A Presets dropdown sits beside the options: pick a preset and every
+  option above fills in from it (the save folder isn't part of a preset). Two starters
+  ship - "Best quality (MKV)" and "Audio only" - and "Save current options as ..." turns
+  the options as they stand into a preset of your own; Rename and Delete manage them.
+  Presets live in settings.json and travel with the setup zip.
 
 ## New in 1.4.0
 

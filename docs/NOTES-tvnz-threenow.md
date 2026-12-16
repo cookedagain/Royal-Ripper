@@ -2697,3 +2697,55 @@ Full suites: 639 OK on 3.14.6 and 3.12.10 (sequential, ~212-237 s each); pyflake
 clean on both; kwarg sweep OK (65); GUI smoke == all good, zero TclError/Traceback
 lines, with the three new checks passing (the picker opens and closes unarmed; the
 countdown arms and cancels with no power command).
+
+Committed: 50f5a4bc (8 files, +531/-3).
+
+## 2026-12-16 - 1.4.1 task 6: option presets
+
+The plan now lives in the repo: docs/PLAN-1.4.1.md (tasks 1-5 + the cookie fallback
+marked DONE with their commits), and AGENTS.md points every agent at it under the new
+"How to work in this repo" heading - read the plan, do the first task not marked DONE,
+mark it DONE with its commit hash (committed as 5eb143f3 before this task started).
+
+Task 6, as specified: a "Presets" dropdown beside the options whose list is the preset
+names plus "Save current options as ...", "Rename" and "Delete"; picking a name fills
+every option from the preset; the two starters ship ("Best quality (MKV)" - quality
+Best, container mkv, compat off over the defaults - and "Audio only" - mode Audio,
+mp3, subtitles off).
+
+Storage: paths.PRESET_KEYS enumerates the Options panel's keys (mode/quality/container/
+audio_fmt/cookies/compat/subs/sidesubs/meta/thumb/thumbfile/playlist/archive/nfo/
+template/rate/frags/aria2/recipes/min_quality/parallel/extra). The save folder is
+deliberately NOT part of a preset - presets travel between machines in the setup zip,
+and a folder from another PC would be a bad thing to fill in. The presets live in
+settings.json under "presets" as a JSON object (name -> {option: value}); DEFAULTS
+builds the starters from DEFAULTS itself (so they can't drift from the real defaults),
+load_settings validates the stored JSON structurally (a dict of non-empty names to
+dicts of str/bool values; garbage, a non-string, a list value or a 1.4.0 file without
+the key all fall back to the starters), and opts() carries the JSON string out through
+save_settings - so export/import and persistence needed no new plumbing.
+
+GUI (window.py): the dropdown row sits after "Extra yt-dlp args" with a grey hint
+("a preset fills the options above - the save folder isn't part of one"). Picking a
+name applies it (sets the vars, calls _mode_changed so the dependent rows enable or
+disable, saves the settings - the app's habit for notable option changes - and logs
+a line); the display keeps the applied preset's name, which is what Rename and Delete
+act on (each says "pick a preset first" when none is). Save-as captures PRESET_KEYS
+from the vars, refuses the three action words as names and asks before replacing an
+existing preset. The name input is tkinter.simpledialog.askstring (the app's existing
+pattern), parented to the window.
+
+Tests: suite_presets.py (new file, registered in test_royalripper.py) - the starters'
+shape and coverage, the 1.4.0/corrupted fallbacks, the round-trip and the setup-zip
+trip, and the fake-app GUI half: apply fills vars but never outdir, an unknown name
+changes nothing, a garbage presets var reads as empty, save-as captures and respects
+taken names, rename needs a picked preset and moves it, delete asks first. Smoke: the
+dropdown's exact list, an apply-restore cycle with save_settings stubbed (so the smoke
+stays read-only), and the Save-as askstring recorded with nothing saved; simpledialog
+is now recorded on every holder like messagebox, so the smoke never shows a real
+input box.
+
+Full suites: 648 OK on 3.14.6 and 3.12.10 (sequential, ~211-212 s each, the 9 new
+preset tests included); pyflakes clean on both; kwarg sweep OK (65); GUI smoke
+== all good, zero TclError/Traceback lines, with the three preset checks passing
+(the dropdown's exact list; the apply-restore cycle; Save-as recorded, nothing saved).

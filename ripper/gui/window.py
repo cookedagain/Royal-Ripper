@@ -7,16 +7,21 @@ import ripper
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, simpledialog
 from ripper.jobs import keeps_item_line, notify, set_titlebar_dark
 from ripper.library import load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
-from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
+
+
+# The three actions that live at the bottom of the Presets dropdown (Task 6) -
+# picking any other name in the list applies that preset instead.
+PRESET_ACTIONS = ("Save current options as ...", "Rename", "Delete")
 
 
 class WindowMixin:
@@ -255,9 +260,20 @@ class WindowMixin:
         ttk.Button(r, text="Browse", command=self.browse).pack(side="left")
         ttk.Button(r, text="Open", command=self.open_folder).pack(side="left", padx=4)
 
-        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=(3, 6))
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=(3, 0))
         ttk.Label(r, text="Extra yt-dlp args").pack(side="left")
         ttk.Entry(r, textvariable=self.v["extra"]).pack(side="left", fill="x", expand=True, padx=4)
+
+        r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=(3, 6))
+        ttk.Label(r, text="Presets").pack(side="left")
+        self._preset_sel = tk.StringVar()
+        self._preset_current = ""
+        self.cb_presets = ttk.Combobox(r, textvariable=self._preset_sel, state="readonly", width=24,
+                                       values=self._preset_values())
+        self.cb_presets.pack(side="left", padx=4)
+        self.cb_presets.bind("<<ComboboxSelected>>", lambda e: self._presets_picked())
+        ttk.Label(r, foreground="#888",
+                  text="a preset fills the options above - the save folder isn't part of one").pack(side="left", padx=4)
 
         bar = ttk.Frame(page); bar.pack(fill="x", **pad)
         self.b_start = ttk.Button(bar, text="Start", command=self.start)
@@ -323,6 +339,104 @@ class WindowMixin:
         for w in (self.w_compat, self.w_subs, self.w_sidesubs):
             w.configure(state="normal" if video else "disabled")
         self.w_audio.configure(state="disabled" if video else "readonly")
+
+    # ---- option presets (1.4.1 task 6)
+
+    def _presets(self):
+        """The saved option presets, name -> {option: value}. load_settings keeps the
+        stored JSON valid; an unreadable var still falls back to nothing here."""
+        try:
+            got = json.loads(self.v["presets"].get())
+        except (ValueError, TypeError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _preset_values(self):
+        """What the Presets dropdown lists: every preset name, then the three actions."""
+        return list(self._presets()) + list(PRESET_ACTIONS)
+
+    def _presets_store(self, presets):
+        """Write the presets back into settings and refresh the dropdown's list."""
+        self.v["presets"].set(json.dumps(presets))
+        self.save_settings()
+        self.cb_presets.configure(values=self._preset_values())
+
+    def _presets_picked(self):
+        """The Presets dropdown: a preset's name fills the options with it; the three
+        actions at the bottom of the list do their thing instead."""
+        picked = self._preset_sel.get()
+        if picked == PRESET_ACTIONS[0]:
+            self._preset_save_as()
+        elif picked == PRESET_ACTIONS[1]:
+            self._preset_rename()
+        elif picked == PRESET_ACTIONS[2]:
+            self._preset_delete()
+        elif picked:
+            self._preset_apply(picked)
+        if picked in PRESET_ACTIONS:  # an action isn't a selection: show the current preset again
+            self._preset_sel.set(self._preset_current)
+
+    def _preset_apply(self, name):
+        """Fill the options with a preset's values (the save folder is never touched)."""
+        preset = self._presets().get(name)
+        if not isinstance(preset, dict):
+            return
+        for key, value in preset.items():
+            if key in self.v:
+                self.v[key].set(value)
+        self._preset_current = name
+        self._mode_changed()
+        self.save_settings()
+        self.log("Options filled from the preset '%s'." % name)
+
+    def _preset_save_as(self):
+        """Save the options exactly as they stand under a new name."""
+        name = (simpledialog.askstring(APP_NAME, "Name for these options:", parent=self.root)
+                or "").strip()[:60]
+        if not name:
+            return
+        presets = self._presets()
+        if name in PRESET_ACTIONS or name in presets:
+            if name in PRESET_ACTIONS or not messagebox.askyesno(
+                    APP_NAME, "'%s' exists already - replace it with the current options?" % name):
+                return
+        presets[name] = {k: self.v[k].get() for k in PRESET_KEYS if k in self.v}
+        self._presets_store(presets)
+        self._preset_current = name
+        self._preset_sel.set(name)
+        self.log("Saved the options as the preset '%s'." % name)
+
+    def _preset_rename(self):
+        name = self._preset_current
+        if not name or name not in self._presets():
+            messagebox.showinfo(APP_NAME, "Pick a preset in the dropdown first, then Rename.")
+            return
+        new = (simpledialog.askstring(APP_NAME, "New name for the preset '%s':" % name,
+                                      initialvalue=name, parent=self.root) or "").strip()[:60]
+        if not new or new == name or new in PRESET_ACTIONS or new in self._presets():
+            if new:
+                messagebox.showinfo(APP_NAME, "That name is taken - pick another.")
+            return
+        presets = self._presets()
+        presets[new] = presets.pop(name)
+        self._presets_store(presets)
+        self._preset_current = new
+        self._preset_sel.set(new)
+        self.log("The preset '%s' is now called '%s'." % (name, new))
+
+    def _preset_delete(self):
+        name = self._preset_current
+        if not name or name not in self._presets():
+            messagebox.showinfo(APP_NAME, "Pick a preset in the dropdown first, then Delete.")
+            return
+        if not messagebox.askyesno(APP_NAME, "Delete the preset '%s'? The options stay as they are." % name):
+            return
+        presets = self._presets()
+        presets.pop(name, None)
+        self._presets_store(presets)
+        self._preset_current = ""
+        self._preset_sel.set("")
+        self.log("Deleted the preset '%s'." % name)
 
     # ---- plugins tab
     PCOLS = (("have", "", 30), ("repo", "Repository", 270), ("stars", "Stars", 60),

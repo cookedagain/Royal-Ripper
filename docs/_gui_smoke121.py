@@ -35,6 +35,14 @@ _fake_mb = type("FakeMB", (), {n: staticmethod((lambda __n=n: lambda *a, **k: po
 for _m in _holders("messagebox"):
     _m.messagebox = _fake_mb
 
+# simpledialog too: a preset's Save-as/Rename asks for a name, and the smoke must
+# never show a real dialog - askstring is recorded and answers nothing
+_asked = []
+_fake_sd = type("FakeSD", (), {"askstring": staticmethod(
+    lambda *a, **k: _asked.append(a) or None)})
+for _m in _holders("simpledialog"):
+    _m.simpledialog = _fake_sd
+
 fails = []
 
 
@@ -191,6 +199,41 @@ check("'Show what I have' lists the had rows with why each counted", lambda: (
 check("queue control: move, pause and resume a row", check_queue_control)
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
+
+
+def _preset_roundtrip():
+    # 1.4.1 task 6: applying a preset fills the options; the smoke puts them back
+    # and stubs save_settings, so applying never writes settings.json
+    before = {k: app.v[k].get() for k in ripper.paths.PRESET_KEYS}
+    saved = app.save_settings
+    app.save_settings = lambda: None
+    try:
+        app._preset_apply("Best quality (MKV)")
+        got = (app.v["container"].get(), app.v["quality"].get(), app.v["compat"].get())
+    finally:
+        for k, v in before.items():
+            app.v[k].set(v)
+        app._mode_changed()
+        app.save_settings = saved
+    return (got == ("mkv", "Best", False) or "applied to %r" % (got,))
+
+
+def _preset_saveas_recorded():
+    # the Save-as action asks for a name (recorded, answered nothing) and saves nothing
+    presets_before = app.v["presets"].get()
+    before_asked = len(_asked)
+    app._preset_sel.set("Save current options as ...")
+    app._presets_picked()
+    return (len(_asked) == before_asked + 1 and app.v["presets"].get() == presets_before
+            and "askstring recorded, no preset saved")
+
+
+check("Presets dropdown lists the two starters and the three actions", lambda: (
+    list(app._preset_values()) ==
+    ["Best quality (MKV)", "Audio only", "Save current options as ...", "Rename", "Delete"] or
+    "dropdown lists: %r" % (app._preset_values(),)))
+check("Applying a preset fills the options and the smoke puts them back", _preset_roundtrip)
+check("Save current options as ... is recorded, nothing is saved", _preset_saveas_recorded)
 
 check("Start later dialog opens", open_and_close("startlater", app._later_button))
 check("Start later left nothing armed", lambda: (

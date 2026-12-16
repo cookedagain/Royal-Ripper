@@ -199,6 +199,25 @@ DEFAULTS = {
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
     "expiring_days": "7",  # how soon "leaving soon" means, in days (the History tab's leaving-soon view)
 }
+
+# The Options panel's keys - what an option preset captures and fills (Task 6).
+# The save folder stays out of a preset: presets travel between machines in the
+# setup zip, and a folder from another PC would be a bad thing to fill in.
+PRESET_KEYS = ("mode", "quality", "container", "audio_fmt", "cookies",
+               "compat", "subs", "sidesubs", "meta", "thumb", "thumbfile",
+               "playlist", "archive", "nfo", "template", "rate", "frags",
+               "aria2", "recipes", "min_quality", "parallel", "extra")
+
+
+def _starter_presets():
+    """The two presets a fresh install ships: the Options panel's defaults with the
+    few twists that make each one useful."""
+    base = {k: DEFAULTS[k] for k in PRESET_KEYS}
+    return {"Best quality (MKV)": dict(base, quality="Best", container="mkv", compat=False),
+            "Audio only": dict(base, mode="Audio", audio_fmt="mp3", subs=False, sidesubs=False)}
+
+
+DEFAULTS["presets"] = json.dumps(_starter_presets())  # option presets travel as JSON in settings.json
 AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
 WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)
 WEATHER_CAP = 10 * 60   # the auto-retry gate gives up waiting and tries anyway after this
@@ -263,6 +282,15 @@ def load_settings():
                        ("parallel", PARALLEL), ("when_done", ("Nothing", "Sleep", "Shut down"))):
         if s[k] not in choices:
             s[k] = DEFAULTS[k]
+    try:  # option presets (Task 6): a JSON object of name -> options, nothing fancier
+        got = json.loads(s["presets"])
+    except (ValueError, TypeError):
+        got = None
+    if not (isinstance(got, dict) and all(
+            isinstance(name, str) and name.strip() and isinstance(preset, dict)
+            and all(isinstance(val, (str, bool)) for val in preset.values())
+            for name, preset in got.items())):
+        s["presets"] = DEFAULTS["presets"]
     if not str(s["outdir"]).strip():
         s["outdir"] = DEFAULTS["outdir"]
     if migrated:
