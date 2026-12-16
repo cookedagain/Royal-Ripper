@@ -53,7 +53,7 @@ class PresetStoreTests(unittest.TestCase):
         self.assertIs(best["compat"], False)
         self.assertEqual(best["mode"], "Video")
         self.assertEqual(audio["mode"], "Audio")
-        self.assertEqual(audio["audio_fmt"], "mp3")
+        self.assertEqual(audio["audio_fmt"], "m4a")   # the original audio is kept, not converted
         self.assertIs(audio["subs"], False)
 
     def test_a_140_settings_file_and_a_broken_one_both_fall_back_to_the_starters(self):
@@ -132,7 +132,7 @@ class PresetGuiTests(unittest.TestCase):
         app._preset_sel.set("Audio only")
         app._presets_picked()
         self.assertEqual(app.v["mode"].get(), "Audio")
-        self.assertEqual(app.v["audio_fmt"].get(), "mp3")
+        self.assertEqual(app.v["audio_fmt"].get(), "m4a")
         self.assertEqual(app._preset_sel.get(), "Audio only")
         self.assertEqual(app._preset_current, "Audio only")
         self.assertEqual(app.modes, [1])   # the dependent rows were refreshed

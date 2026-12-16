@@ -214,7 +214,7 @@ def _starter_presets():
     few twists that make each one useful."""
     base = {k: DEFAULTS[k] for k in PRESET_KEYS}
     return {"Best quality (MKV)": dict(base, quality="Best", container="mkv", compat=False),
-            "Audio only": dict(base, mode="Audio", audio_fmt="mp3", subs=False, sidesubs=False)}
+            "Audio only": dict(base, mode="Audio", audio_fmt="m4a", subs=False, sidesubs=False)}
 
 
 DEFAULTS["presets"] = json.dumps(_starter_presets())  # option presets travel as JSON in settings.json
