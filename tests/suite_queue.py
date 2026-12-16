@@ -1992,7 +1992,7 @@ class WatchAirTests(unittest.TestCase):
 
 class RunRecipeCharacterisationTests(unittest.TestCase):
     """Characterisation for App._run_recipe before it is carved into phases
-    (step 12 of docs/PROPOSAL-module-split.md): the same fake app must give the
+    (the module split's step 12): the same fake app must give the
     same results before and after the split. Nothing here is a spec - it pins
     today's behaviour, warts included."""
 

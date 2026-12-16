@@ -35,7 +35,7 @@ def _holders(name):
 
 
 class SplitGuards(unittest.TestCase):
-    """Invariants of the module split (docs/PROPOSAL-module-split.md)."""
+    """Invariants of the module split (docs/ARCHITECTURE.md describes it now)."""
 
     def test_version_literal_matches_paths(self):
         # 1.3.2's updater reads ^VERSION = " out of the zip's royalripper.py and

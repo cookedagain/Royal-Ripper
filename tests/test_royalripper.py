@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for royalripper.py - no network, no window, stdlib only.
 
-The suite is split by theme into tests/suite_*.py modules (step 13 of
-docs/PROPOSAL-module-split.md); this file stays the one entry point the
+The suite is split by theme into tests/suite_*.py modules (the module
+split's step 13); this file stays the one entry point the
 gates run (python -m unittest tests.test_royalripper) and pulls the whole
 suite together through load_tests, so
 "python -m unittest discover -s tests -p \"test_*.py\"" collects every

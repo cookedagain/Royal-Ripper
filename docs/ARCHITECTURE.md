@@ -2,8 +2,7 @@
 
 Royal Ripper used to be one file. Since the split it is a loader (`royalripper.py`)
 plus a package (`ripper/`), but the loader still boots the same way and the zip still
-looks the same to a released install. The plan that drove the split is
-[PROPOSAL-module-split.md](PROPOSAL-module-split.md); this page describes what stands now.
+looks the same to a released install. This page describes what stands now.
 
 ## The loader: royalripper.py
 

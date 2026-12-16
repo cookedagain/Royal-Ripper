@@ -1,4 +1,4 @@
-"""The ripper package - Royal Ripper's modules (see docs/PROPOSAL-module-split.md).
+"""The ripper package - Royal Ripper's modules (see docs/ARCHITECTURE.md).
 
 Since step 14 there is no shared namespace: every module imports what it uses
 explicitly, and the main royalripper module imports what its own code uses
