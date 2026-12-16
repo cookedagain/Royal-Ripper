@@ -76,7 +76,10 @@ Every release tells its own story in a "New in ..." section below, newest first 
   on disk: it reads the S01E02 / 1x02 / "Episode 12" numbers out of the file names (and the
   Season folders around them), compares them with the service's own episode list plus your
   history and archive.txt, and lists what's missing to tick and add to the queue. The folder is
-  only read - nothing in it is moved, renamed or deleted.
+  only read - nothing in it is moved, renamed or deleted. When the folder and the site clearly
+  number episodes differently the finder says so at the top and leaves everything unticked for
+  checking, and a "Show what I have" checkbox lists the episodes you already have with why each
+  counted (number, title, history or archive).
 
 ## New in 1.4.0
 

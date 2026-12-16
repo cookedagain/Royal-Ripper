@@ -2502,3 +2502,25 @@ Gates, all green: full suite 596 tests OK on 3.14.6 AND 3.12.10 (579 + 16 gaps
 + 1 scanner, sequential, ~211 s each); pyflakes clean on both over royalripper.py,
 tests/test_royalripper.py, the touched suites and the touched ripper modules;
 kwarg sweep OK (65 module functions); GUI smoke == all good.
+
+Owner tweak after approval (same session): the finder now distrusts a folder that
+doesn't line up with the service's numbering - gaps_mismatch(missing, entries,
+unmatched, files) is true when more than half the files on disk matched no listed
+episode or more than half the listing shows as missing while the folder holds
+files - and then shows "Your files and the site number episodes differently -
+check before adding" at the top of the results and leaves every row UNTICKED
+(previously everything arrived ticked). A "Show what I have" checkbox now lists
+the had rows too, with a "Matched by" column saying why each counted - number,
+title, history or archive (the checks try numbers first, then titles, then the
+store files, so the reason is the most specific one). Had rows show a plain tick
+in the Get column and can't be added again. Tests: the three threshold cases
+(half exactly is fine, empty folder never warns) in suite_gaps.py, and the
+smoke now builds the results window twice - mismatched (warning + all unticked)
+and matched (missing ticked, no warning) - plus "Show what I have" filling the
+had row in with its reason. Task 12 candidate noticed on the way: the module
+split's import tests and git probes (suite_gui subprocess.run calls) flash a
+console window per spawn on Windows - pass CREATE_NO_WINDOW.
+
+Gates after the tweak, all green: full suite 599 tests OK on 3.14.6 AND 3.12.10
+(596 + 3 mismatch tests, sequential, ~211 s each); pyflakes clean on both; kwarg
+sweep OK (65 module functions); GUI smoke == all good (12 checks).

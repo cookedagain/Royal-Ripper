@@ -102,7 +102,8 @@ class UrlIdBitsTests(unittest.TestCase):
 
 
 class GapsMissingTests(unittest.TestCase):
-    """gaps_missing: a row is had when the folder, the history or archive.txt says so."""
+    """gaps_missing: a row is had when the folder, the history or archive.txt says
+    so, and says why (number / title / history / archive) so the dialog can show it."""
 
     ENTRIES = [{"title": "Ep B", "url": "https://svc.test/show/epx2", "season": "1", "episode": "2"},
                {"title": "Ep C", "url": "https://svc.test/show/epx3", "season": "1", "episode": "3"},
@@ -110,53 +111,85 @@ class GapsMissingTests(unittest.TestCase):
 
     def test_numbers_decide(self):
         disk = [{"name": "Show - S01E02 - x.mkv", "path": "d/S01E02.mkv", "season": "1", "episode": "2"}]
-        missing, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
+        missing, had, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
         self.assertEqual([e["title"] for e in missing], ["Ep C", "The Beach"])
+        self.assertEqual([(h["entry"]["title"], h["by"]) for h in had], [("Ep B", "number")])
         self.assertEqual(unmatched, 0)
 
     def test_titles_decide_when_files_have_no_numbers(self):
         disk = [{"name": "The Beach.mkv", "path": "d/The Beach.mkv", "season": "", "episode": ""}]
-        missing, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
+        missing, had, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
         self.assertEqual([e["title"] for e in missing], ["Ep B", "Ep C"])
+        self.assertEqual([(h["entry"]["title"], h["by"]) for h in had], [("The Beach", "title")])
         self.assertEqual(unmatched, 0)
 
     def test_history_addresses_count_as_had(self):
-        missing, _ = ripper.library.gaps_missing(
+        missing, had, _ = ripper.library.gaps_missing(
             self.ENTRIES, [], history=[{"url": "https://www.svc.test/show/epx2/"}], archive=[])
         self.assertEqual([e["title"] for e in missing], ["Ep C", "The Beach"])
+        self.assertEqual([(h["entry"]["title"], h["by"]) for h in had], [("Ep B", "history")])
 
     def test_archive_lines_count_as_had(self):
-        missing, _ = ripper.library.gaps_missing(
+        missing, had, _ = ripper.library.gaps_missing(
             self.ENTRIES, [], history=[],
             archive=["sbs 2514210883666", "svc.test epx3"])
         self.assertEqual([e["title"] for e in missing], ["Ep B", "The Beach"])
+        self.assertEqual([(h["entry"]["title"], h["by"]) for h in had], [("Ep C", "archive")])
 
     def test_an_archive_line_for_a_different_episode_does_not_count(self):
-        missing, _ = ripper.library.gaps_missing(
+        missing, had, _ = ripper.library.gaps_missing(
             self.ENTRIES, [], history=[], archive=["sbs 2514210883667"])
         self.assertEqual(len(missing), 3)
+        self.assertEqual(had, [])
 
     def test_episode_only_files_match_rows_without_a_season(self):
         # 10-style rows carry no season; "Episode 12.mp4" files state only the episode.
         entries = [{"title": "Episode 12", "url": "https://svc.test/e12", "season": "", "episode": "12"}]
         disk = [{"name": "Episode 12.mp4", "path": "d/Episode 12.mp4", "season": "", "episode": "12"}]
-        missing, unmatched = ripper.library.gaps_missing(entries, disk, history=[], archive=[])
-        self.assertEqual((missing, unmatched), ([], 0))
+        missing, had, unmatched = ripper.library.gaps_missing(entries, disk, history=[], archive=[])
+        self.assertEqual(missing, [])
+        self.assertEqual([(h["entry"]["title"], h["by"]) for h in had], [("Episode 12", "number")])
+        self.assertEqual(unmatched, 0)
 
     def test_unmatched_files_are_counted(self):
         disk = [{"name": "Extra Feature.mkv", "path": "d/x.mkv", "season": "", "episode": ""}]
-        missing, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
+        missing, had, unmatched = ripper.library.gaps_missing(self.ENTRIES, disk, history=[], archive=[])
         self.assertEqual(len(missing), 3)
+        self.assertEqual(had, [])
         self.assertEqual(unmatched, 1)
 
     def test_the_real_files_and_defaults_reach_it(self):
         # without history=/archive= it reads the real store files; give it a folder
         # that cannot match and check it still comes back a list.
         with tempfile.TemporaryDirectory() as d:
-            missing, _ = ripper.library.gaps_missing(
-                [{"title": "Ep B", "url": "https://svc.test/show/x2", "season": "1", "episode": "2"}],
+            missing, had, _ = ripper.library.gaps_missing(
+                [{"title": "Ep B", "url": "https://svc.test/show/epx2", "season": "1", "episode": "2"}],
                 ripper.library.disk_episodes(d))
             self.assertEqual([e["title"] for e in missing], ["Ep B"])
+            self.assertEqual(had, [])
+
+
+class GapsMismatchTests(unittest.TestCase):
+    """gaps_mismatch: the folder and the service disagreeing too much warns and
+    unticks everything - more than half the files matched nothing, or more than
+    half the listing is missing while the folder holds files."""
+
+    def test_more_than_half_the_files_matched_nothing(self):
+        gm = ripper.library.gaps_mismatch
+        self.assertTrue(gm(["a"], ["a", "b", "c", "d"], 3, 4))   # 3 of 4 files unmatched
+        self.assertFalse(gm([], ["a", "b", "c", "d"], 2, 4))     # exactly half is fine
+        self.assertFalse(gm([], ["a", "b"], 1, 2))
+
+    def test_more_than_half_the_listing_missing_while_the_folder_has_files(self):
+        gm = ripper.library.gaps_mismatch
+        self.assertTrue(gm(["a", "b", "c"], ["a", "b", "c", "d"], 1, 2))   # 3 of 4 missing
+        self.assertFalse(gm(["a", "b"], ["a", "b", "c", "d"], 1, 2))       # exactly half
+        self.assertFalse(gm(["a", "b", "c"], ["a", "b", "c", "d"], 0, 0))  # no folder contents
+
+    def test_an_empty_folder_never_warns(self):
+        gm = ripper.library.gaps_mismatch
+        self.assertFalse(gm(["a", "b"], ["a", "b"], 2, 0))
+        self.assertFalse(gm(["a"], ["a"], 1, 0))
 
 
 class SeasonDirTests(unittest.TestCase):

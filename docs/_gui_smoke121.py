@@ -96,6 +96,67 @@ check("Per-site proxies dialog opens", open_and_close("proxies", app.proxies_dia
 check("Sign-in dialog opens", open_and_close("signin", app.signin_dialog))
 check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
 check("Find missing episodes dialog opens", open_and_close("gaps", app.gaps_clicked))
+
+_WARN = "Your files and the site number episodes differently - check before adding"
+
+def _gaps_probe(mismatch):
+    entries = [{"title": "Ep 1", "url": "https://x/1", "season": "1", "episode": "1"},
+               {"title": "Ep 2", "url": "https://x/2", "season": "1", "episode": "2"}]
+    if mismatch:
+        missing, had, unmatched, files = entries, [], 2, 2
+    else:
+        missing, had, unmatched, files = entries[1:], [{"entry": entries[0], "by": "number"}], 0, 1
+    w = tk.Toplevel(root)
+    app._gaps_result(w, "https://x/show", "Z:\\fake\\Show", entries, missing, had, unmatched, files,
+                     app.opts())
+    for _ in range(6):
+        root.update()
+    out = (w._gaps_warn, [w._gaps_tv.set(i, "pick") for i in w._gaps_tv.get_children()],
+           [w._gaps_tv.set(i, "by") for i in w._gaps_tv.get_children()], w._gaps_have.get())
+    w.destroy()
+    for _ in range(3):
+        root.update()
+    return out
+
+
+def check_gaps_mismatch():
+    warn, ticks, _by, have = _gaps_probe(True)
+    return (warn == _WARN and set(ticks) == {"\u2610"} and have is False or
+            "warn=%r ticks=%r have=%r" % (warn, ticks, have))
+
+
+def check_gaps_ticked_and_have():
+    warn, ticks, _by, have = _gaps_probe(False)
+    return (warn == "" and set(ticks) == {"\u2611"} and have is False or
+            "warn=%r ticks=%r have=%r" % (warn, ticks, have))
+
+
+def check_gaps_show_have():
+    entries = [{"title": "Ep 1", "url": "https://x/1", "season": "1", "episode": "1"},
+               {"title": "Ep 2", "url": "https://x/2", "season": "1", "episode": "2"}]
+    missing, had = entries[1:], [{"entry": entries[0], "by": "number"}]
+    w = tk.Toplevel(root)
+    app._gaps_result(w, "https://x/show", "Z:\\fake\\Show", entries, missing, had, 0, 1, app.opts())
+    for _ in range(6):
+        root.update()
+    w._gaps_have.set(True)
+    w._gaps_fill()
+    for _ in range(3):
+        root.update()
+    tv = w._gaps_tv
+    out = [tv.set(i, "pick") + "/" + tv.set(i, "by") for i in tv.get_children()]
+    w.destroy()
+    for _ in range(3):
+        root.update()
+    return out
+
+
+check("the gaps results warn and untick everything on a numbering mismatch", check_gaps_mismatch)
+check("the gaps results tick the missing rows when the numbering agrees", check_gaps_ticked_and_have)
+check("'Show what I have' lists the had rows with why each counted", lambda: (
+    check_gaps_show_have() == ["\u2611/", "\u2713/number"] or
+    "rows differ: %s" % (["/" in r and r.replace("\u2611", "TICK").replace("\u2713", "HAD")
+                          for r in check_gaps_show_have()],)))
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
 

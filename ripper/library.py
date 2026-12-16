@@ -420,8 +420,9 @@ def gaps_missing(entries, disk, history=None, archive=None):
     """The service's episode rows a folder doesn't hold yet: a row is had when its
     numbers match a file name's SxxExy / 1x02 / "Episode N", its title matches a
     file name, its address is in the history, or an archive.txt line ends with its
-    id (it was downloaded under an earlier naming). -> (missing rows, how many file
-    names matched none of the service's rows)."""
+    id (it was downloaded under an earlier naming). -> (missing rows, the had rows
+    with why each counted - {"entry", "by": "number"/"title"/"history"/"archive"} -
+    and how many file names matched none of the service's rows)."""
     seen = set()
     for e in (load_history() if history is None else history):
         if isinstance(e, dict):
@@ -438,24 +439,38 @@ def gaps_missing(entries, disk, history=None, archive=None):
             numbered.setdefault((norm(f.get("season")), norm(f["episode"])), set()).add(f["path"])
         titled.setdefault(_flat_name(os.path.splitext(f["name"])[0]), set()).add(f["path"])
 
-    missing, claimed = [], set()
+    missing, had, claimed = [], [], set()
     for entry in entries:
         url = entry.get("url") or ""
         if _url_keys(url) & seen:
+            had.append({"entry": entry, "by": "history"})
             continue
         if any(l.endswith(" " + b) for l in lines for b in _url_id_bits(url)):
+            had.append({"entry": entry, "by": "archive"})
             continue
         name = _flat_name(entry.get("title"))
-        if name and name in titled:
-            claimed |= titled[name]
-            continue
         s, e = norm(entry.get("season")), norm(entry.get("episode"))
         if e and e.isdigit() and (s, e) in numbered:
             claimed |= numbered[(s, e)]
+            had.append({"entry": entry, "by": "number"})
+            continue
+        if name and name in titled:
+            claimed |= titled[name]
+            had.append({"entry": entry, "by": "title"})
             continue
         missing.append(entry)
     unmatched = sum(1 for f in disk if f["path"] not in claimed)
-    return missing, unmatched
+    return missing, had, unmatched
+
+
+def gaps_mismatch(missing, entries, unmatched, files):
+    """True when the folder and the service number episodes differently enough that
+    the list can't be trusted: more than half the files on disk matched no listed
+    episode, or more than half the listing shows as missing while the folder holds
+    files. The finder warns and unticks everything when this is set."""
+    if files <= 0:
+        return False
+    return unmatched * 2 > files or len(missing) * 2 > len(entries)
 # ---------------------------------------------  show / season folder layout
 def show_season_rel(info, ext, audio=False):
     """Where the Show / Season folders layout puts this file, relative to the save folder."""
