@@ -458,7 +458,7 @@ class AutoRetryTests(unittest.TestCase):
         rr.App._auto_retry_due(app, "i1")
         self.assertEqual(item["status"], "Queued")
         self.assertEqual(rows, [("i1", ("https://example/ep", "yt-dlp", "Queued (auto-retry)",
-                                        "", "", ""))])  # note lives in Status, speed stays blank
+                                        "", "", "", ""))])  # note lives in Status, speed stays blank
         self.assertEqual(started, [1])  # the queue had drained, so a worker starts
         app.running = True
         rr.App._auto_retry_due(app, "i1")  # not Failed any more - untouched
@@ -2776,6 +2776,11 @@ class QueueControlTests(unittest.TestCase):
         app2 = self._app()
         app2.opts = lambda: {"quality": "Best", "container": "mp4"}
         app2._restore_queue = getattr(rr.App, "_restore_queue").__get__(app2)
+        app2._size_soon = getattr(rr.App, "_size_soon").__get__(app2)  # task 10: rows without a size get probed
+        app2._size_key = getattr(rr.App, "_size_key").__get__(app2)
+        app2._size_worker = getattr(rr.App, "_size_worker").__get__(app2)
+        app2._apply_size = getattr(rr.App, "_apply_size").__get__(app2)
+        app2.bg = lambda fn: None
         app2._restore_queue()
         self.assertEqual([it["status"] for it in app2.items.values()],
                          ["Paused", "Queued"])  # Paused comes back as Paused
@@ -3110,6 +3115,7 @@ class StartLaterTests(unittest.TestCase):
         app.total = SimpleNamespace(configure=lambda **k: None)
         app._save_queue_soon = lambda: None
         app._summary = rr.App._summary.__get__(app)
+        app._queued_bytes = lambda: 0  # task 10's Size column: nothing knows a size here
         app._timed_start_set("07", "20", "tomorrow")
         self.assertTrue(any("starts 07:20 tomorrow" in v for v in got))
         app._timed_start_cancel(silent=True)
@@ -3238,3 +3244,264 @@ class WhenDoneTests(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"when_done": "Sleep"}, f)
         self.assertEqual(ripper.paths.load_settings()["when_done"], "Sleep")    # a real choice travels
+
+
+class _SizeTree:
+    """Just enough of the queue tree for the size tests: rows, the values each insert
+    and item() wrote, and the cells .set writes."""
+
+    def __init__(self):
+        self.rows, self.values, self.cells, self.n = [], {}, {}, 0
+
+    def insert(self, parent, index, iid=None, values=()):
+        if iid is None:
+            self.n += 1
+            iid = "I%04d" % self.n
+        self.rows.append(iid)
+        self.values[iid] = tuple(values)
+        return iid
+
+    def exists(self, iid):
+        return iid in self.values
+
+    def set(self, iid, col, v=None):
+        if v is not None:
+            self.cells.setdefault(iid, {})[col] = v
+        return self.cells.get(iid, {}).get(col, "")
+
+    def item(self, iid, values=None, **k):
+        if values is not None:
+            self.values[iid] = tuple(values)
+
+    def delete(self, iid):
+        self.values.pop(iid, None)
+        self.cells.pop(iid, None)
+        self.rows = [r for r in self.rows if r != iid]
+
+
+class SizeColumnTests(unittest.TestCase):
+    """Size before downloading (1.4.1 task 10): after a row is queued, one background
+    worker asks yt-dlp what the row's chosen format would weigh (--print only, nothing
+    is downloaded) and the answer lands in the Size column, cached per URL + options -
+    '?' when the site won't say. The Start-up log puts the queue's estimated total next
+    to the save drive's free space, and the status line warns when it won't fit. Adding
+    rows never waits on the network."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sizecol-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _patch(self, mod, name, value):
+        saved = getattr(mod, name)
+        self.addCleanup(setattr, mod, name, saved)
+        setattr(mod, name, value)
+
+    def _app(self):
+        logs = []
+        app = SimpleNamespace(
+            logs=logs, log=logs.append, items={}, running=False,
+            v={"outdir": _Recorder()}, status=_Recorder(),
+            total=SimpleNamespace(configure=lambda **k: None))
+        app.tree = _SizeTree()
+        for m in ("_enqueue", "_size_soon", "_size_key", "_size_worker", "_size_one",
+                  "_apply_size", "_queued_bytes", "_start_disk_log", "_summary",
+                  "_requeue_row", "ui", "bg"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        app.ui = lambda fn: fn()          # the pump, run inline: deterministic
+        app._workers = []
+        app.bg = lambda fn: app._workers.append(fn)
+        app._maybe_ask_ten_login = lambda url: None
+        app._save_queue_soon = lambda: None
+        return app
+
+    def _opts(self, **over):
+        o = {"outdir": "Z:\\q", "mode": "Video", "quality": "1080p", "container": "mp4",
+             "audio_fmt": "mp3", "template": "Title", "compat": True, "subs": True,
+             "playlist": True, "meta": True, "thumb": False, "archive": False,
+             "cookies": "None", "extra": "", "items": "", "match": "", "rate": ""}
+        o.update(over)
+        return o
+
+    def test_the_queue_gains_a_size_column_and_every_add_gets_a_probe(self):
+        self.assertEqual(ripper.gui.queue.COLS[-1], ("size", "Size", 90))
+        import inspect
+        self.assertIn("self._size_soon(iid)", inspect.getsource(rr.App._enqueue))
+        self.assertIn('it.get("size", "")', inspect.getsource(rr.App._restore_queue))
+        self.assertIn("self._size_soon(iid)", inspect.getsource(rr.App._expand))
+        self.assertIn('"size": it.get("size", "")', inspect.getsource(ripper.jobs.save_queue))
+        self.assertIn("columns=[c[0] for c in self.COLS]", inspect.getsource(rr.App._build))
+        app = self._app()
+        iid = app._enqueue("https://svc.test/a", self._opts())
+        self.assertEqual(len(app.tree.values[iid]), 7)   # the Size column rides along
+        self.assertEqual(app.tree.values[iid][2], "Queued")
+        self.assertEqual(app.tree.values[iid][-1], "")   # nothing known yet
+        self.assertEqual(len(app._workers), 1)           # one daemon worker, on demand
+
+    def test_sizes_from_output_sums_what_yt_dlp_printed(self):
+        f = ripper.jobs.sizes_from_output
+        self.assertEqual(f('[{"filesize": 100}, {"filesize_approx": 50}]'), 150)  # merged video+audio
+        self.assertEqual(f('[{"filesize_approx": 700000000}, {"filesize": null}]'), 700000000)
+        self.assertEqual(f("123"), 123)                            # a single format's own size
+        self.assertEqual(f("  88  \n"), 88)
+        self.assertEqual(f('NA\n123\n[{"filesize": 5}]'), 128)     # one entry per line
+        self.assertIsNone(f("NA"))                                 # the site wouldn't say
+        self.assertIsNone(f('[{}, {"filesize": 0}]'))              # nothing knew anything
+        self.assertIsNone(f(""))
+        self.assertIsNone(f(None))
+        self.assertIsNone(f("[oops"))                              # a broken line is skipped
+
+    def test_size_text_is_plain_english(self):
+        s = ripper.jobs.size_text
+        self.assertEqual(s(1536000000), "1.4 GB")
+        self.assertEqual(s(450 * 1024 ** 2), "450 MB")
+        self.assertEqual(s(400 * 1024), "< 1 MB")
+        self.assertEqual(s(0), "?")
+        self.assertEqual(s(None), "?")
+        self.assertEqual(s("junk"), "?")
+        self.assertEqual(s(-5), "?")
+
+    def test_probe_size_only_prints_and_never_downloads(self):
+        seen = {}
+
+        def fake_run(args, log, set_proc):
+            seen["args"] = args
+            return 0, 'NA\n[{"filesize": 200}, {"filesize_approx": 150}]\n600'
+        self._patch(ripper.jobs, "run_capture", fake_run)
+        n = ripper.jobs.probe_size("yt-dlp.exe", "https://svc.test/x", self._opts())
+        self.assertEqual(n, 950)
+        args = seen["args"]
+        self.assertEqual(args[0], "yt-dlp.exe")
+        self.assertIn("https://svc.test/x", args)
+        self.assertIn("--simulate", args)
+        self.assertIn(ripper.jobs.SIZE_PRINT, args)
+        self.assertIn("bv*+ba/b", args)          # the row's own format selection
+        self.assertIn("Z:\\q", args)             # and its own save folder
+        self._patch(ripper.jobs, "run_capture", lambda *a, **k: (1, ""))
+        self.assertIsNone(ripper.jobs.probe_size("yt-dlp.exe", "https://svc.test/x", self._opts()))
+
+    def test_enqueue_schedules_the_probe_and_the_result_fills_the_cell(self):
+        calls = []
+        self._patch(ripper.gui.queue, "tool_path", lambda name: "yt-dlp.exe")
+        self._patch(ripper.gui.queue, "probe_size",
+                    lambda exe, url, o: calls.append(url) or 1610612736)
+        app = self._app()
+        iid = app._enqueue("https://svc.test/a", self._opts())
+        app._size_one(iid)
+        self.assertEqual(app.tree.set(iid, "size"), "1.5 GB")
+        self.assertEqual(app.items[iid]["size"], "1.5 GB")
+        self.assertEqual(app.items[iid]["size_bytes"], 1610612736)
+        self.assertEqual(calls, ["https://svc.test/a"])
+        # the same link + options again: straight from the cache, no second lookup
+        iid2 = app._enqueue("https://svc.test/a", self._opts())
+        self.assertEqual(app.tree.set(iid2, "size"), "1.5 GB")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(app._workers), 1)   # the cache hit never woke a worker
+        # different options: a real second lookup
+        iid3 = app._enqueue("https://svc.test/a", self._opts(quality="720p"))
+        app._size_one(iid3)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(app.tree.set(iid3, "size"), "1.5 GB")
+        # a row that already started is skipped - the download tells its own story
+        calls.clear()
+        app.items[iid3]["status"] = "Working"
+        app._size_one(iid3)
+        self.assertEqual((calls, app.tree.set(iid3, "size")), ([], "1.5 GB"))
+
+    def test_a_failed_lookup_shows_a_question_mark(self):
+        def boom(*a, **k):
+            raise RuntimeError("no network")
+        self._patch(ripper.gui.queue, "tool_path", lambda name: "yt-dlp.exe")
+        self._patch(ripper.gui.queue, "probe_size", boom)
+        app = self._app()
+        iid = app._enqueue("https://svc.test/a", self._opts())
+        app._size_one(iid)
+        self.assertEqual(app.tree.set(iid, "size"), "?")
+        self.assertEqual(app.items[iid]["size"], "?")
+        self.assertIsNone(app.items[iid]["size_bytes"])
+        iid2 = app._enqueue("https://svc.test/a", self._opts())
+        self.assertEqual(app.tree.set(iid2, "size"), "?")   # from the cache, no second try
+        app._size_one(iid2)
+        self.assertEqual(app.tree.set(iid2, "size"), "?")
+
+    def test_the_status_line_warns_when_the_queue_wont_fit(self):
+        self._patch(ripper.gui.queue, "disk_free_gb", lambda p: 1.0)
+        app = self._app()
+        app.items["a"] = {"url": "u", "status": "Queued", "opts": {"outdir": "Z:\\q"},
+                          "size": "2.0 GB", "size_bytes": 2 ** 31}
+        app._summary()
+        self.assertIn("the queue needs about 2.0 GB but the save drive has only 1.0 GB free",
+                      app.status.get())
+        self._patch(ripper.gui.queue, "disk_free_gb", lambda p: 9.0)
+        app._summary()
+        self.assertNotIn("needs about", app.status.get())       # it fits: no nag
+        self._patch(ripper.gui.queue, "disk_free_gb", lambda p: None)
+        app._summary()
+        self.assertNotIn("needs about", app.status.get())       # no measure: no nag
+        app2 = self._app()
+        app2.items["a"] = {"url": "u", "status": "Queued", "opts": {"outdir": "Z:\\q"}}
+        app2._summary()
+        self.assertNotIn("needs about", app2.status.get())      # nothing knows a size yet
+        self.assertEqual(app2.status.get(), "1 queued, 0 done, 0 failed")
+
+    def test_the_start_note_carries_the_total_next_to_the_free_space(self):
+        app = self._app()
+        self.assertEqual(app._start_disk_log(12.0), "Save drive: 12.0 GB free.")
+        app.items["a"] = {"url": "u", "status": "Queued", "opts": {"outdir": "Z:\\q"},
+                          "size_bytes": 2 ** 31}
+        self.assertEqual(app._start_disk_log(12.0),
+                         "Save drive: 12.0 GB free - the queued downloads need about 2.0 GB.")
+        self.assertEqual(app._start_disk_log(1.0),
+                         "Save drive: 1.0 GB free - the queued downloads need about 2.0 GB,"
+                         " more than the drive has.")
+
+    def test_the_total_only_counts_rows_still_to_download(self):
+        app = self._app()
+        app.items = {"a": {"status": "Queued", "size_bytes": 100},
+                     "b": {"status": "Done", "size_bytes": 900},
+                     "c": {"status": "Failed", "size_bytes": 900},
+                     "d": {"status": "Stopped", "size_bytes": 900},
+                     "e": {"status": "Working", "size_bytes": 50},
+                     "f": {"status": "Paused", "size_bytes": 25}}
+        self.assertEqual(app._queued_bytes(), 175)
+
+    def test_a_row_keeps_its_size_when_requeued(self):
+        app = self._app()
+        iid = app._enqueue("https://svc.test/a", self._opts())
+        app.items[iid]["size"] = "1.5 GB"
+        app.tree.set(iid, "size", "1.5 GB")
+        app._requeue_row(iid, row_text="Queued (auto-retry)")
+        self.assertEqual(app.tree.values[iid][2], "Queued (auto-retry)")
+        self.assertEqual(app.tree.values[iid][-1], "1.5 GB")
+
+    def test_the_size_survives_a_restart_and_old_rows_get_one(self):
+        qf = os.path.join(self.tmp, "queue.json")
+        saved = ripper.jobs.QUEUE_FILE
+        self.addCleanup(setattr, ripper.jobs, "QUEUE_FILE", saved)
+        ripper.jobs.QUEUE_FILE = qf
+        app = self._app()
+        iid = app._enqueue("https://svc.test/keep", self._opts())
+        app._apply_size(iid, "1.5 GB", 1610612736)
+        ripper.jobs.save_queue(list(app.items.values()))
+        with open(qf) as fh:
+            data = json.load(fh)
+        self.assertEqual(data[0]["size"], "1.5 GB")             # saved with the queue
+        self.assertEqual(data[0]["size_bytes"], 1610612736)
+        # ... and it comes back with the row, no probe needed
+        app2 = self._app()
+        app2.opts = lambda: self._opts()
+        app2._restore_queue = getattr(rr.App, "_restore_queue").__get__(app2)
+        app2._restore_queue()
+        iid2 = next(iter(app2.items))
+        self.assertEqual(app2.tree.values[iid2][-1], "1.5 GB")
+        self.assertEqual(app2._workers, [])
+        self.assertEqual(app2.items[iid2]["size_bytes"], 1610612736)
+        # a row saved before the Size column: probed quietly after the restore
+        with open(qf, "w", encoding="utf-8") as f:
+            json.dump([{"url": "https://svc.test/old", "opts": {}, "status": "Queued"}], f)
+        app3 = self._app()
+        app3.opts = lambda: self._opts()
+        app3._restore_queue = getattr(rr.App, "_restore_queue").__get__(app3)
+        app3._restore_queue()
+        self.assertEqual(len(app3._workers), 1)
+        self.assertEqual(app3.tree.values[next(iter(app3.items))][-1], "")
+

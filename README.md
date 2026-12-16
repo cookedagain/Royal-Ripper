@@ -137,6 +137,11 @@ Every release tells its own story in a "New in ..." section below, newest first 
   Add queues it the normal way, Pick episodes opens the picker, x says no for the
   session. Nothing is ever added by itself, and the clipboard is only read, never
   logged or saved.
+- **The queue shows sizes.** After a row is queued the app quietly asks yt-dlp what
+  the chosen format would weigh and shows it in a new Size column ("?" when the site
+  won't say). Pressing Start puts the queue's estimated total next to the save drive's
+  free space in the log, and the status line warns when the queue won't fit. Nothing
+  is downloaded to find out, and the answers are remembered per link.
 
 ## New in 1.4.0
 

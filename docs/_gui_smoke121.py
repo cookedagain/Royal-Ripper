@@ -13,6 +13,7 @@ import tkinter as tk
 
 import royalripper as rr
 import ripper
+import ripper.gui.queue
 
 
 def _holders(name):
@@ -43,6 +44,12 @@ _fake_sd = type("FakeSD", (), {"askstring": staticmethod(
     lambda *a, **k: _asked.append(a) or None)})
 for _m in _holders("simpledialog"):
     _m.simpledialog = _fake_sd
+
+# the size probe (1.4.1 task 10) would quietly run the real yt-dlp on every queued row
+# (a network read per row): keep the smoke read-only and network-free by stubbing the
+# scheduling before the app exists - put back before root.destroy() at the end
+_size_soon_real = ripper.gui.queue.QueueMixin._size_soon
+ripper.gui.queue.QueueMixin._size_soon = lambda self, iid: None
 
 fails = []
 
@@ -527,11 +534,48 @@ def _clipboard_offer():
 
 check("a copied link is offered, added the normal way, and x keeps it down", _clipboard_offer)
 
+
+def _size_column():
+    # 1.4.1 task 10: the Size column shows the estimate (the probe scheduling itself is
+    # stubbed above, so nothing touches yt-dlp or the network here) and the status line
+    # warns when the queue won't fit on the save drive
+    saved_soon = app._save_queue_soon
+    saved_free = ripper.gui.queue.disk_free_gb
+    saved_ui = app.ui
+    app._save_queue_soon = lambda: None
+    ripper.gui.queue.disk_free_gb = lambda p: 1.0
+    try:
+        if app.tree.heading("size", "text") != "Size":
+            return "the Size heading reads %r" % app.tree.heading("size", "text")
+        app.ui = lambda fn: fn()          # run the size update where the smoke sees it
+        iid = app._enqueue("https://smoke.test/size", dict(app.opts()))
+        app._apply_size(iid, "4.2 GB", int(4.2 * 1024 ** 3))
+        cell = app.tree.set(iid, "size")
+        if cell != "4.2 GB":
+            return "the Size cell reads %r" % cell
+        app._summary()
+        warn = "the queue needs about 4.2 GB but the save drive has only 1.0 GB free" in app.status.get()
+        app.tree.delete(iid)
+        app.items.pop(iid, None)
+        app._summary()
+        clean = "needs about" not in app.status.get()
+        if not (warn and clean):
+            return "warn=%s clean-after-remove=%s (status %r)" % (warn, clean, app.status.get())
+        return "the estimate lands in the Size column and the status line warns when it won't fit"
+    finally:
+        app._save_queue_soon = saved_soon
+        ripper.gui.queue.disk_free_gb = saved_free
+        app.ui = saved_ui
+
+
+check("the queue shows sizes and warns when they won't fit", _size_column)
+
 check("every pop-up was recorded, none was a real dialog", lambda: (
     "pop-ups recorded: %s" % popped if popped else "none recorded"))
 check("no error or warning pop-ups during the smoke", lambda: (
     [p for p in popped if p in ("showerror", "showwarning")] and "unexpected: %s" % popped or "none"))
 
+ripper.gui.queue.QueueMixin._size_soon = _size_soon_real
 root.destroy()
 print("\n== %s" % ("all good" if not fails else "FAILED: " + ", ".join(fails)))
 sys.exit(1 if fails else 0)

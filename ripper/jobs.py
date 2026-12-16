@@ -433,6 +433,67 @@ def run_capture(args, log, set_proc):
     return code, out
 
 
+# ------------------------------------------------------------ size before downloading (1.4.1 task 10)
+# What a row's chosen format would weigh, asked with --print only (nothing downloads):
+# a merged video+audio selection prints the two chosen formats as a JSON list, a single
+# format prints its own size, and a format the site won't price prints NA.
+SIZE_PRINT = "%(requested_formats,filesize,filesize_approx)j"
+
+
+def sizes_from_output(text):
+    """The bytes yt-dlp's --print reported, summed over every line: a JSON list is a
+    merged video+audio selection (each part's filesize / filesize_approx added), a bare
+    number is one format's size, NA is a format that didn't say. -> the total, or None
+    when nothing knew its size."""
+    total, seen = 0, False
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            n = int(line)
+        except ValueError:
+            n = 0
+            if line.startswith("["):
+                try:
+                    parts = json.loads(line)
+                except ValueError:
+                    parts = []
+                n = sum(f.get("filesize") or f.get("filesize_approx") or 0
+                        for f in parts if isinstance(f, dict))
+        if n > 0:
+            total += n
+            seen = True
+    return total if seen else None
+
+
+def size_text(n):
+    """A size in plain English: '1.5 GB', '450 MB', '< 1 MB', or '?' when it can't
+    be known."""
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    if n <= 0:
+        return "?"
+    if n >= 1024 ** 3:
+        return "%.1f GB" % (n / 1024 ** 3)
+    if n < 1024 ** 2:
+        return "< 1 MB"
+    return "%.0f MB" % (n / 1024 ** 2)
+
+
+def probe_size(exe, url, o, log=lambda t: None, set_proc=lambda p: None):
+    """What the row's chosen format would weigh, in bytes: yt-dlp looks the link up
+    with the row's own options (the same format selection, proxy and sign-in args the
+    download would use) and --print only, so nothing is downloaded. -> the bytes, or
+    None when it can't be told - the site doesn't say, or the lookup failed (a
+    protected title without its sign-in, say)."""
+    args = build_args(exe, url, o) + ["--simulate", "--print", SIZE_PRINT]
+    code, out = run_capture(args, log, set_proc)
+    return sizes_from_output(out)
+
+
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
@@ -1198,7 +1259,8 @@ def save_queue(items):
             continue
         keep.append({"url": it["url"], "opts": it["opts"], "title": it.get("title", ""),
                      "status": "Queued" if it["status"] == "Working" else it["status"],
-                     "shown": it.get("shown", "")})
+                     "shown": it.get("shown", ""),
+                     "size": it.get("size", ""), "size_bytes": it.get("size_bytes")})
     if keep:
         _save_json(QUEUE_FILE, keep)
     elif os.path.exists(QUEUE_FILE):

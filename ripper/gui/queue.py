@@ -6,13 +6,14 @@ import subprocess
 import threading
 import time
 import json
+import queue as queue_mod
 import tkinter as tk
 from types import SimpleNamespace
 from tkinter import ttk, messagebox
 from ripper.tools import SETUP_TOOLS
 
 COLS = (("title", "Title / URL", 380), ("mode", "Mode", 90), ("status", "Status", 110),
-        ("pct", "Progress", 80), ("speed", "Speed", 90), ("eta", "ETA", 70))
+        ("pct", "Progress", 80), ("speed", "Speed", 90), ("eta", "ETA", 70), ("size", "Size", 90))
 
 
 
@@ -22,7 +23,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -55,9 +56,89 @@ class QueueMixin:
         self._maybe_ask_ten_login(url)
         if label is None:
             label = "Audio " + o["audio_fmt"] if o["mode"] == "Audio" else o["quality"] + " " + o["container"]
-        iid = self.tree.insert("", "end", values=(url, label, "Queued", "", "", ""))
+        iid = self.tree.insert("", "end", values=(url, label, "Queued", "", "", "", ""))
         self.items[iid] = dict({"url": url, "opts": dict(o), "status": "Queued"}, **(extra or {}))
+        self._size_soon(iid)
         return iid
+
+    # ---- size before downloading (1.4.1 task 10): after a row is queued, one
+    # background worker asks yt-dlp what the row's chosen format would weigh and the
+    # answer lands in the Size column - one lookup at a time, so adding rows never
+    # waits, and the answer is cached per URL + options. The clipboard is only read
+    # here in spirit: nothing is downloaded, nothing auto-starts.
+    def _size_soon(self, iid):
+        it = self.items.get(iid)
+        if not it or it["status"] != "Queued":
+            return
+        key = self._size_key(it["url"], it["opts"])
+        cache = self.__dict__.setdefault("_size_cache", {})
+        if key in cache:  # already looked this link up with these options
+            self._apply_size(iid, size_text(cache[key]), cache[key])
+            return
+        self.__dict__.setdefault("_size_q", queue_mod.Queue()).put(iid)
+        if not getattr(self, "_size_thread", None):
+            self._size_thread = True
+            self.bg(self._size_worker)
+
+    def _size_key(self, url, o):
+        return json.dumps([url, o], sort_keys=True, default=str)
+
+    def _size_worker(self):
+        """Runs on its own daemon thread for the app's whole life: works through the
+        pending rows one yt-dlp lookup at a time. Only plain data is touched here -
+        the answer lands on the window thread through the pump."""
+        q = self.__dict__.setdefault("_size_q", queue_mod.Queue())
+        while True:
+            self._size_one(q.get())
+
+    def _size_one(self, iid):
+        it = self.items.get(iid)
+        if not it or it["status"] != "Queued":
+            return
+        key = self._size_key(it["url"], it["opts"])
+        cache = self.__dict__.setdefault("_size_cache", {})
+        if key not in cache:
+            n = None
+            exe = tool_path("yt-dlp")
+            if exe:
+                try:
+                    n = probe_size(exe, it["url"], it["opts"])
+                except Exception:
+                    n = None
+            cache[key] = n  # the bytes, or None -> the cell reads "?"
+        self._apply_size(iid, size_text(cache[key]), cache[key])
+
+    def _apply_size(self, iid, text, n):
+        """Land a row's size on the window thread: the Size cell and the item's
+        record (which is how it survives a restart), then the summary so the
+        queue's total moves."""
+        def go():
+            it = self.items.get(iid)
+            if it is None:
+                return
+            it["size"], it["size_bytes"] = text, n
+            if self.tree.exists(iid):
+                self.tree.set(iid, "size", text)
+            self._summary()
+        self.ui(go)
+
+    def _queued_bytes(self):
+        """The estimated size of the rows that still have to download, in bytes
+        (0 when nothing knows its size yet). A working row counts its full size -
+        close enough for a fit check."""
+        return sum(i.get("size_bytes") or 0 for i in self.items.values()
+                   if i.get("size_bytes") and i["status"] in ("Queued", "Working", "Paused"))
+
+    def _start_disk_log(self, free):
+        """The save-drive line for the Start-up log: the free space, and next to it
+        the queue's estimated total when the Size column knows enough."""
+        need = self._queued_bytes()
+        extra = ""
+        if need:
+            extra = " - the queued downloads need about %s" % size_text(need)
+            if need > free * 1024 ** 3:
+                extra += ", more than the drive has"
+        return "Save drive: %.1f GB free%s." % (free, extra)
 
     # ---- show search
     def _save_queue_soon(self):
@@ -81,11 +162,15 @@ class QueueMixin:
             o = dict(self.opts(), **it["opts"])
             st = it.get("status") if it.get("status") in ("Queued", "Failed", "Stopped", "Paused") else "Queued"
             label = "Audio " + o.get("audio_fmt", "") if o.get("mode") == "Audio" else "%s %s" % (o.get("quality", ""), o.get("container", ""))
-            iid = self.tree.insert("", "end", values=(it["url"], label, it.get("shown") or st, "", it.get("title", ""), ""))
+            iid = self.tree.insert("", "end", values=(it["url"], label, it.get("shown") or st, "", it.get("title", ""), "", it.get("size", "")))
             self.items[iid] = {"url": it["url"], "opts": o, "status": st, "title": it.get("title", ""),
-                               "shown": it.get("shown", "")}
+                               "shown": it.get("shown", ""),
+                               "size": it.get("size", ""), "size_bytes": it.get("size_bytes")}
         n_q = sum(1 for it in saved if it.get("status") in ("Queued", "Working"))
         self.log("Restored %d download(s) from last time%s." % (len(saved), " - press Start to carry on" if n_q else ""))
+        for iid, it in self.items.items():
+            if not it.get("size"):  # rows saved before the Size column get one quietly
+                self._size_soon(iid)
         self._summary()
 
     # ---- 1.0.8: helper tools kept up to date
@@ -255,12 +340,13 @@ class QueueMixin:
         """Put a row back in the waiting state: the item's status is set and the row
         shows it in the Status column with progress, speed and ETA cleared. row_text
         lets the row carry a note ('Queued (auto-retry)') while the item's real status
-        stays 'Queued' so the worker will claim it."""
+        stays 'Queued' so the worker will claim it. The size estimate is kept - the
+        options haven't changed."""
         it = self.items[iid]
         it["status"] = status
         if self.tree.exists(iid):
             self.tree.item(iid, values=(it["url"], self.tree.set(iid, "mode"),
-                                        row_text or status, "", "", ""))
+                                        row_text or status, "", "", "", it.get("size", "")))
 
     def retry_failed(self):
         for iid, it in self.items.items():
@@ -817,10 +903,20 @@ class QueueMixin:
         n_paused = st.count("Paused")
         paused = (", %d paused" % n_paused) if n_paused else ""
         timed = getattr(self, "_timed_start_when", "")
-        self.status.set("%d queued, %d done, %d failed%s%s%s" % (
+        fit = ""
+        tot = self._queued_bytes()
+        if tot:  # the Size column knows enough to check the queue against the drive
+            left = [i for i in self.items.values() if i["status"] in ("Queued", "Working", "Paused")]
+            outdir = (left[0]["opts"].get("outdir") if left else None) or self.v["outdir"].get()
+            free = disk_free_gb(outdir)
+            if free is not None and tot > free * 1024 ** 3:
+                fit = ("  -  the queue needs about %s but the save drive has only %.1f GB free"
+                       % (size_text(tot), free))
+        self.status.set("%d queued, %d done, %d failed%s%s%s%s" % (
             st.count("Queued"), st.count("Done"), st.count("Failed"), paused,
             "  -  running" if self.running else "",
-            "  -  starts %s" % timed if timed else ""))
+            "  -  starts %s" % timed if timed else "",
+            fit))
 
     # ---- per-download-thread state (several downloads can run at once)
     _tls = threading.local()
@@ -891,7 +987,7 @@ class QueueMixin:
         if note and not messagebox.askyesno(APP_NAME, note):
             return
         if free is not None:
-            self.log("Save drive: %.1f GB free." % free)
+            self.log(self._start_disk_log(free))
         auto_assign_engines(self.log)
         self.run_stats = {"done": 0, "failed": 0, "new": []}
         self.low_choice = None
@@ -2170,11 +2266,13 @@ class QueueMixin:
         new = []
         for n, url in enumerate(u for u in urls if u not in known):
             iid = self.tree.insert("", "end" if idx is None else idx + 1 + n,
-                                   values=(url, mode, "Queued", "", "", ""))
+                                   values=(url, mode, "Queued", "", "", "", ""))
             new.append((iid, {"url": url, "opts": dict(p["opts"], items=""), "status": "Queued"}))
         order = list(self.items.items())  # keep the worker's order the same as the screen's
         at = next(i for i, (k, _) in enumerate(order) if k == parent) + 1
         self.items = dict(order[:at] + new + order[at:])
+        for iid, _it in new:  # the new episodes get their size estimates too
+            self._size_soon(iid)
         self._summary()
 
     def _write_log_file(self, logs):

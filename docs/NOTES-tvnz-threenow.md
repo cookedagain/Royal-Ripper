@@ -2984,3 +2984,77 @@ Kids channel / Entertains category, SBS Audio and its language-podcast shape,
 generic podcast feed URLs - and over the stay-out list (YouTube in all its forms,
 Vimeo, a news site, Pluto, junk). suite_gui 94 OK on both Pythons, pyflakes clean,
 kwarg sweep OK, smoke == all good. Committed separately from task 9 as asked.
+
+## 2026-12-16 - 1.4.1 task 10: size before downloading
+
+After a row is queued, one background worker asks yt-dlp what the row's chosen
+format would weigh and puts the answer in a new Size column. The design, piece
+by piece:
+
+- The lookup is jobs.probe_size(exe, url, o): build_args(exe, url, o) - the row's
+  own options, so the same format selection, proxy and sign-in args the download
+  would use - plus --simulate and --print. Empirically pinned with the real
+  yt-dlp before writing it: for a merged bv*+ba selection,
+  "%(filesize,filesize_approx)j" prints NA (the merged dict carries no size), but
+  "%(requested_formats,filesize,filesize_approx)j" prints the two chosen formats
+  as a JSON list - so SIZE_PRINT uses the fallback chain and jobs.sizes_from_output
+  sums a JSON list's parts, bare numbers (single formats), skips NA/garbage lines,
+  and answers None when nothing knew its size (playlist lines print one per entry,
+  so a playlist row's size is the sum over its entries). --print implies simulate:
+  nothing is ever downloaded for this.
+- The answer renders with jobs.size_text: "1.4 GB", "450 MB", "< 1 MB" (1024-based,
+  matching disk_free_gb), or "?" for None/0/nonsense - the spec's unknown case.
+  A failed lookup (no size given, a protected title without its sign-in, yt-dlp
+  hiccups) shows "?" too, and the probe logs nothing, so a sign-in-less 10 link
+  doesn't spam the log once per add.
+- The queue side (QueueMixin): _enqueue calls _size_soon(iid) - O(1), so adding
+  never waits. _size_soon answers straight from the per-URL+options cache when it
+  can (the cell fills on the spot), otherwise it queues the row for _size_worker:
+  ONE daemon thread for the app's whole life, blocked on a queue.Queue, working
+  through rows one yt-dlp lookup at a time (a burst of 50 adds is 50 serial
+  lookups, not 50 processes). The result lands via _apply_size through ui() - the
+  Size cell, the item's record, and a _summary so the total moves. Rows that are
+  no longer Queued when their turn comes are skipped. _expand's new episode rows
+  and restored rows without a size get scheduled the same way.
+- The total: item["size_bytes"] (kept alongside the display text) feeds
+  _queued_bytes - rows still to download (Queued/Working/Paused; a working row
+  counts its full size, close enough for a fit check) - and _start_disk_log puts
+  it next to the free space in the Start-up log ("Save drive: 12.0 GB free - the
+  queued downloads need about 2.0 GB.", ", more than the drive has" when it
+  won't fit). _summary warns in the status line when the queued total exceeds the
+  save drive's free space (the first still-to-download row's outdir, like
+  start()'s own heads-up; no warning when nothing knows a size or the drive can't
+  be measured).
+- Persistence: save_queue now carries size/size_bytes with each row, so sizes
+  survive a restart and restored rows don't re-probe. The per-URL+options cache
+  (keyed on json of [url, opts]) is session-only - it exists so a re-added link
+  (the links box only dedupes against Queued/Working) doesn't re-pay the lookup,
+  and so two rows with the same link + options share one answer.
+- Noted quirks along the way (task 12 candidates): _restore_queue's positional
+  insert has always landed the stored title in the Speed column (it vanishes when
+  the download starts and speed goes live) - spotted while adding the seventh
+  value, left as it was. And podcast pages often read "?" because their feed sizes
+  aren't knowable without the feed lookup the download itself does.
+
+Tests: SizeColumnTests in suite_queue.py (11 tests, fakes only - the tree is a
+_SizeTree recording rows/values/cells, ui runs inline, bg captures the worker):
+the column and the add-path wiring (source checks for _enqueue/_restore_queue/
+_expand/save_queue/_build), sizes_from_output over merged/bare/NA/mixed/broken
+lines, size_text's plain English, probe_size's --print-only command built from
+the row's own options, enqueue -> probe -> cell with the cache hit (and the
+options-difference re-probe, and the already-started skip), "?" on a failed
+lookup (cached), the status line's won't-fit warning (and its quiet cases), the
+Start log's total, the total's row filter, requeue keeping the size, and the
+restart round-trip (saved with the queue, restored without a re-probe; pre-Size
+rows get scheduled quietly). The QueueControlTests round-trip fake gained the
+_size bindings it now needs. Smoke: the real _size_soon is stubbed at class level
+for the whole smoke (before App construction - _restore_queue would otherwise
+probe the user's real queue), and a check enqueues a row, lands a 4.2 GB estimate
+through _apply_size with the ui pump run inline, and sees the Size cell plus the
+status line's won't-fit warning (against a patched disk_free_gb), then clean
+again once the row is removed.
+
+Full suites: 688 OK on 3.14.6 and 3.12.10 (~212 s each; the 11 new SizeColumnTests
+plus the follow-up's service-table test included), pyflakes clean on both Pythons
+for every touched file, kwarg sweep OK (65), GUI smoke == all good with zero
+TclError/Traceback lines and the size check passing first try.
