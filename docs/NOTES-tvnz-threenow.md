@@ -2164,3 +2164,44 @@ its History one-liner gain the fix, and the suite-count line moves 519 -> 521 gr
   commit, tag v1.4.0, upload the zip + SHA256SUMS.txt + RoyalRipper-AV-fix.bat
   (present in the repo root) and publish; the push of split + main is done by this
   session.
+
+2026-12-16 — 1.4.0 released
+
+- The owner said "release 1.4.0" (and "remove anything secret or personal as well"),
+  so the session did the whole publish: gh 2.106.1 is signed in as cookedagain
+  (keyring), release body and every public asset swept for personal/secret strings.
+- Secret sweep: every member of the built zip scanned by pattern (emails, C:\Users
+  profile paths, dotted quads, gigya/tokens, password=, "rehearsal"/client names,
+  oopsc/Hermes) - all hits were documentation examples (127.0.0.1 / 192.168.1.20
+  proxy examples, public DoH resolvers, Chrome UA, the sbsfix username/password
+  *parameter* names) - nothing personal or secret ships. RoyalRipper-AV-fix.bat and
+  the release notes read clean too.
+- VirusTotal: no API key in the environment, so the scan went through the in-app
+  browser. VT's upload form lives inside nested shadow roots (4 hosts, two hidden
+  #fileSelector inputs) and a synthetic drag-drop didn't reach Angular's handler,
+  so the zip's bytes were carried into the page via a base64 carrier file
+  (375,664 chars, read in 5 slices), assembled with atob + DataTransfer, set on the
+  modal's input and change-fired - VT accepted it and navigated to the report.
+  Result: 0/63 engines, "No security vendors flagged this file as malicious",
+  analysed 2026-12-16 13:34:06 UTC. Permalink:
+  https://www.virustotal.com/gui/file/b035d9d8a5bb708a783ae169f5be9c4caaecfc94c7922bb317fb4d4935b954ee
+- README line 3 updated to the 1.4.0 permalink, committed with the house message
+  ("README line 3: VirusTotal permalink to the 1.4.0 zip - 0/63 engines (clean).",
+  656c072f), main ff-merged to it, both branches pushed. Note: the shipped zip's
+  own README still cites 1.3.2's scan - same as 1.3.2, whose zip (built at the
+  VERSION-step commit 1229af5e) carried 1.3.1's permalink; a zip can never carry
+  its own scan's permalink (chicken-and-egg), the repo README carries the latest.
+- Tag v1.4.0 created and pushed: LIGHTWEIGHT, on the README commit (656c072f),
+  matching v1.3.2 (git cat-file -t v1.3.2 = commit; the VT line lives in the
+  commit message, not a tag annotation - the earlier session note that v1.3.2 was
+  annotated was wrong).
+- GitHub release published: "Royal Ripper 1.4.0" at
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.0 - not draft, not
+  prerelease, shows as latest. Body = the README "New in 1.4.0" section verbatim
+  (UTF-8 no BOM; v1.3.2's body was its section verbatim too, just mangled with a
+  BOM by a PowerShell redirect). Assets verified: RoyalRipper-v1.4.0.zip (281,746
+  bytes, same as the scanned local file), SHA256SUMS.txt (89 bytes), and
+  RoyalRipper-AV-fix.bat (4,960 bytes) as a separate download - the AV-fix bat
+  travels beside the zip, not inside it (one antivirus's heuristic flags it in an
+  archive).
+
