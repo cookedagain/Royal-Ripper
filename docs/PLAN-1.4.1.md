@@ -12,6 +12,7 @@
 - Task 8 Remember the layout - DONE f16341ce
 - Task 9 Link on the clipboard (opt-in) - DONE b3260b65
 - Task 10 Size before downloading - DONE 4a147f73 + 054fb5942
+- Task 11 Watch list details - DONE 9313cbd71
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -55,7 +56,7 @@
   Show the queue's total next to the free space on the save drive, and warn in the status line
   if it won't fit. Cache per URL+options; never slow down adding. Tests.
 
-## Task 11 - Watch list details
+## Task 11 - Watch list details (DONE 9313cbd71)
 - Columns: last checked, last new episode found, next check.
 - Per-show overrides: quality, save folder, file naming (blank = use the main settings). Tests.
 
