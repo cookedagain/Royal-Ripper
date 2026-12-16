@@ -8,6 +8,7 @@
 - Cookie fallback (user report) - DONE 7de974a9
 - Task 5 Start later / when done - DONE 50f5a4bc
 - Task 6 Option presets - DONE 1f776e37
+- Task 7 Keyboard shortcuts - DONE 94df9996
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -27,7 +28,7 @@
   preset fills all the options. Ship two starters: "Best quality (MKV)" and "Audio only".
 - Stored in settings; included in export/import. Tests.
 
-## Task 7 - Keyboard shortcuts
+## Task 7 - Keyboard shortcuts (DONE 94df9996)
 - Ctrl+V in the main window pastes the clipboard into the links box (if focus isn't already in a
   text box), Ctrl+Enter = Add to queue, Delete = remove selected rows (asks first if any are
   running), Ctrl+F = search in History, F5 = Check watch list now, Ctrl+, = Settings.
