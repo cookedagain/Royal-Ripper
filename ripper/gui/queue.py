@@ -45,6 +45,10 @@ from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_
 COOKIE_READ = re.compile(r"could not find .*cookies|failed to decrypt with dpapi|"
                          r"could not copy .* cookie|cookies database|failed to load cookies", re.I)
 
+# When the queue is done, Sleep / Shut down gets this many seconds of countdown
+# window (with a big Cancel button) before the Windows command runs.
+WHEN_DONE_SECONDS = 60
+
 
 class QueueMixin:
     def _enqueue(self, url, o, label=None, extra=None):
@@ -417,6 +421,197 @@ class QueueMixin:
             self._retry_one(iid)
         self._summary()
 
+    # ---- start later (1.4.1 task 5)
+
+    def _later_button(self):
+        """The queue bar's Start later button: opens the time picker, or - once a
+        timed start is waiting - cancels it (the button then reads Cancel start)."""
+        if getattr(self, "_timed_start_after", None):
+            self._timed_start_cancel()
+            return
+        self._start_later_dialog()
+
+    def _start_later_dialog(self):
+        """'Start the queue at ...': hour and minute pickers plus today/tomorrow.
+        Royal Ripper has to stay open for the timed start to fire - the dialog says
+        so, because if the app is closed, nothing happens."""
+        win = tk.Toplevel(self.root)
+        win.title("Start the queue later")
+        win.transient(self.root)
+        f = ttk.Frame(win)
+        f.pack(fill="both", expand=True, padx=14, pady=10)
+        r = ttk.Frame(f)
+        r.pack(anchor="w")
+        ttk.Label(r, text="Start the queue at").pack(side="left")
+        hours = ["%02d" % n for n in range(24)]
+        minutes = ["%02d" % (5 * n) for n in range(12)]
+        hh = tk.StringVar(value=hours[(time.localtime().tm_hour + 1) % 24])
+        mm = tk.StringVar(value="00")
+        ttk.Combobox(r, textvariable=hh, state="readonly", width=5, values=hours).pack(side="left", padx=4)
+        ttk.Label(r, text=":").pack(side="left")
+        ttk.Combobox(r, textvariable=mm, state="readonly", width=5, values=minutes).pack(side="left", padx=4)
+        day = tk.StringVar(value="today")
+        dr = ttk.Frame(f)
+        dr.pack(anchor="w", pady=(6, 0))
+        for text, val in (("Today", "today"), ("Tomorrow", "tomorrow")):
+            ttk.Radiobutton(dr, text=text, value=val, variable=day).pack(side="left")
+        ttk.Label(f, foreground="#888", wraplength=380, justify="left", text=(
+            "The queue starts by itself at that time. Royal Ripper has to stay open - "
+            "if the app is closed, nothing happens.")).pack(anchor="w", pady=6)
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=(4, 0))
+        ttk.Button(b, text="Cancel", command=win.destroy).pack(side="right")
+        ttk.Button(b, text="Set it", command=lambda: (
+            self._timed_start_set(hh.get(), mm.get(), day.get()) and win.destroy())).pack(side="right", padx=6)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        win.lift()
+
+    def _timed_start_set(self, h, m, day="today"):
+        """Arm the timed start for h:m today or tomorrow; a time that has already
+        gone today is refused. -> True when armed."""
+        try:
+            hh, mm = int(h), int(m)
+        except ValueError:
+            return False
+        lt = time.localtime()
+        target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + (1 if day == "tomorrow" else 0),
+                              hh, mm, 0, 0, 0, -1))
+        if day != "tomorrow" and target <= time.time():
+            messagebox.showinfo(APP_NAME, "That time today has already gone - pick a "
+                                          "later time, or choose tomorrow.")
+            return False
+        self._timed_start_cancel(silent=True)  # re-arming replaces the previous timer
+        when = "%02d:%02d %s" % (hh, mm, day)
+        self._timed_start_when = when
+        self._timed_start_after = self.root.after(
+            max(1000, int((target - time.time()) * 1000)), self._timed_start_go)
+        if hasattr(self, "b_later"):
+            self.b_later.configure(text="Cancel start")
+        self.log("The queue will start by itself at %s." % when)
+        self._summary()
+        return True
+
+    def _timed_start_cancel(self, silent=False):
+        """Drop the timed start (the button's Cancel, or a manual Start that makes
+        it pointless). silent=True inside re-arming, where the new line tells it."""
+        aid = getattr(self, "_timed_start_after", None)
+        if aid:
+            try:
+                self.root.after_cancel(aid)
+            except Exception:
+                pass
+        self.__dict__.pop("_timed_start_after", None)
+        self.__dict__.pop("_timed_start_when", None)
+        if hasattr(self, "b_later"):
+            self.b_later.configure(text="Start later")
+        if not silent:
+            self.log("Cancelled the timed start.")
+            self._summary()
+
+    def _timed_start_go(self):
+        """The timed start fired: start the queue - unless nothing is queued any
+        more, in which case nothing happens beyond a line in the log."""
+        self.__dict__.pop("_timed_start_after", None)
+        when = self.__dict__.pop("_timed_start_when", None) or ""
+        if hasattr(self, "b_later"):
+            self.b_later.configure(text="Start later")
+        if not any(i["status"] == "Queued" for i in self.items.values()):
+            self.log("The timed start came around%s, but nothing is queued."
+                     % (" (%s)" % when if when else ""))
+            self._summary()
+            return
+        self.log("It's %s - starting the queue as planned." % when)
+        self.start()
+
+    # ---- when the queue is done (1.4.1 task 5)
+
+    def _when_done_begin(self, mode):
+        """The queue finished on its own: Sleep or Shut down the PC if the setting
+        asks for it - but never over a running recording or a failure, and only
+        once the 60-second countdown window has finished (its Cancel stops it)."""
+        if mode not in ("Sleep", "Shut down"):
+            return
+        st = [i["status"] for i in self.items.values()]
+        if "Failed" in st:
+            self.log("The queue is done, but something failed, so the PC stays on.")
+            return
+        if self.running or any(i.get("live") or i.get("in_process") for i in self.items.values()):
+            self.log("The queue is done, but a recording is running, so the PC stays on.")
+            return
+        self._when_done_mode = mode
+        self._when_done_left = WHEN_DONE_SECONDS
+        self._when_done_after = None
+        try:
+            self._when_done_window()
+        except Exception:
+            pass  # windowless tests keep counting down to the (mocked) command
+        self.log("The queue is done: %s in %d seconds - press Cancel to stay up."
+                 % ("sleeping" if mode == "Sleep" else "shutting the PC down", WHEN_DONE_SECONDS))
+        self._when_done_after = self.root.after(1000, self._when_done_tick)
+
+    def _when_done_window(self):
+        """The 60-second countdown with the big Cancel button."""
+        win = tk.Toplevel(self.root)
+        self._when_done_win = win
+        win.title("When the queue is done")
+        win.transient(self.root)
+        f = ttk.Frame(win)
+        f.pack(fill="both", expand=True, padx=18, pady=14)
+        self._when_done_msg = tk.StringVar(value="%s in %d seconds" % (
+            "Sleeping" if self._when_done_mode == "Sleep" else "Shutting down",
+            self._when_done_left))
+        ttk.Label(f, textvariable=self._when_done_msg, font=("", 12, "bold"),
+                  wraplength=380, justify="center").pack(pady=(0, 10))
+        ttk.Button(f, text="Cancel", command=self._when_done_cancel).pack(ipadx=24, ipady=8)
+        win.lift()
+
+    def _when_done_tick(self):
+        self._when_done_left -= 1
+        if self._when_done_left <= 0:
+            mode = self._when_done_mode
+            self._when_done_cleanup()
+            self.log("The queue is done - %s now."
+                     % ("sleeping" if mode == "Sleep" else "shutting the PC down"))
+            self._power_now(mode)
+            return
+        msg = getattr(self, "_when_done_msg", None)
+        if msg is not None:
+            msg.set("%s in %d seconds" % ("Sleeping" if self._when_done_mode == "Sleep"
+                                          else "Shutting down", self._when_done_left))
+        self._when_done_after = self.root.after(1000, self._when_done_tick)
+
+    def _when_done_cancel(self):
+        self._when_done_cleanup()
+        self.log("Cancelled - the PC stays on.")
+
+    def _when_done_cleanup(self):
+        aid = getattr(self, "_when_done_after", None)
+        if aid:
+            try:
+                self.root.after_cancel(aid)
+            except Exception:
+                pass
+        win = getattr(self, "_when_done_win", None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        for k in ("_when_done_after", "_when_done_win", "_when_done_msg",
+                  "_when_done_mode", "_when_done_left"):
+            self.__dict__.pop(k, None)
+
+    def _power_now(self, mode):
+        """Windows' own commands: shutdown /s /t 0 to shut down, sleep via the
+        power profiler's SetSuspendState. The tests mock these - nothing real
+        ever sleeps from a test run."""
+        if not IS_WIN:
+            return
+        args = (["shutdown", "/s", "/t", "0"] if mode == "Shut down"
+                else ["rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0"])
+        self.log("%s the PC now." % ("Shutting down" if mode == "Shut down" else "Sleeping"))
+        subprocess.Popen(args, creationflags=NO_WINDOW)
+
     def _arm_auto_retry(self, iid, item, why):
         """The one automatic second try for a failed download (Settings > General),
         armed to fire about ten minutes later - site rough patches like a licence
@@ -621,9 +816,11 @@ class QueueMixin:
         self.total.configure(value=100 * done / len(st) if st else 0)
         n_paused = st.count("Paused")
         paused = (", %d paused" % n_paused) if n_paused else ""
-        self.status.set("%d queued, %d done, %d failed%s%s" % (
+        timed = getattr(self, "_timed_start_when", "")
+        self.status.set("%d queued, %d done, %d failed%s%s%s" % (
             st.count("Queued"), st.count("Done"), st.count("Failed"), paused,
-            "  -  running" if self.running else ""))
+            "  -  running" if self.running else "",
+            "  -  starts %s" % timed if timed else ""))
 
     # ---- per-download-thread state (several downloads can run at once)
     _tls = threading.local()
@@ -665,6 +862,8 @@ class QueueMixin:
     def start(self):
         if self.running or self.busy_tools:
             return
+        if getattr(self, "_timed_start_after", None):
+            self._timed_start_cancel(silent=True)  # a manual Start beats the timed one
         if self.urls.get("1.0", "end").strip():
             self.add_urls()
         if not any(i["status"] == "Queued" for i in self.items.values()):

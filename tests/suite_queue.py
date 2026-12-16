@@ -3004,3 +3004,236 @@ class CookieFallbackTests(unittest.TestCase):
         self.assertEqual(len(made), 1)
         self.assertEqual(asked, ["https://iview.abc.net.au/ep1"])
         self.assertTrue(any("close Firefox completely and Retry" in l for l in app.logs))
+
+
+class _FakeRoot:
+    """after/after_cancel that record instead of timing anything."""
+    def __init__(self):
+        self.afters = []   # (id, ms, fn) in scheduling order
+        self.cancelled = []
+        self._n = 0
+
+    def after(self, ms, fn):
+        self._n += 1
+        self.afters.append((self._n, ms, fn))
+        return self._n
+
+    def after_cancel(self, aid):
+        self.cancelled.append(aid)
+        self.afters = [a for a in self.afters if a[0] != aid]  # a real cancel unschedules
+
+
+class StartLaterTests(unittest.TestCase):
+    """1.4.1 task 5: 'Start later' arms a single root.after for a today/tomorrow
+    time, the button doubles as its Cancel, a time that has already gone today is
+    refused, and when it fires the queue starts - unless nothing is queued anymore."""
+
+    def _app(self):
+        logs = []
+        app = SimpleNamespace(items={}, running=False, busy_tools=False, logs=logs,
+                              root=_FakeRoot(), log=logs.append, _summary=lambda: None)
+        for m in ("_later_button", "_start_later_dialog", "_timed_start_set",
+                  "_timed_start_cancel", "_timed_start_go"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _soon(self):
+        """(h, m, day) for a time that is guaranteed to still be ahead."""
+        lt = time.localtime()
+        if (lt.tm_hour, lt.tm_min) < (23, 58):
+            return "23", "59", "today"
+        return "00", "00", "tomorrow"
+
+    def test_arming_schedules_one_timer_and_rearming_replaces_it(self):
+        app = self._app()
+        h, m, day = self._soon()
+        self.assertEqual(app._timed_start_set(h, m, day), True)
+        self.assertEqual([a for a, _, _ in app.root.afters], [1])   # exactly one timer
+        aid, ms, fn = app.root.afters[0]
+        self.assertTrue(0 < ms <= 24 * 3600 * 1000)                 # still ahead, within a day
+        self.assertIs(fn.__func__, rr.App._timed_start_go)
+        self.assertEqual(app.logs, ["The queue will start by itself at %s:%s %s." % (h, m, day)])
+        self.assertEqual(app._timed_start_set("00", "00", "tomorrow"), True)
+        self.assertEqual([a for a, _, _ in app.root.afters], [2])  # one live timer, the new one
+        self.assertEqual(app.root.cancelled, [aid])
+        self.assertEqual(app.logs[-1], "The queue will start by itself at 00:00 tomorrow.")
+
+    def test_a_time_that_has_already_gone_today_is_refused(self):
+        app = self._app()
+        shown = []
+        saved_mb = ripper.gui.queue.messagebox
+        self.addCleanup(setattr, ripper.gui.queue, "messagebox", saved_mb)
+        ripper.gui.queue.messagebox = SimpleNamespace(showinfo=lambda *a, **k: shown.append(a))
+        past = "%02d" % ((time.localtime().tm_hour - 1) % 24)  # an hour ago (23:xx just after midnight)
+        self.assertEqual(app._timed_start_set(past, "00", "today"), False)
+        self.assertEqual(len(shown), 1)                     # the plain-English refusal
+        self.assertEqual(app.root.afters, [])               # nothing was armed
+        self.assertEqual(app._timed_start_set(past, "00", "tomorrow"), True)
+        self.assertGreater(app.root.afters[0][1], 20 * 3600 * 1000)  # tomorrow is always ahead
+
+    def test_the_button_cancels_when_armed_and_opens_the_picker_otherwise(self):
+        app = self._app()
+        opened = []
+        app._start_later_dialog = lambda: opened.append(1)
+        app._later_button()
+        self.assertEqual(opened, [1])                       # nothing armed: the picker opens
+        app._timed_start_set("00", "00", "tomorrow")
+        app._later_button()                                 # armed: the button cancels
+        self.assertEqual(app.root.cancelled, [1])
+        self.assertNotIn("_timed_start_after", app.__dict__)
+        self.assertEqual(app.logs[-1], "Cancelled the timed start.")
+
+    def test_when_it_fires_the_queue_starts_unless_nothing_is_queued(self):
+        app = self._app()
+        started = []
+        app.start = lambda: started.append(1)
+        app.items["a"] = {"status": "Queued"}
+        h, m, day = self._soon()
+        app._timed_start_set(h, m, day)
+        app._timed_start_go()
+        self.assertEqual(started, [1])
+        self.assertNotIn("_timed_start_after", app.__dict__)  # firing cleared the state
+        self.assertEqual(app.logs[-1], "It's %s:%s %s - starting the queue as planned." % (h, m, day))
+        empty = self._app()
+        started2 = []
+        empty.start = lambda: started2.append(1)
+        empty._timed_start_set("00", "00", "tomorrow")
+        empty._timed_start_go()
+        self.assertEqual(started2, [])                      # nothing queued: no start
+        self.assertTrue(any("nothing is queued" in l for l in empty.logs))
+
+    def test_the_status_line_carries_the_pending_start_and_start_cancels_it(self):
+        app = self._app()
+        got = []
+        app.status = SimpleNamespace(set=lambda v: got.append(v))
+        app.total = SimpleNamespace(configure=lambda **k: None)
+        app._save_queue_soon = lambda: None
+        app._summary = rr.App._summary.__get__(app)
+        app._timed_start_set("07", "20", "tomorrow")
+        self.assertTrue(any("starts 07:20 tomorrow" in v for v in got))
+        app._timed_start_cancel(silent=True)
+        app._summary()
+        self.assertNotIn("starts 07:20", got[-1])
+        import inspect
+        self.assertLess(inspect.getsource(rr.App.start).index("_timed_start_cancel"),
+                        inspect.getsource(rr.App.start).index("add_urls"))
+
+
+class WhenDoneTests(unittest.TestCase):
+    """1.4.1 task 5: when the queue is done the PC can sleep or shut down - but only
+    once the 60-second countdown has finished (its Cancel stops everything), and
+    never when a recording is running or something failed. The Windows commands are
+    mocked here: nothing real ever sleeps from a test run."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="whendone-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _app(self, **rows):
+        logs = []
+        app = SimpleNamespace(items={}, stop_flag=False, running=False, logs=logs,
+                              root=_FakeRoot(), log=logs.append)
+        for m in ("_when_done_begin", "_when_done_window", "_when_done_tick",
+                  "_when_done_cancel", "_when_done_cleanup", "_power_now"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        for iid, status in rows.items():
+            app.items[iid] = {"status": status}
+        return app
+
+    def _tick(self, app):
+        _aid, ms, fn = app.root.afters.pop()
+        fn()
+        return ms
+
+    def test_the_countdown_runs_its_full_length_before_the_command_fires(self):
+        app = self._app()
+        made = []
+        app._power_now = lambda mode: made.append(mode)
+        app._when_done_begin("Sleep")
+        self.assertEqual(len(app.root.afters), 1)
+        self.assertTrue(any("press Cancel to stay up" in l for l in app.logs))
+        for _ in range(ripper.gui.queue.WHEN_DONE_SECONDS - 1):
+            self.assertEqual(self._tick(app), 1000)
+            self.assertEqual(made, [])            # never before the countdown finished
+        self._tick(app)
+        self.assertEqual(made, ["Sleep"])         # exactly when the countdown finished
+        self.assertEqual(app.root.afters, [])     # and nothing is left ticking
+        self.assertTrue(any("sleeping now" in l for l in app.logs))
+
+    def test_cancelling_mid_countdown_stops_everything(self):
+        app = self._app()
+        made = []
+        app._power_now = lambda mode: made.append(mode)
+        app._when_done_begin("Shut down")
+        self._tick(app)
+        aid = app.root.afters[0][0]
+        app._when_done_cancel()
+        self.assertEqual(app.root.cancelled, [aid])
+        self.assertEqual(made, [])                # cancelled: the command never runs
+        self.assertEqual(app.root.afters, [])
+        self.assertTrue(any("Cancelled - the PC stays on" in l for l in app.logs))
+        app._when_done_begin("Sleep")             # and a fresh countdown arms cleanly
+        self.assertEqual(len(app.root.afters), 1)
+
+    def test_skipped_when_a_recording_is_running_or_something_failed(self):
+        made = []
+        failed = self._app(a="Failed")
+        failed._power_now = lambda mode: made.append(mode)
+        failed._when_done_begin("Sleep")
+        self.assertEqual((failed.root.afters, made), ([], []))
+        self.assertTrue(any("something failed" in l for l in failed.logs))
+        live = self._app()
+        live.items["b"] = {"status": "Working", "live": True}
+        live._power_now = lambda mode: made.append(mode)
+        live._when_done_begin("Sleep")
+        self.assertEqual(live.root.afters, [])
+        crawl = self._app()
+        crawl.items["c"] = {"status": "Working", "in_process": True}
+        crawl._power_now = lambda mode: made.append(mode)
+        crawl._when_done_begin("Sleep")
+        self.assertEqual(crawl.root.afters, [])
+        self.assertEqual(made, [])                # nothing slept or shut down at all
+
+    def test_the_nothing_setting_does_nothing(self):
+        app = self._app()
+        made = []
+        app._power_now = lambda mode: made.append(mode)
+        app._when_done_begin("Nothing")
+        self.assertEqual((app.root.afters, made, app.logs), ([], [], []))
+
+    def test_the_pump_hook_fires_after_the_queue_finishes_not_on_a_stop(self):
+        import inspect
+        src = inspect.getsource(rr.App._pump)
+        self.assertIn('self._when_done_begin(self.v["when_done"].get())', src)
+        head = src.partition("_when_done_begin")[0]
+        self.assertIn("not self.stop_flag", head)   # a stopped queue never powers down
+
+    def test_the_windows_commands_are_the_real_ones(self):
+        made = []
+
+        def fake_popen(args, creationflags=0):
+            made.append((list(args), creationflags))
+
+        with mock.patch.object(ripper.gui.queue.subprocess, "Popen", fake_popen):
+            app = self._app()
+            app._power_now("Shut down")
+            app._power_now("Sleep")
+        self.assertEqual(made[0][0], ["shutdown", "/s", "/t", "0"])
+        self.assertEqual(made[1][0], ["rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0"])
+        self.assertEqual(made[0][1], ripper.gui.queue.NO_WINDOW)
+
+    def test_the_setting_survives_a_140_settings_file_and_a_stray_value(self):
+        self.assertEqual(ripper.paths.DEFAULTS["when_done"], "Nothing")
+        p = os.path.join(self.tmp, "settings.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "cfg_ver": "2"}, f)
+        saved = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
+        ripper.paths.SETTINGS_FILE = p
+        self.assertEqual(ripper.paths.load_settings()["when_done"], "Nothing")  # a 1.4.0 file without the key
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"when_done": "Reboot"}, f)
+        self.assertEqual(ripper.paths.load_settings()["when_done"], "Nothing")  # a stray choice resets
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"when_done": "Sleep"}, f)
+        self.assertEqual(ripper.paths.load_settings()["when_done"], "Sleep")    # a real choice travels

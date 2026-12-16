@@ -192,6 +192,37 @@ check("queue control: move, pause and resume a row", check_queue_control)
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
 
+check("Start later dialog opens", open_and_close("startlater", app._later_button))
+check("Start later left nothing armed", lambda: (
+    getattr(app, "_timed_start_after", None) is None or "a timed start survived the smoke!"))
+
+
+def check_when_done_countdown():
+    # 1.4.1 task 5: the countdown arms and its Cancel stops everything - with the
+    # power command mocked, so the smoke can never sleep or shut the PC down
+    made = []
+    saved_window = app._when_done_window
+    app._power_now = lambda mode: made.append(mode)
+
+    def quiet_window():
+        saved_window()
+        app._when_done_win.withdraw()   # the smoke never shows a window
+
+    app._when_done_window = quiet_window
+    try:
+        app._when_done_begin("Sleep")
+        armed = getattr(app, "_when_done_after", None) is not None
+        app._when_done_cancel()
+        return (armed and not made and getattr(app, "_when_done_after", None) is None
+                and "countdown armed and cancelled, no power command")
+    finally:
+        app.__dict__.pop("_power_now", None)
+        app.__dict__.pop("_when_done_window", None)
+
+
+check("When the queue is done: the countdown arms and its Cancel stops it",
+      check_when_done_countdown)
+
 check("every pop-up was recorded, none was a real dialog", lambda: (
     "pop-ups recorded: %s" % popped if popped else "none recorded"))
 check("no error or warning pop-ups during the smoke", lambda: (

@@ -2654,3 +2654,46 @@ second, fully quiet 3.14 run plus the 3.12 run both came back OK. pyflakes clean
 on both interpreters, kwarg sweep OK (65), GUI smoke == all good with zero
 TclError/Traceback lines (its first attempt ran next to the suite and tripped the
 working-folder guard with the app's own log line - the guard works).
+
+Committed: 7de974a9 (10 files, +430/-6).
+
+## 2026-12-16 - 1.4.1 task 5: start the queue later; sleep or shut down when it's done
+
+Owner spec, applied as given: a "Start later" button on the queue bar opens a time
+picker (hours 00-23, minutes on a 5-minute grid, Today/Tomorrow radios); the pending
+start shows in the status line and the same button cancels it ("Cancel start"). The
+dialog says the app must stay open - if the app is closed, nothing happens. A time
+that has already gone today is refused with a plain message. Arming schedules exactly
+one root.after to _timed_start_go, which starts the queue unless nothing is queued
+any more; a manual Start cancels the timed start quietly (start()'s top, guarded so
+fake apps and old callers without the attribute are safe).
+
+"When the queue is done:" (Settings > General) is Nothing (default) / Sleep /
+Shut down, a readonly combobox with a grey hint. The pump's finished branch calls
+_when_done_begin(self.v["when_done"].get()) only when the queue wasn't stopped. It
+skips entirely when a recording is running (a live row or an in-process slice crawl)
+or anything failed, logging why the PC stays on. Otherwise a 60-second countdown
+window (WHEN_DONE_SECONDS) with a big Cancel button runs; _when_done_tick only calls
+_power_now when the countdown reaches 0, and _when_done_cancel after_cancels the
+timer and destroys the window, so the command never fires without the countdown
+finishing. _power_now runs Windows' own commands: shutdown /s /t 0, sleep via
+rundll32 powrprof SetSuspendState 0,1,0 (NO_WINDOW). The countdown window creation
+is try/except-guarded so windowless suite tests still count down to the mocked
+command. load_settings choice-checks when_done back to "Nothing" on a stray value,
+so it survives a 1.4.0 settings.json.
+
+Tests: StartLaterTests (one timer, re-arm replaces it, past-today refusal, the
+button's dual role, fire starts the queue / nothing queued does nothing, the status
+line carries the pending start, and source checks that start() cancels before its
+work begins) and WhenDoneTests (59 ticks never fire the command, the 60th does,
+mid-countdown cancel stops everything, the Failed / live / in_process skips, the
+Nothing setting does nothing, the pump hook's placement behind the stop_flag check,
+the real command arrays, and the setting's survival through a 1.4.0 file and a
+stray value). Smoke: the Start later dialog opens and closes unarmed, and the
+when-done countdown arms and cancels with the power command mocked (and the
+countdown window withdrawn), so the smoke can never sleep the machine.
+
+Full suites: 639 OK on 3.14.6 and 3.12.10 (sequential, ~212-237 s each); pyflakes
+clean on both; kwarg sweep OK (65); GUI smoke == all good, zero TclError/Traceback
+lines, with the three new checks passing (the picker opens and closes unarmed; the
+countdown arms and cancels with no power command).

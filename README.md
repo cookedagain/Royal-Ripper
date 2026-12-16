@@ -103,6 +103,15 @@ Every release tells its own story in a "New in ..." section below, newest first 
   app-bound encrypted, so there the app says plainly what to do: close the browser completely,
   or sign in with Firefox, which Royal Ripper reads reliably - and the checkup's sign-in lines
   say the same instead of a plain green.
+- **Start the queue later, and let the PC sleep when it's done.** "Start later" on the
+  queue bar opens a time picker (hour and minute on a 5-minute grid, today or tomorrow):
+  the queue then starts by itself at that time. The status line shows what's planned and
+  the same button cancels it; if the app is closed before the time comes, nothing happens
+  - the dialog says so. And "When the queue is done" (Settings > General) can Sleep or
+  Shut down the PC once everything finished: a 60-second countdown window with a big
+  Cancel button comes first, it's skipped entirely when a recording is running or
+  anything failed, and stopping the queue yourself means nothing happens. Windows' own
+  commands do the work (shutdown /s /t 0; sleep via SetSuspendState).
 
 ## New in 1.4.0
 

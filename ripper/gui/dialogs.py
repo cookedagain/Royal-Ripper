@@ -507,6 +507,14 @@ class DialogsMixin:
             "the row says 'Waiting for the site to settle' while it checks - a licence "
             "server's rough patch or a CDN refusing in bursts usually passes by itself, "
             "and a retry fired into it just fails again")).pack(anchor="w", **pad)
+        r = row(g)
+        ttk.Label(r, text="When the queue is done:").pack(side="left")
+        ttk.Combobox(r, textvariable=self.v["when_done"], state="readonly", width=11,
+                     values=["Nothing", "Sleep", "Shut down"]).pack(side="left", padx=4)
+        ttk.Label(r, foreground="#888", wraplength=430, justify="left",
+                  text=("sleep or shut the PC down once everything finished. A 60-second "
+                        "countdown with a Cancel button comes first, and it's skipped "
+                        "when a recording is running or something failed")).pack(side="left")
         ttk.Checkbutton(g, text="Write a receipt for each download",
                         variable=self.v["receipts"]).pack(anchor="w", **pad)
         ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(

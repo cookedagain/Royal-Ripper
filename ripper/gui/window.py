@@ -264,6 +264,8 @@ class WindowMixin:
         self.b_start.pack(side="left")
         self.b_stop = ttk.Button(bar, text="Stop", command=self.stop, state="disabled")
         self.b_stop.pack(side="left", padx=4)
+        self.b_later = ttk.Button(bar, text="Start later", command=self._later_button)
+        self.b_later.pack(side="left", padx=4)
         ttk.Button(bar, text="Remove selected", command=self.remove_selected).pack(side="left")
         ttk.Button(bar, text="Retry failed", command=self.retry_failed).pack(side="left", padx=4)
         ttk.Button(bar, text="Clear finished", command=self.clear_finished).pack(side="left")
@@ -487,6 +489,8 @@ class WindowMixin:
                             else:
                                 text = "%d done%s" % (st["done"], ", %d failed" % st["failed"] if st["failed"] else "")
                             notify(APP_NAME + " - queue finished", text, self.v["sound"].get())
+                        if not self.stop_flag:
+                            self._when_done_begin(self.v["when_done"].get())
                     elif kind in ("plugin_results", "plugin_installed"):
                         self._plugin_msg(msg)
                     elif kind == "call":

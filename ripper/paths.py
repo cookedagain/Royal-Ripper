@@ -187,6 +187,7 @@ DEFAULTS = {
     "dark": False, "notify": True, "sound": True, "min_free_gb": "5", "watch_daily": True,
     "autoretry": False, "weatherretry": True, "receipts": False, "decodeverify": False,
     "audiodesc": False,
+    "when_done": "Nothing",  # when the queue is done: Nothing / Sleep / Shut down
     "allaudio": False,  # keep every audio track the site offers (main + described), not one
     "nfo": "Off", "thumbfile": True, "search_in": "All 5 channels", "cfg_ver": "2",
     "use_mkvmerge": True, "min_quality": "720p", "parallel": "1", "tools_autoupdate": True,
@@ -259,7 +260,7 @@ def load_settings():
                        ("enc_codec", ENC_CODECS), ("enc_quality", ENC_QUALITY),
                        ("enc_speed", ENC_SPEED), ("enc_resize", ENC_RESIZE), ("enc_audio", ENC_AUDIO),
                        ("enc_vendor", [""] + GPU_VENDORS), ("nfo", NFO_STYLES), ("min_quality", MIN_QUALITIES),
-                       ("parallel", PARALLEL)):
+                       ("parallel", PARALLEL), ("when_done", ("Nothing", "Sleep", "Shut down"))):
         if s[k] not in choices:
             s[k] = DEFAULTS[k]
     if not str(s["outdir"]).strip():
