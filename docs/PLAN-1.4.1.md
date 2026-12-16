@@ -10,6 +10,7 @@
 - Task 6 Option presets - DONE 1f776e37
 - Task 7 Keyboard shortcuts - DONE 94df9996
 - Task 8 Remember the layout - DONE f16341ce
+- Task 9 Link on the clipboard (opt-in) - DONE b3260b65
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -41,7 +42,7 @@
   runs on many PCs from a USB stick), column widths, sort column/direction per table, and the
   last open tab. Tests, including the off-screen clamp.
 
-## Task 9 - Link on the clipboard (opt-in)
+## Task 9 - Link on the clipboard (opt-in) (DONE b3260b65)
 - Setting "Offer links I've copied" (OFF by default). When on: whenever the window gains focus
   and the clipboard holds a supported link that isn't already queued or in history, show a slim
   bar "Add this link? <short link> [Add] [Pick episodes] [x]". Never auto-add.
