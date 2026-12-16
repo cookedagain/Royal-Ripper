@@ -1,6 +1,6 @@
 """Royal Ripper's library: the already-downloaded archive, the download history
 and watch list, the .nfo files and thumbnails, the scene-style release names,
-the expiry dates, the Plex/Jellyfin naming and the episode lister for the
+the expiry dates, the show/season folder layout and the episode lister for the
 picker. Media facts come from ffprobe (probe_media)."""
 import json
 import os
@@ -178,41 +178,13 @@ def scene_nfo(path, info, probe, audio=False):
     return "\r\n".join(x for x in out if x is not None)
 
 
-def kodi_nfo(path, info, probe):
-    from xml.sax.saxutils import escape
-    e = lambda tag, val: "  <%s>%s</%s>" % (tag, escape(str(val)), tag) if val not in (None, "", []) else None
-    d = str(info.get("release_date") or info.get("upload_date") or "")
-    aired = "%s-%s-%s" % (d[:4], d[4:6], d[6:]) if len(d) == 8 else ""
-    secs = float((probe.get("format") or {}).get("duration") or info.get("duration") or 0)
-    episode = bool(info.get("series"))
-    root = "episodedetails" if episode else "movie"
-    rows = [e("title", info.get("episode") or info.get("title")),
-            e("showtitle", info.get("series")) if episode else None,
-            e("season", info.get("season_number")) if episode else None,
-            e("episode", info.get("episode_number")) if episode else None,
-            e("plot", (info.get("description") or "").strip()),
-            e("aired" if episode else "premiered", aired),
-            e("year", info.get("release_year") or (d[:4] if d else "")) if not episode else None,
-            e("runtime", int(round(secs / 60)) if secs else None),
-            e("studio", _source_of(info)[0]),
-            ('  <uniqueid type="%s" default="true">%s</uniqueid>' % (escape(_source_of(info)[1].lower()), escape(str(info["id"])))
-             if info.get("id") else None)]
-    rows += [e("genre", g) for g in (info.get("genres") or [])]
-    if os.path.isfile(os.path.splitext(path)[0] + ".jpg"):
-        rows.append(e("thumb", os.path.basename(os.path.splitext(path)[0] + ".jpg")))
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<%s>\n%s\n</%s>\n' % (
-        root, "\n".join(r for r in rows if r), root)
-
-
 def write_nfo(path, info, style, log=lambda t: None):
     """Write <file>.nfo next to a finished download. style: one of NFO_STYLES."""
     if style == "Off" or not os.path.isfile(path):
         return None
     audio = path.lower().endswith(AUDIO_EXTS + (".flac", ".wav"))
-    if style.startswith("Kodi") and audio:
-        return None
     probe = probe_media(path)
-    text = kodi_nfo(path, info, probe) if style.startswith("Kodi") else scene_nfo(path, info, probe, audio)
+    text = scene_nfo(path, info, probe, audio)
     out = os.path.splitext(path)[0] + ".nfo"
     try:
         with open(out, "w", encoding="utf-8", newline="") as f:
@@ -275,9 +247,9 @@ def expiry_of(info):
         except (ValueError, OverflowError):
             continue
     return None
-# ------------------------------------------------------------ Plex / Jellyfin naming
-def plex_rel(info, ext, audio=False):
-    """Where Plex/Jellyfin expect this file, relative to the save folder."""
+# ---------------------------------------------  show / season folder layout
+def show_season_rel(info, ext, audio=False):
+    """Where the Show / Season folders layout puts this file, relative to the save folder."""
     t = lambda v: nice_name(v) if v not in (None, "") else ""
     title = t(info.get("episode") or info.get("title")) or t(info.get("id")) or "Untitled"
     if audio:
@@ -301,12 +273,12 @@ def plex_rel(info, ext, audio=False):
     return os.path.join("Movies", name, name + ext)
 
 
-def plex_move(path, info, outdir, audio=False, log=lambda t: None):
-    """Move a downloaded file and its subtitles/thumbnail into the Plex layout. -> new path."""
+def show_season_move(path, info, outdir, audio=False, log=lambda t: None):
+    """Move a downloaded file and its subtitles/thumbnail into the show/season folders. -> new path."""
     if not os.path.isfile(path):
         return path
     stem, ext = os.path.splitext(path)
-    target = os.path.join(outdir, plex_rel(info, ext, audio))
+    target = os.path.join(outdir, show_season_rel(info, ext, audio))
     if os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(path)):
         return path
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -319,7 +291,7 @@ def plex_move(path, info, outdir, audio=False, log=lambda t: None):
                 os.replace(full, tstem + f[len(base):])
             except OSError as e:
                 log("Couldn't move %s: %s" % (f, e))
-    log("Filed for Plex/Jellyfin: %s" % os.path.relpath(target, outdir))
+    log("Filed into the show/season folders: %s" % os.path.relpath(target, outdir))
     return target
 # ------------------------------------------------------------ history and watch list
 def add_history(entry):

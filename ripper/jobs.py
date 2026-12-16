@@ -111,7 +111,7 @@ def build_args(ytdlp, url, o, login=None):
 
 
 AUDIO_WORK = ".tasrip-audio-tmp"  # kept from the the Rip Pack days so unfinished downloads still resume
-# What each finished download reports back (its final path, and the details Plex naming needs).
+# What each finished download reports back (its final path, and the details the folder layout needs).
 SAVED_FIELDS = ("%(.{filepath,id,title,series,season_number,episode_number,episode,release_year,"
                 "release_date,upload_date,playlist_title,uploader,channel,description,duration,extractor_key,"
                 "webpage_url,genres,categories,age_limit,timestamp})j")
@@ -1069,7 +1069,7 @@ def recommend_encoder(hw):
                           ("AMD", ("amd", "radeon"))):
         h264, hevc, av1 = ENCODERS[vendor]
         card = next((g for g in hw["gpus"] if any(x in g.lower() for x in words)), vendor + " graphics")
-        av1_note = (" It can also do AV1 (smaller still), but older TVs and some Plex apps can't play AV1."
+        av1_note = (" It can also do AV1 (smaller still), but older TVs and some players can't play AV1."
                     if w.get(av1) else "")
         if w.get(hevc):
             return vendor, "H.265 (HEVC)", (

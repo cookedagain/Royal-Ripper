@@ -15,11 +15,12 @@ Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - t
 
 ## Version history
 
-Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.0](#new-in-140). The [History](#history) list at the bottom of this page sums each version up in one line.
+Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.1](#new-in-141). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
 [Quick start](#quick-start) ·
 [Version history](#version-history) ·
+[New in 1.4.1](#new-in-141) ·
 [New in 1.4.0](#new-in-140) ·
 [New in 1.3.2](#new-in-132) ·
 [New in 1.3.1](#new-in-131) ·
@@ -54,6 +55,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [Test channels](#test-channels) ·
 [Problems](#problems) ·
 [History](#history)
+
+## New in 1.4.1
+
+- **Plain file naming.** The folder-layout naming option is now called "Show / Season folders"
+  (the folders themselves are unchanged), and the XML .nfo option is retired - settings that
+  used the old names move over by themselves the first time 1.4.1 starts, and the log says so.
 
 ## New in 1.4.0
 
@@ -167,7 +174,7 @@ Every release tells its own story in a "New in ..." section below, newest first 
   then Retry", because the stream was never the problem.
 - **Sidecar .srt files when you want them.** Next to "Subtitles (embed)" there's a
   "Sidecar .srt" tick: when it's on, every download also saves its subtitles as
-  "Title.en.srt" beside the video, for players and Plex setups that don't read
+  "Title.en.srt" beside the video, for players that don't read
   embedded tracks. Embedding stays on by default and the sidecar starts off - tick
   it if your player needs the separate file.
 - **The CDN's 403 refusal waves are ridden out.** A busy CDN edge refuses segments in
@@ -522,7 +529,7 @@ Every release tells its own story in a "New in ..." section below, newest first 
 
 ## New in 1.1.0
 
-- **.nfo files are now off by default** for new installs. If you already use them, nothing changes - your setting is kept. To turn them on, pick *Scene (text)* or *Kodi / Jellyfin (XML)* next to **.nfo** on the main screen.
+- **.nfo files are now off by default** for new installs. If you already use them, nothing changes - your setting is kept. To turn them on, pick *Scene (text)* next to **.nfo** on the main screen.
 - **Less to download, less on disk:** tools Royal Ripper never actually used are gone.
   - **wget** - only there for old Tas Rip Pack .bat scripts, and the site it came from (eternallybored.org) was being flagged by Malwarebytes.
   - **jq** - also only for old Tas Rip Pack .bat scripts.
@@ -671,16 +678,15 @@ this instead of Add to queue: tick just the episodes (or shows) you want.
 - **Prefer H.264/AAC** - streams that play on everything (never re-encodes)
 - **Subtitles** - embedded, plus .srt files
 - **Embed metadata / thumbnail, Whole playlist**
-- **Save thumbnail (.jpg)** - the episode picture saved next to the video (Plex/Jellyfin/Kodi use it)
+- **Save thumbnail (.jpg)** - the episode picture saved next to the video (media players use it)
 - **.nfo** (Off by default)
   - *Scene (text):* a scene-style info file - release name, show/episode,
     air date, video/audio/subtitle details, size, runtime, plot.
     Only written for untouched downloads (WEB-DL): files you have
     Royal Ripper re-encode don't get one.
-  - *Kodi / Jellyfin (XML):* the metadata file media centres read.
   - *Off:* none.
 - **Skip already downloaded** - remembers finished items in archive.txt
-- **File naming** - includes "Plex / Jellyfin": `TV Shows\Show\Season 01\Show - S01E01 - Title`,
+- **File naming** - includes "Show / Season folders": `TV Shows\Show\Season 01\Show - S01E01 - Title`,
   `Movies\Title (Year)\Title (Year)`, `Audio\Show\Title`
 - **Speed limit, Fragments at once** (4 default; 8-32 faster), **Use aria2c, AU site recipes**
 - **Ask if below** (720p default) - before an AU-channel download starts, the log says what

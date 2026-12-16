@@ -137,7 +137,7 @@ ENC_CODECS = ["H.264", "H.265 (HEVC)", "AV1"]
 ENC_QUALITY = ["High", "Balanced", "Small"]
 ENC_SPEED = ["Fast", "Balanced", "Smallest files"]
 ENC_RESIZE = ["Keep", "1080p", "720p", "576p", "Upscale to 1080p"]
-NFO_STYLES = ["Off", "Scene (text)", "Kodi / Jellyfin (XML)"]
+NFO_STYLES = ["Off", "Scene (text)"]
 MIN_QUALITIES = ["Off", "540p", "720p", "1080p"]
 PARALLEL = ["1", "2", "3"]
 ENC_AUDIO = ["Copy", "AAC 192k", "AAC 128k", "Opus 128k"]
@@ -158,10 +158,13 @@ MEDIA_EXTS = (".mkv", ".mp4", ".ts", ".webm", ".m4v", ".m4a", ".aac", ".mka", ".
 AUDIO_EXTS = (".m4a", ".aac", ".mka", ".mp3", ".opus")
 
 _SHOW = "%(series,playlist_title,uploader|Unknown)s"
-PLEX = "Plex / Jellyfin  (TV Shows + Movies folders)"
+SHOW_SEASON = "Show / Season folders"
+# what 1.4.0 and earlier called these (first start of 1.4.1 migrates the saved settings)
+_OLD_SHOW_SEASON = "Plex / Jellyfin  (TV Shows + Movies folders)"
+_OLD_NFO_XML = "Kodi / Jellyfin (XML)"
 TEMPLATES = {
     "Title": "%(title)s [%(id)s].%(ext)s",
-    PLEX: "%(title)s [%(id)s].%(ext)s",  # downloaded like this, then moved into the Plex layout
+    SHOW_SEASON: "%(title)s [%(id)s].%(ext)s",  # downloaded flat like this, then moved into the show/season folders
     "Channel / Title": "%(uploader|Unknown)s/%(title)s [%(id)s].%(ext)s",
     "Playlist / 01 - Title": "%(playlist_title|Singles)s/%(playlist_index|00)02d - %(title)s.%(ext)s",
     "TV: Show / Season 01 / Show - S01E01 - Title": (
@@ -215,6 +218,10 @@ def set_switch_to_nightly(v):
     SWITCH_TO_NIGHTLY = bool(v)
 
 
+MIGRATION_NOTES = []  # plain-English lines about the one-time settings migrations applied on
+                      # first start (the GUI and Update.bat log them once, then the list is drained)
+
+
 def load_settings():
     s = dict(DEFAULTS)
     s["cfg_ver"] = ""  # unknown until read from the file
@@ -231,6 +238,18 @@ def load_settings():
                 s[k] = str(v)
     except (OSError, ValueError):
         pass
+    # 1.4.1 renamed the media-server-flavoured choices to plain ones. The saved
+    # file keeps the old strings until it's rewritten here, so this runs before
+    # the choice checks below would quietly reset them to the defaults.
+    migrated = []
+    if os.path.isfile(SETTINGS_FILE):
+        if s.get("template") == _OLD_SHOW_SEASON:
+            s["template"] = SHOW_SEASON
+            migrated.append("file naming '%s' is now called '%s' (the folders it makes didn't change)"
+                            % (_OLD_SHOW_SEASON, SHOW_SEASON))
+        if s.get("nfo") == _OLD_NFO_XML:
+            s["nfo"] = "Off"
+            migrated.append("the XML .nfo option was retired - .nfo is now Off")
     if not os.path.isfile(SETTINGS_FILE):
         s["cfg_ver"] = DEFAULTS["cfg_ver"]
     for k, choices in (("mode", ("Video", "Audio")), ("quality", QUALITIES), ("container", CONTAINERS),
@@ -244,6 +263,9 @@ def load_settings():
             s[k] = DEFAULTS[k]
     if not str(s["outdir"]).strip():
         s["outdir"] = DEFAULTS["outdir"]
+    if migrated:
+        MIGRATION_NOTES.append("Your settings moved over: %s." % " and ".join(migrated))
+        _save_json(SETTINGS_FILE, s)  # write the new names down so this stays a one-time move
     if s.get("cfg_ver") != DEFAULTS["cfg_ver"]:  # first start on 1.0.1: nightly becomes the default
         set_switch_to_nightly(not s["nightly"] or SWITCH_TO_NIGHTLY)
         s["nightly"] = True

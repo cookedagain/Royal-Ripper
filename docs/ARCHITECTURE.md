@@ -44,7 +44,7 @@ appends to as it imports):
 | `ripper/sites.py` | RECIPES + repairs, login-config sweep, sign-ins (Firefox/Chromium/saved logins/verdicts), search (7plus/9now/10/SBS/web/channels), audio pages, episode listings |
 | `ripper/nz.py` | TVNZ+/ThreeNow (tokens, sign-in, authorize, episodes, air dates, hop, resolve), NZ proxy + connection test |
 | `ripper/jobs.py` | the download pipeline: build_args/aria2_args, manifests/swap helpers, runners + progress/phases, subs, verify/mux, encode, mkvmerge/SubtitleEdit, queue file, scheduled_rate/weather, receipts/fingerprints, live, disk/notify |
-| `ripper/library.py` | history/watch, archive, NFO/thumbnails, Plex naming, expiry_of |
+| `ripper/library.py` | history/watch, archive, NFO/thumbnails, show/season folder naming, expiry_of |
 | `ripper/plugins.py` | gh_json, catalog, install/extract/update, installed_plugins, BUNDLED_PLUGIN_SOURCE |
 | `ripper/update.py` | app update + beta channel, checkup, self-check, migration, problem report, diagnose, export/import, headless_update, SHIPPED_FILES |
 | `ripper/checkup.py` | the scheduled check-up pass |

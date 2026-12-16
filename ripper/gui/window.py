@@ -13,7 +13,7 @@ from ripper.library import load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
-from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIN_QUALITIES, NFO_STYLES, PARALLEL, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
@@ -94,6 +94,8 @@ class WindowMixin:
         note = stale_exe_note()
         if note:
             root.after(600, lambda: (self.log(note), messagebox.showwarning(APP_NAME, note)))
+        while MIGRATION_NOTES:  # one-time settings migrations this version applied on first start
+            self.log(MIGRATION_NOTES.pop(0))
         self.refresh_installed()
         try:
             self._restore_queue()

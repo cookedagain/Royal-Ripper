@@ -496,11 +496,11 @@ zero refusals, hosted_download completed, video.mp4 muxed (1080p h264 + AAC,
   compare against since the CDM refuses the natural call.
 - Version spread (docs/_nz_cdm_version.py): the 4.10.3050.0 CDM (fitlauncher
   EBWebView) shows the IDENTICAL start-code bug and multi-entry refusal - the bug
-  is not new to the 158-era 4.10.3112. Plex's 4.10.2830.0 (2024) could not be
+  is not new to the 158-era 4.10.3112. The older player's 4.10.2830.0 (2024) could not be
   tested: its licence 502'd 24 times over 2 minutes (all its CONNECTs rode ok
   tunnels per nzproxy.log - real TVNZ edge 502s), and the Edge 158 control signed
   through on the first try minutes later. Open question: does TVNZ's WVP edge
-  reject OLD CDM challenges, or was that just the flap window? Rerun the Plex
+  reject OLD CDM challenges, or was that just the flap window? Rerun that
   probe when the tunnel is back.
 - Robustness item for the fix push: the hosted route's licence call is effectively
   single-shot - _post_licence retries 3x at 1.5 s (rides ~5 s bursts), but the
@@ -557,7 +557,7 @@ zero refusals, hosted_download completed, video.mp4 muxed (1080p h264 + AAC,
   logs\rel120 (zip, sumfile, engines, notes.md, _draft_zip.zip = the old
   draft zip, served\ = re-downloaded copies).
 - Still open: Proton tunnel DOWN (nzproxy 10049s) -> full-title splice rerun to
-  completion + the Plex 4.10.2830 licence-challenge question. nzproxy relaunched
+  completion + the 4.10.2830 licence-challenge question. nzproxy relaunched
   from Z: (docs\_nz_local_proxy.py, log now Z:\scratch rip\logs\nzproxy.log),
   parked until the tunnel returns. Licence 502 outer-retry hardening remains a
   robustness item.
@@ -1042,7 +1042,7 @@ GATES: suite 512 tests OK (60 s); pyflakes clean; kwarg sweep 393 functions OK;
 GUI smoke on the git tree == all good. The kwarg-sweep script now lives in the
 git tree too (logs/rel120/_kwarg_sweep.py; logs/ is gitignored).
 
-Feature ideas (Claude Code, read-only shortlist; Plex/Jellyfin-flavoured items
+Feature ideas (Claude Code, read-only shortlist; media-centre-flavoured items
 dropped by the owner - he's the only one of the group who uses them):
 keep-shortlist: push notifications on queue-done/failure (ntfy/Discord/Telegram,
 S - reuses the log scrubber, default off); clipboard watcher (S, opt-in);
@@ -1373,10 +1373,12 @@ Branch split, tree Z:\\Royal-Ripper. Continues steps 1-7 (commits d01c100..28102
 
 ### Step 8 - ripper/library.py (commit 02c0199)
 - Moved to library: archive_id, in_archive, SOURCE_TAGS, _source_of, _codec_name,
-  _channels, _lang, release_name, NFO_LOGO, scene_nfo, kodi_nfo, write_nfo,
-  save_thumbnail, _EXPIRY_KEY, expiry_of, plex_rel, plex_move, add_history,
+  _channels, _lang, release_name, NFO_LOGO, scene_nfo, write_nfo,
+  save_thumbnail, _EXPIRY_KEY, expiry_of, show_season_rel, show_season_move, add_history,
   unseen_episodes, load_watch, save_watch, list_entries (~450 lines) plus the
   C3-moved probe_media/_url_keys/stamp_age/write_stamp consolidated there.
+  (The XML .nfo writer listed here in its day was retired in 1.4.1 and the two
+  folder helpers renamed - see the 2026-12-16 QoL section below.)
 - plugin_args moved on to ripper/plugins.py now (step 9's home) because
   list_entries uses it and library may not import jobs.
 - nice_name + split_extra (stdlib-only text helpers) -> ripper/paths.py; jobs
@@ -2204,4 +2206,49 @@ its History one-liner gain the fix, and the suite-count line moves 519 -> 521 gr
   RoyalRipper-AV-fix.bat (4,960 bytes) as a separate download - the AV-fix bat
   travels beside the zip, not inside it (one antivirus's heuristic flags it in an
   archive).
+
+## 2026-12-16 — 1.4.1 QoL task 1: the media-server naming retired (branch qol-1.4.1)
+
+Owner kicked off the 1.4.1 quality-of-life release: one task per session, work on a
+new branch qol-1.4.1 off main, never pushed/merged/tagged by the agent, gates on
+Python 3.12.10 and 3.14 after each task. Task 1 removes every Plex / Jellyfin /
+Kodi naming from the app (it's personal, not part of the app) while keeping the
+folder-layout option users rely on:
+
+- paths.py: NFO_STYLES loses the XML entry (now ["Off", "Scene (text)"]); the
+  folder-layout template's label PLEX ("Plex / Jellyfin  (TV Shows + Movies
+  folders)") is now SHOW_SEASON = "Show / Season folders" - the yt-dlp template
+  string and the folder shapes (TV Shows\Show\Season 01\..., Movies\Title (Year)\...,
+  Audio\Show\Title) are byte-identical, only the label changed. library.py's
+  kodi_nfo is gone (write_nfo writes the scene text .nfo only) and plex_rel /
+  plex_move are now show_season_rel / show_season_move (queue.py import and both
+  call sites renamed; the "Filed" log line now says "show/season folders").
+- Migration in load_settings, value-keyed and placed BEFORE the choice validator
+  (otherwise the old strings would be quietly reset to the defaults): a saved old
+  template label becomes SHOW_SEASON and a saved XML .nfo choice becomes Off; one
+  plain line ("Your settings moved over: ...") goes into paths.MIGRATION_NOTES and
+  the migrated settings are written back with _save_json, so it stays a one-time
+  move - a second start migrates nothing and adds no note. cfg_ver is deliberately
+  NOT bumped: with the old nightly block keyed on cfg_ver, a bump would re-force
+  nightly=True on every 1.4.0 install, so the value-keyed remap does the work
+  instead. The GUI drains MIGRATION_NOTES in App.__init__ (log only, no dialog);
+  update.headless_update drains it for the Update.bat path.
+- Tests: Qol141RenameMigrationTests in tests/suite_logins.py (4 tests, fixture
+  style of the SettingsDropTests beside them): template migration + persistence +
+  no note on a second load; XML .nfo -> Off; settings without the old names are
+  untouched AND their file is not rewritten; a full 1.4.0-shaped settings file
+  survives with every other key intact.
+- Final grep (git grep -in "plex|jellyfin|kodi", tracked files): hits are the two
+  migration constants in paths.py, the migration tests' old-value strings in
+  suite_logins.py, this section - and the word "multiplexing" in jobs.py and
+  suite_queue.py, which is mkvmerge's own log wording (nm_phase matches it), not a
+  media-server mention. README, docs/ARCHITECTURE.md, PROPOSAL-module-split.md and
+  the NOTES history were reworded; the README's 1.3.1 note and options page no
+  longer offer the XML .nfo, and "New in 1.4.1" opens with the plain-naming line.
+- Gates, all green: full suite 561 tests OK on 3.14.6 AND 3.12.10 (RR_TEST_BIN=
+  'Z:\scratch rip\bin', run sequentially - the two interpreters ran concurrently
+  once before and a load-flake followed); pyflakes clean on both interpreters over
+  every touched file; kwarg sweep OK (65 module functions); GUI smoke == all good
+  on both.
+
 

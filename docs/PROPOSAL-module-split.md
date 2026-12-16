@@ -60,7 +60,7 @@ each module, and at the bottom calls `ripper.share(sys.modules[__name__])`:
 | `ripper/sites.py` | RECIPES + repairs, login-config sweep, sign-ins (Firefox/Chromium/saved logins/verdicts), search (7plus/9now/10/SBS/web/channels), audio pages, episode listings |
 | `ripper/nz.py` | TVNZ+/ThreeNow (tokens, sign-in, authorize, episodes, air dates, hop, resolve), NZ proxy + connection test. nz_prot_pssh and _tvnz_licence_headers stay in main (correction 7) |
 | `ripper/jobs.py` | the pipeline: build_args/aria2_args, manifests/swap helpers, runners (run_capture/run_nm3u8*) + progress/phases, subs, verify/mux, encode, mkvmerge/SubtitleEdit, queue file, scheduled_rate/weather, receipts/fingerprints, live, disk/notify |
-| `ripper/library.py` | history/watch, archive, NFO/thumbnails, Plex naming, expiry_of |
+| `ripper/library.py` | history/watch, archive, NFO/thumbnails, show/season folder naming, expiry_of |
 | `ripper/plugins.py` | gh_json, catalog, install/extract/update, installed_plugins, BUNDLED_PLUGIN_SOURCE (re-homed here from paths when this module lands) |
 | `ripper/update.py` | app update + beta channel, checkup, self-check, migration, problem report, diagnose, export/import, headless_update |
 | `ripper/gui/` | App by mixin: window, queue (_run_recipe inside), dialogs, search, pick, plugins, library tabs, updates |

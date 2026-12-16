@@ -23,11 +23,11 @@ import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
                            AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
-from ripper.library import add_history, archive_id, expiry_of, in_archive, plex_move, plex_rel, probe_media, save_thumbnail, unseen_episodes, write_nfo
+from ripper.library import add_history, archive_id, expiry_of, in_archive, probe_media, save_thumbnail, show_season_move, show_season_rel, unseen_episodes, write_nfo
 from ripper.logs import friendly_error, mask_args, scrub
 from ripper.net import canonical_site, cert_hint, host_matches, proxy_for, tls_args, url_host
 from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
-from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PLEX, PROG_TEMPLATE, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
+from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE, SHOW_SEASON, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
 from ripper.plugins import plugin_args
 from ripper.sites import BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback, WORK_DIR, drop_login_configs, find_feed, firefox_site, is_audio_page, login_site, recipe_for, saved_login_usable, signin_browser, ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons, ten_show_slug
 from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, tool_path, tool_version
@@ -893,9 +893,9 @@ class QueueMixin:
             for i in infos:
                 if i["filepath"].startswith(work):
                     i["filepath"] = os.path.join(o["outdir"], os.path.relpath(i["filepath"], work))
-        if o["template"] == PLEX:
+        if o["template"] == SHOW_SEASON:
             for i in infos:
-                i["filepath"] = plex_move(i["filepath"], i, o["outdir"], o["mode"] == "Audio", self.log)
+                i["filepath"] = show_season_move(i["filepath"], i, o["outdir"], o["mode"] == "Audio", self.log)
         item["files"] = [i["filepath"] for i in infos]
         item["infos"] = infos
         if code != 0 and not self.stop_flag and not item.get("feed") and \
@@ -1181,8 +1181,8 @@ class QueueMixin:
         if st.o["container"] == "webm":
             self.log("webm can't hold these streams without re-encoding - saving as MKV instead.")
         st.final = with_outdir(os.path.splitext(st.fname)[0] + ext, st.o["outdir"])
-        if st.o["template"] == PLEX:
-            st.final = os.path.join(st.o["outdir"], plex_rel(st.info, ext))
+        if st.o["template"] == SHOW_SEASON:
+            st.final = os.path.join(st.o["outdir"], show_season_rel(st.info, ext))
         st.title = st.info.get("title") or os.path.basename(st.final)
         item["title"] = st.title
         if st.o.get("match") and st.o["match"].lower() not in st.title.lower():

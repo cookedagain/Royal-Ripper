@@ -95,6 +95,85 @@ class SettingsDropTests(unittest.TestCase):
         s = ripper.paths.load_settings()
         self.assertEqual(s["nz_proxy"], "socks5://10.2.0.2:18163")
 
+class Qol141RenameMigrationTests(unittest.TestCase):
+    """1.4.1 renamed the media-server-flavoured settings: the folder-layout file
+    naming template is now 'Show / Season folders' (the same folders underneath)
+    and the XML .nfo option was retired. load_settings migrates both on first
+    start, records one plain line, and writes the new names down so it stays a
+    one-time move."""
+
+    def setUp(self):
+        old_file = ripper.paths.SETTINGS_FILE
+        saved_notes = ripper.paths.MIGRATION_NOTES[:]
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", old_file)
+
+        def restore():
+            ripper.paths.MIGRATION_NOTES[:] = saved_notes
+        self.addCleanup(restore)
+        tmp = tempfile.mkdtemp(prefix="qol141-")
+
+        def rm():
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(rm)
+        ripper.paths.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+
+    def _write(self, **values):
+        with open(ripper.paths.SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(values, f)
+
+    def test_the_old_folder_template_migrates_and_is_written_down(self):
+        self._write(template="Plex / Jellyfin  (TV Shows + Movies folders)",
+                    nfo="Off", quality="720p", cfg_ver="2")
+        s = ripper.paths.load_settings()
+        self.assertEqual(s["template"], ripper.paths.SHOW_SEASON)
+        self.assertEqual(s["quality"], "720p")  # everything else rides along untouched
+        notes = list(ripper.paths.MIGRATION_NOTES)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Show / Season folders", notes[0])
+        with open(ripper.paths.SETTINGS_FILE, encoding="utf-8") as f:  # persisted
+            self.assertIn(ripper.paths.SHOW_SEASON, f.read())
+        before = len(ripper.paths.MIGRATION_NOTES)  # a second load adds no note
+        s2 = ripper.paths.load_settings()
+        self.assertEqual(s2["template"], ripper.paths.SHOW_SEASON)
+        self.assertEqual(len(ripper.paths.MIGRATION_NOTES), before)
+
+    def test_the_xml_nfo_option_migrates_to_off(self):
+        self._write(nfo="Kodi / Jellyfin (XML)", template="Title", cfg_ver="2")
+        s = ripper.paths.load_settings()
+        self.assertEqual(s["nfo"], "Off")
+        self.assertEqual(s["template"], "Title")  # no naming to migrate -> untouched
+        notes = list(ripper.paths.MIGRATION_NOTES)
+        self.assertEqual(len(notes), 1)
+        self.assertIn(".nfo", notes[0])
+
+    def test_settings_without_the_old_names_are_untouched(self):
+        raw = {"template": ripper.paths.SHOW_SEASON, "nfo": "Scene (text)",
+               "quality": "1080p", "cfg_ver": "2"}
+        self._write(**raw)
+        with open(ripper.paths.SETTINGS_FILE, encoding="utf-8") as f:
+            before = f.read()
+        s = ripper.paths.load_settings()
+        self.assertEqual(s["template"], ripper.paths.SHOW_SEASON)  # the new name is a valid choice
+        self.assertEqual(s["nfo"], "Scene (text)")
+        self.assertEqual(ripper.paths.MIGRATION_NOTES, [])
+        with open(ripper.paths.SETTINGS_FILE, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)  # nothing to migrate -> the file isn't rewritten
+
+    def test_a_1_4_0_settings_file_survives_the_migration(self):
+        old = {"template": "Plex / Jellyfin  (TV Shows + Movies folders)",
+               "nfo": "Kodi / Jellyfin (XML)", "mode": "Video", "quality": "1080p",
+               "container": "mp4", "cookies": "firefox", "dark": True,
+               "nz_proxy": "socks5://10.2.0.2:18163",
+               "proxies": "sbs.com.au socks5://127.0.0.1:1080", "cfg_ver": "2"}
+        self._write(**old)
+        s = ripper.paths.load_settings()
+        for k, v in old.items():
+            if k in ("template", "nfo"):
+                continue
+            self.assertEqual(s[k], v, k)
+        self.assertEqual(s["template"], ripper.paths.SHOW_SEASON)
+        self.assertEqual(s["nfo"], "Off")
+
 class LoginConfigLifetimeTests(unittest.TestCase):
     """Sign-in configs in temp are deleted as soon as the yt-dlp run is over - not a day later."""
 

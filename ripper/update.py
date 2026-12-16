@@ -15,8 +15,8 @@ import zipfile
 import ripper.net
 import ripper.paths
 from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, EXE, GITHUB_API, IS_WIN,
-                          LAST_UPDATE_FILE, SETTINGS_FILE, VERSION, _load_json,
-                          _save_json, load_settings)
+                          LAST_UPDATE_FILE, MIGRATION_NOTES, SETTINGS_FILE, VERSION,
+                          _load_json, _save_json, load_settings)
 from ripper.net import fetch, tls_args
 from ripper.plugins import gh_json
 from ripper.library import write_stamp
@@ -229,6 +229,8 @@ def headless_update(full=False, log=print):
         except Exception as e:
             log("The install check couldn't finish: %s" % e)
     s = load_settings()
+    while MIGRATION_NOTES:  # one-time settings migrations this version applied on first start
+        log(MIGRATION_NOTES.pop(0))
     ripper.paths.set_use_nightly(s.get("nightly"))
     ripper.net.set_use_system_certs(s.get("syscerts"))
     for label, name, fn in SETUP_TOOLS:
