@@ -7,6 +7,7 @@ from tests._common import (  # noqa: F401
     BASE,
     hashlib,
     mock,
+    re,
     ripper,
     rr,
     shutil,
@@ -41,6 +42,49 @@ def _clean_bat_bytes(raw, name):
     if "\n" in text.replace("\r\n", ""):
         bad.append("%s carries a bare LF (bats need CRLF)" % name)
     return bad
+
+
+class FixturePrivacyTests(unittest.TestCase):
+    """tests/ must carry no real credentials. Deliberate fixtures are allowed their
+    obvious placeholders (tok123, SECRET123, a two-claim unsigned JWT, Bearer ET),
+    but anything that looks like a captured token - a signed JWT, a long literal
+    after token=/Authorization:, a long hex or base64 blob on a credentials line,
+    or a signed-manifest query - would mean a real account detail was pasted in.
+    (Added with the 1.4.1 privacy sweep of the leaving-soon work.)"""
+
+    TESTS_DIR = os.path.join(BASE, "tests")
+    MARKER = re.compile(r"token|licen[cs]e|authoriz|bearer|cookie|password|secret|"
+                        r"api[_-]?key|access[_-]?key", re.I)
+    RULES = (
+        ("signed JWT", re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,}")),
+        ("token value", re.compile(r'token["\']?\s*[:=]\s*["\']?([A-Za-z0-9+/=_%-]{24,})')),
+        ("Authorization value", re.compile(
+            r'authoriz\w*["\']?\s*:\s*["\']?(?:\[?\[?Bearer\s+)?["\']?([A-Za-z0-9_./+=-]{32,})', re.I)),
+        ("credentials hex/base64", re.compile(r"[0-9a-fA-F]{40,}|[A-Za-z0-9+/=]{48,}")),
+        ("signed manifest query", re.compile(r"[?&](?:hdnea|hdnts|sig(?:nature)?)=[A-Za-z0-9~%=_-]{40,}", re.I)),
+    )
+
+    def test_test_files_carry_no_token_like_values(self):
+        bad = []
+        for root, dirs, files in os.walk(self.TESTS_DIR):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "__"))]
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(root, name)
+                with open(path, encoding="utf-8") as f:
+                    for n, line in enumerate(f, 1):
+                        line = line.rstrip("\n")
+                        marked = bool(self.MARKER.search(line))
+                        for tag, rx in self.RULES:
+                            m = rx.search(line)
+                            if not m:
+                                continue
+                            if tag == "credentials hex/base64" and not marked:
+                                continue
+                            bad.append("%s line %d: %s %r" % (
+                                os.path.relpath(path, BASE), n, tag, (m.group(0) or "")[:60]))
+        self.assertEqual(bad, [], "token-like values in tests: %s" % "; ".join(bad[:8]))
 
 
 class RepoBatTests(unittest.TestCase):
