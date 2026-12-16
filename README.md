@@ -132,7 +132,8 @@ Every release tells its own story in a "New in ..." section below, newest first 
   order, so its headings don't sort it - Move up / Move down still runs that.
 - **Offers links you've copied** (Settings > General, off to start with). When the
   window comes to the front and the clipboard holds a link from one of the supported
-  services that isn't queued or downloaded yet, a slim bar asks "Add this link?" -
+  services - the AU and NZ sites, Tubi, and podcast pages like ABC Listen and SBS
+  Audio - that isn't queued or downloaded yet, a slim bar asks "Add this link?" -
   Add queues it the normal way, Pick episodes opens the picker, x says no for the
   session. Nothing is ever added by itself, and the clipboard is only read, never
   logged or saved.

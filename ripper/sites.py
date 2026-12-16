@@ -1126,6 +1126,23 @@ def find_feed(page_url, html=None):
     return m.group(1) if m else None
 
 
+def supported_link(url):
+    """True when a link is one of the services README's Services table advertises, so
+    the clipboard offer may propose it: a recipe site (iView, 10, SBS On Demand, 7plus,
+    9Now, TVNZ+, ThreeNow - their hosts also cover the ABC Kids / ABC Entertains and
+    ABC Listen / SBS Audio pages), Tubi, or a radio / podcast page is_audio_page and
+    find_feed handle. YouTube and everything else generic stay out - no nagging."""
+    try:
+        host = url_host(url)
+        if host_matches(host, "youtube.com") or host_matches(host, "youtu.be"):
+            return False
+        if recipe_for(url) or is_audio_page(url):
+            return True
+        return host_matches(host, "tubitv.com")   # Tubi: movies and whole series
+    except Exception:
+        return False
+
+
 # ------------------------------------------------------------ iView channel / category pages
 IVIEW_LIST = re.compile(r"iview\.abc\.net\.au/(channel|category|collection)/([a-z0-9-]+)", re.I)
 

@@ -1672,23 +1672,56 @@ class ClipboardOfferTests(unittest.TestCase):
 
     def test_the_matcher_takes_the_services_link_and_leaves_the_rest(self):
         f = rr.App._clip_link
-        self.assertEqual(f(None, "https://www.sbs.com.au/show/x"), "https://www.sbs.com.au/show/x")
-        self.assertEqual(f(None, "https://iview.abc.net.au/show/x"), "https://iview.abc.net.au/show/x")
-        self.assertEqual(f(None, "https://10.com.au/show/x"), "https://10.com.au/show/x")
-        self.assertEqual(f(None, "https://7plus.com.au/x"), "https://7plus.com.au/x")
-        self.assertEqual(f(None, "https://www.9now.com.au/x"), "https://www.9now.com.au/x")
-        self.assertEqual(f(None, "https://www.tvnz.co.nz/shows/x"), "https://www.tvnz.co.nz/shows/x")
-        self.assertEqual(f(None, "https://www.threenow.co.nz/shows/x"), "https://www.threenow.co.nz/shows/x")
         # a link inside copied prose comes out clean, punctuation and all
         self.assertEqual(f(None, 'Read this: https://www.sbs.com.au/show/x, it is good.'),
                          "https://www.sbs.com.au/show/x")
         # a bare host is taken like the links box takes it (https:// added)
         self.assertEqual(f(None, "www.sbs.com.au/show/x"), "https://www.sbs.com.au/show/x")
         self.assertEqual(f(None, "sbs.com.au"), "https://sbs.com.au")
+        self.assertEqual(f(None, "https://www.sbs.com.au/show/x"), "https://www.sbs.com.au/show/x")
+        self.assertEqual(f(None, "https://tubitv.com/movies/x"), "https://tubitv.com/movies/x")
+        self.assertEqual(f(None, "tubitv.com/movies/x"), "https://tubitv.com/movies/x")
         # anything else stays alone
         self.assertEqual(f(None, "https://youtube.com/watch?v=1"), None)
+        self.assertEqual(f(None, "https://vimeo.com/12345"), None)
         self.assertEqual(f(None, "just some words"), None)
         self.assertEqual(f(None, ""), None)
+
+    def test_every_service_in_the_readme_table_is_supported(self):
+        s = ripper.sites.supported_link
+        for url in ("https://iview.abc.net.au/show/x",          # ABC iView
+                    "https://10.com.au/show/x",                 # 10
+                    "https://www.sbs.com.au/show/x",            # SBS On Demand
+                    "https://7plus.com.au/x",                   # 7plus
+                    "https://www.9now.com.au/x",                # 9Now
+                    "https://www.tvnz.co.nz/shows/x",           # TVNZ+
+                    "https://www.threenow.co.nz/shows/x"):      # ThreeNow
+            self.assertTrue(s(url), url)
+        for url in ("https://tubitv.com/movies/12345-x",        # Tubi, the README table's own forms
+                    "https://tubitv.com/series/12345-x/season-1",
+                    "https://www.tubitv.com/tv-shows/6789-y",
+                    "https://tubitv.com/"):
+            self.assertTrue(s(url), url)
+        for url in ("https://www.abc.net.au/listen/programs/x",   # ABC Listen
+                    "https://www.abc.net.au/kidslisten/shows/x",  # ABC Kids Listen
+                    "https://iview.abc.net.au/channel/abckids",   # ABC Kids on iView
+                    "https://iview.abc.net.au/category/entertains",  # ABC Entertains
+                    "https://www.sbs.com.au/audio/podcast/x",     # SBS Audio
+                    "https://www.sbs.com.au/language/other/en/podcast/y",
+                    "https://feeds.megaphone.fm/show",            # podcast pages find_feed handles
+                    "https://example.com/show/podcast.xml",
+                    "https://example.com/episodes.rss",
+                    "https://example.com/show/feed/",
+                    "https://example.com/feed"):
+            self.assertTrue(s(url), url)
+        for url in ("https://www.youtube.com/watch?v=1",        # no nagging for ordinary sites
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=x",
+                    "https://youtu.be/abc123",
+                    "https://vimeo.com/12345",
+                    "https://www.theguardian.com/australia-news/2026/dec/16/x",
+                    "https://www.plutotv.example/live/x",
+                    "not a url at all", ""):
+            self.assertFalse(s(url), url)
 
     def test_the_bar_shows_a_short_link_not_the_whole_url(self):
         s = rr.App._short_link

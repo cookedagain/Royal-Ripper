@@ -15,7 +15,7 @@ from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
 from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
-from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, recipe_for
+from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, supported_link
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
 
@@ -797,8 +797,9 @@ class WindowMixin:
 
     def _clip_link(self, text):
         """The supported link in clipboard text, or None: the first http(s) URL in
-        it - or a bare www. host, which the links box also accepts - sitting on one
-        of the app's services. Anything else is None."""
+        it - or a bare www. host, which the links box also accepts - that the app
+        serves (supported_link: the seven recipe services, Tubi, radio / podcast
+        pages). Anything else - YouTube, other sites - is None."""
         if not text:
             return None
         m = re.search(r"https?://\S+", text)
@@ -810,7 +811,7 @@ class WindowMixin:
                 return None
             url = "https://" + url
         try:
-            return url if recipe_for(url) else None
+            return url if supported_link(url) else None
         except Exception:
             return None
 

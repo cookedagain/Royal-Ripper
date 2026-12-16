@@ -2952,3 +2952,35 @@ supported link is then offered and x keeps it down for the session.
 Full suites: 676 OK on 3.14.6 and 3.12.10 (~212 s each, the 11 new tests included),
 pyflakes clean on both, kwarg sweep OK (65), GUI smoke == all good with zero
 TclError/Traceback lines and the copied-link check passing first try.
+
+## 2026-12-16 - task 9 follow-up: the offer covers README's whole Services table
+
+The owner asked for the offer to match every service README's Services table
+advertises, not just recipe_for()'s seven. sites.py gains supported_link(url), and
+_clip_link now asks it instead of recipe_for. It composes three checks:
+
+- recipe_for(url) - the seven recipe hosts. Their hosts already carry the rest of
+  the table's ABC entries: ABC Kids and ABC Entertains pages are iview.abc.net.au
+  channel / category pages, and ABC Listen pages are www.abc.net.au/listen - same
+  host, so they offered all along; the new tests now pin that.
+- is_audio_page(url) - the app's own radio / podcast matcher, the exact gate
+  find_feed and the audio-mode download path (queue.py "Radio / podcast page -
+  saving it as audio") run on: abc.net.au/listen|radio|... and sbs.com.au/audio
+  shapes plus .rss / .xml / /feed / podcast.xml / feeds. URLs, so the podcast
+  pages find_feed handles are matched without any network call on focus.
+- host_matches(url_host(url), "tubitv.com") - Tubi, movies and whole series, in
+  every README form (tubitv.com, www.tubitv.com).
+
+YouTube (watch, share and its /feeds RSS URLs) is excluded explicitly - the owner
+said keep YouTube out - and everything else generic (Vimeo, news sites, Pluto)
+stays out too: Pluto stays unoffered on purpose, README's own table says its
+downloads are broken. Schemeless hosts ("tubitv.com/movies/x") are still
+_clip_link's job - it prepends https:// before asking, exactly like the links box.
+
+Tests: the matcher test keeps _clip_link's extraction/prefixing behaviour (with a
+Tubi bare-host case) and a new test walks supported_link over every row of
+README's table - the seven recipes, Tubi in three forms, ABC Listen / Kids Listen /
+Kids channel / Entertains category, SBS Audio and its language-podcast shape,
+generic podcast feed URLs - and over the stay-out list (YouTube in all its forms,
+Vimeo, a news site, Pluto, junk). suite_gui 94 OK on both Pythons, pyflakes clean,
+kwarg sweep OK, smoke == all good. Committed separately from task 9 as asked.
