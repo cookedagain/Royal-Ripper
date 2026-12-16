@@ -1247,6 +1247,10 @@ class QueueMixin:
 
         if st.heights:
             self.log("Picture sizes on offer: %s" % ", ".join("%dp" % h for h in st.heights))
+        if st.info.get("is_live") and host_matches(url_host(st.url), "sbs.com.au"):
+            self.log("Note: this address is SBS's live channel for the show - it records whatever the "
+                     "channel is airing now, starting where the channel is up to, so the episode's start "
+                     "can be gone. A catch-up episode's own video page downloads the whole thing.")
         cap = None if st.o["quality"] == "Best" else int(st.o["quality"].rstrip("p"))
         swaps = swap_candidates(st.info, st.r) if cap is None or cap >= 1080 else []
         seven = None if st.prot else (seven_stream_state(st.info) if host_matches(url_host(st.url), "7plus.com.au") else None)

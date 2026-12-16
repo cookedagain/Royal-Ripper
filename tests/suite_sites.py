@@ -148,6 +148,50 @@ class SbsLdJsonTests(unittest.TestCase):
             ("The Drop", "https://www.sbs.com.au/ondemand/video/2172633667829"),
             ("Fired Up", "https://www.sbs.com.au/ondemand/video/2172633667830")])
 
+    def test_search_sbs_maps_the_kinds_and_flags_the_live_channel(self):
+        def fake(url, headers=None, timeout=15):
+            self.assertIn("content-search", url)
+            return {"items": [
+                {"entityType": "NEWS_SERIES", "slug": "insight", "id": "u1", "title": "Insight"},
+                {"entityType": "TV_PROGRAM", "slug": "insight", "id": "u2", "title": "Insight",
+                 "liveStream": True},
+                {"entityType": "TV_SERIES", "slug": "alone-australia", "id": "u3",
+                 "title": "Alone Australia"},
+                {"entityType": "MOVIE", "slug": "coherence", "id": "u4", "title": "Coherence"}]}
+
+        self.patch_api(fake)
+        got = ripper.sites.search_sbs("insight")
+        self.assertEqual(got, [
+            ("Insight", "https://www.sbs.com.au/ondemand/news-series/insight"),
+            ("Insight (live channel)", "https://www.sbs.com.au/ondemand/tv-program/insight"),
+            ("Alone Australia", "https://www.sbs.com.au/ondemand/tv-series/alone-australia"),
+            ("Coherence", "https://www.sbs.com.au/ondemand/movie/coherence")])
+
+    def test_sbs_episodes_prefers_the_series_when_a_fast_channel_shares_the_slug(self):
+        calls = []
+
+        def fake(url, headers=None, timeout=15):
+            calls.append(url)
+            if "content-search" in url:
+                return {"items": [
+                    {"entityType": "TV_PROGRAM", "slug": "insight", "id": "chan-1", "liveStream": True},
+                    {"entityType": "NEWS_SERIES", "slug": "insight", "id": "ser-1"}]}
+            if "/news-series/ser-1" in url:
+                return {"seasons": [{"episodes": [
+                    {"title": "The Final Straw", "mpxMediaID": 2514210883666},
+                    {"title": "Red Flags", "mpxMediaID": 2513440835610}]}]}
+            return {"featured": {"mpxMediaID": "2449014339963", "title": "Insight"}}  # channel preview
+
+        self.patch_api(fake)
+        self.patch_open(self.fake_page("<html><no ld+json here></html>", calls))
+        got = ripper.sites.sbs_episodes("tv-program", "insight", lambda t: None)
+        self.assertEqual(got, [
+            ("The Final Straw", "https://www.sbs.com.au/ondemand/video/2514210883666"),
+            ("Red Flags", "https://www.sbs.com.au/ondemand/video/2513440835610")])
+        self.assertEqual(calls[-1], "https://catalogue.pr.sbsod.com/news-series/ser-1")
+        self.assertNotIn("https://catalogue.pr.sbsod.com/tv-programs/chan-1", calls)
+
+
 class SevenRenditionsTests(unittest.TestCase):
     def behaviour_url(self, behaviour):
         return ("https://manifest.prod.boltdns.net/dash/live-baseurl/bccenc/x/manifest.mpd"

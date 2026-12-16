@@ -920,13 +920,19 @@ SBS_API_KEY = "ce3f270a-31fb-486e-855e-4f608a62640e"  # SBS's public catalogue-r
 def search_sbs(q):
     data = _api_json("https://content-search.pr.sbsod.com/catalogue?" + urllib.parse.urlencode({"q": q, "limit": 30}),
                      headers={"x-api-key": SBS_API_KEY, "accept-language": "en"})
-    kinds = {"TV_SERIES": "tv-series", "SPORTS_SERIES": "tv-series", "NEWS_SERIES": "tv-series",
+    kinds = {"TV_SERIES": "tv-series", "SPORTS_SERIES": "tv-series", "NEWS_SERIES": "news-series",
              "MOVIE": "movie", "TV_PROGRAM": "tv-program", "NEWS_PROGRAM": "tv-program", "SPORTS_PROGRAM": "tv-program"}
     out = []
     for d in data.get("items", []):
         kind = kinds.get(d.get("entityType"))
         if kind and d.get("slug") and d.get("title"):
-            out.append((d["title"].strip(), "https://www.sbs.com.au/ondemand/%s/%s" % (kind, d["slug"])))
+            title = d["title"].strip()
+            if d.get("liveStream"):
+                # SBS's 24-hour FAST channel for the show shares the show's address shape
+                # (Insight's does) - say so, or people queue the channel and record
+                # whatever it happens to be airing instead of the catch-up episode
+                title += " (live channel)"
+            out.append((title, "https://www.sbs.com.au/ondemand/%s/%s" % (kind, d["slug"])))
     return out
 
 
@@ -1280,7 +1286,10 @@ def sbs_episodes(kind, slug, log=lambda t: None):
     except Exception as e:
         log("  (couldn't read the SBS show page: %s)" % e)
 
-    # 2. the catalogue API the listing used before SBS retired it (fallback)
+    # 2. the catalogue API the listing used before SBS retired it (fallback). A show's
+    # catch-up can sit under tv-series, news-series or tv-programs, and a 24-hour FAST
+    # channel can share the slug with the real series (Insight does), so every matching
+    # entity takes a turn - series shapes first - under its own base, then the others.
     if not out:
         try:
             search = _api_json("https://content-search.pr.sbsod.com/catalogue?%s" % urllib.parse.urlencode(
@@ -1289,31 +1298,37 @@ def sbs_episodes(kind, slug, log=lambda t: None):
         except Exception as e:
             log("  (couldn't search SBS's catalogue: %s)" % e)
             search = None
-        uuid = ""
+        base_of = {"TV_SERIES": "tv-series", "SPORTS_SERIES": "tv-series", "NEWS_SERIES": "news-series",
+                   "TV_PROGRAM": "tv-programs", "NEWS_PROGRAM": "tv-programs", "SPORTS_PROGRAM": "tv-programs"}
+        hits, ids = [], set()
         for d in _walk(search or {}):
-            if d.get("slug") == slug and d.get("id") and \
-                    d.get("entityType") in ("TV_SERIES", "NEWS_SERIES", "SPORTS_SERIES",
-                                            "TV_PROGRAM", "NEWS_PROGRAM", "SPORTS_PROGRAM"):
-                uuid = d["id"]
-                break
-        if not uuid:
+            if d.get("slug") == slug and d.get("id") and d.get("entityType") in base_of \
+                    and d["id"] not in ids:
+                ids.add(d["id"])
+                hits.append((0 if str(d["entityType"]).endswith("SERIES") else 1,
+                             d["id"], base_of[d["entityType"]]))
+        if not hits:
             log("  (SBS's catalogue doesn't know %s)" % slug)
-        for base in ("tv-series", "tv-programs") if uuid else ():
-            try:
-                data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
-                                 headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
-            except Exception as e:
-                log("  (couldn't read SBS's show data: %s)" % e)
-                continue
-            seasons = data.get("seasons") if isinstance(data, dict) else None
-            if seasons:
-                for season in seasons:
-                    for ep in (season.get("episodes") or []):
-                        add(ep.get("title"), str(ep.get("mpxMediaID") or ""))
-            else:  # programmes without seasons carry their latest episode as the preview
-                for d in _walk(data):
-                    if d.get("mpxMediaID") and d.get("title"):
-                        add(d["title"], str(d["mpxMediaID"]))
+        hits.sort()
+        for _, uuid, own in hits:
+            for base in [own] + [b for b in ("tv-series", "news-series", "tv-programs") if b != own]:
+                try:
+                    data = _api_json("https://catalogue.pr.sbsod.com/%s/%s" % (base, uuid),
+                                     headers={"x-api-key": SBS_API_KEY, "accept-language": "en"}, timeout=20)
+                except Exception as e:
+                    log("  (couldn't read SBS's show data: %s)" % e)
+                    continue
+                seasons = data.get("seasons") if isinstance(data, dict) else None
+                if seasons:
+                    for season in seasons:
+                        for ep in (season.get("episodes") or []):
+                            add(ep.get("title"), str(ep.get("mpxMediaID") or ""))
+                else:  # programmes without seasons carry their latest episode as the preview
+                    for d in _walk(data):
+                        if d.get("mpxMediaID") and d.get("title"):
+                            add(d["title"], str(d["mpxMediaID"]))
+                if out:
+                    break
             if out:
                 break
     log("  SBS: %d episodes" % len(out))

@@ -124,13 +124,21 @@ Every release tells its own story in a "New in ..." section below, newest first 
   tab - "Royal Ripper (built in)" instead of a pretend repo name - record their author and
   where their code came from in their source.json, and skip the GitHub updater (they update
   when the app does).
+- **SBS search finds the show, not its TV channel.** Shows with a 24-hour live channel
+  sharing the name (Insight) used to offer the channel's address first, and the real
+  series' listing dead-ended on an address shape that doesn't exist. Each kind now
+  goes to its own address, the channel is marked "(live channel)" in the search, and
+  listing a show that turns out to be the channel falls back to the real series'
+  episodes - so queueing a show page can't end up recording whatever the channel
+  happens to be airing. Queue the channel on purpose and it still records live, with
+  the log saying so up front.
 - **RoyalRipper-AV-fix.bat ships with 1.4.0** as a separate download on the
   [GitHub release page](../../releases) - the in-app updater only brings the zip (the bat
   travels beside it, not inside it: one antivirus's own heuristic flags it in an archive).
   If you ran the antivirus fix from an older version, run `RoyalRipper-AV-fix.bat remove`
   once to clear the old folder-wide exclusion, then run it again from the new folder to
   re-add the fix for this version's exe.
-- The offline suite stands at 519 green - 146 more tests than 1.3.2 shipped with.
+- The offline suite stands at 521 green - 148 more tests than 1.3.2 shipped with.
 
 ## New in 1.3.2
 
@@ -872,7 +880,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
-- **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, Tools > "App checkup ...", an opt-in beta update channel, and the built-in plugins labelled "Royal Ripper (built in)".
+- **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, Tools > "App checkup ...", an opt-in beta update channel, the built-in plugins labelled "Royal Ripper (built in)", and SBS search that finds the show instead of its 24-hour live channel.
 - **1.3.2** - pick the sign-in browser (and "Check all sites" honours it), a failed download can retry itself once, steady speed and ETA, licence-server rough patches worded honestly, the sidecar .srt tick, and the CDN's 403 refusal waves ridden out.
 - **1.3.1** - TVNZ+ and ThreeNow back (TVNZ+ needs your own NZ connection), protected TVNZ+ at real HD, the downloader steered properly, licence storms ridden out with banked keys, two protected downloads at once, and captions kept on the hosted route.
 - **1.2.3** - fixed 7plus and 9Now downloads dying at once (a mis-wired retry call), the call-keyword sweep so that class of slip can't ship again, and settings.json files that carry a BOM load normally.

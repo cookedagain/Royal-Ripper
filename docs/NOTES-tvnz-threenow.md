@@ -2010,3 +2010,157 @@ topped up tools, rebuilt the exe, and started the app.
   138 lines outside it (loader header + main()).
 - split branch: 37 commits beyond main (d01c100 paths ... 50f54e7 NOTES), full
   `git log --oneline main..split` in the step report.
+
+## 2026-12-16 — live 1.4.0 rehearsal: seven services, one episode each (client D)
+
+Temp client at %TEMP%\opencode\rehearsal\rr-client-D (1.4.0 copy, faulthandler armed
+in royalripper.py after two earlier silent pythonw deaths on TVNZ+ - no WER, no
+traceback, empty _bat_out.txt; logs\faulthandler-dump.txt will catch the next one).
+Queue of 7 rows dumping flat to D:\, encode off everywhere; owner's Firefox session
+supplies all logins (vault stays locked). settings.json backup:
+logs\archive-2026-12-15\settings.json.before-D-test (restore after the test).
+Queue backups: queue.json.before-AU-pass, queue.json.before-requeue2 (rehearsal dir).
+Reusable UI automation despite varying window geometry: _click_start3.ps1 (anchors on
+the queue-list container), _click_dialog_skip2.ps1 (title-matched dialog skipper),
+_watch_au2.ps1 (polls popups/death/mkv landings/run end).
+
+- NZ leg (ProtonVPN NZ): TVNZ+ works but slow (~0.64 MB/s, 1.5 GB episode = 40+ min);
+  "fetch didn't come through - retrying" noise is normal through the tunnel.
+- VPN flipped to AU by the owner mid-test. From an AU IP TVNZ+ says "Not entitled to
+  play" and the app falls back to plain yt-dlp -> DRM wall; Seven Sharp row parked
+  Failed until the NZ tunnel returns. ThreeNow's earlier Akamai 403 was the same
+  exit-IP story in reverse: from AU it downloaded fine (90 Day S2E22, 720p; ThreeNow
+  offered no subtitle tracks at all).
+- 7plus sign-in cracked via Gigya REST: accounts.au1.gigya.com/accounts.login with the
+  web apikey (3_kQ8RSBu...) returns sessionInfo.cookieValue, and that value IS the
+  `glt_<apikey>` cookie. accounts.setSession (403035 "No user cookie") is a dead end -
+  the JS SDK mints cookies client-side. Injected straight into Firefox cookies.sqlite.
+- Two injection bugs, both mine, both educational:
+  1) Firefox cookies.sqlite schema v17 stores `expiry` in MILLISECONDS
+     (lastAccessed/creationTime in us, updateTime us+2, schemeMap=2). Seconds-based
+     rows read as expired (year 1970) and yt-dlp drops them.
+  2) the corrected write sat uncheckpointed in cookies.sqlite-wal; plain readers
+     (yt-dlp) see only the main db. A forced PRAGMA wal_checkpoint(FULL) publishes it.
+  Verified through the app's own --cookies-from-browser firefox path: `[7plus]
+  Logging in`, 720p ladder, and the requeued row then downloaded 720p via
+  N_m3u8DL-RE with no "Below 720p" dialog. Signed-in ceiling for that episode is
+  720p (no 1080p exists); anonymous caps at 504p.
+- SBS: the queued URL (tv-program/insight - the app search's own sample show) is SBS's
+  24-hour Insight FAST channel, not a catch-up episode. playback.pr.sbsod.com returns
+  liveStream: true and a GoogleDAI session on sbs-live-prod (.../HLS_TSO/.../channel/
+  SB02/...), which yt-dlp hands to ffmpeg in live mode: a real-time stream-copy that
+  joins the channel loop wherever it happens to be (three probes joined at +19, +50
+  and +9 min; no ENDLIST; the episode head is lost). No app fix was needed: the real
+  series is a NEWS_SERIES on the same slug (id 09b349b9-8b94-5012-9d9c-e35f8faaa646),
+  and its newest catch-up episode (2514210883666, "The Final Straw") extracts as a
+  proper VOD (is_live false, sbs-vod-prod HLS_TS/VOD manifest, ENDLIST) - the app
+  then downloaded it at 1080p with 5 subtitle tracks via the native parallel
+  downloader (-N 4). Dev-tree candidate: sbs_episodes' catalogue fallback only asks
+  tv-series/tv-programs (NEWS_SERIES would need news-series), and the search can hand
+  users the channel page for the same slug.
+- 10: the recipe's 1080p swap was tested by yt-dlp and got HTTP 404 "fragment 1 not
+  found" (10's edge does not serve it for this 2020 show); the app warned, skipped
+  the upgrade and saved 720p - graceful, but the "About to download: 1080p" label
+  oversold the result (file is 1280x720).
+- AU pass result, all verified with ffprobe (flat on D:\):
+  ABC iView 1920x1080 (46 min, 1 sub track, 1.33 GB); 7plus 1280x720 signed-in
+  (63.5 min, 1 sub track, 1.42 GB); SBS 1920x1080 (52 min, 5 sub tracks, 1.07 GB);
+  9Now 1280x720 (24 min, no subs); 10 1280x720 (43 min, no subs); ThreeNow 1280x720
+  (44 min, no subs). Zero dialogs, zero deaths, "All done." inside the hour.
+- Still parked: TVNZ+ Seven Sharp (needs the NZ tunnel back). Post-test TODO: restore
+  Z:\scratch rip\settings.json from the archive backup; sync nothing else (snapshots
+  lag by design).
+- NZ leg (tunnel back): the first retry raced the tunnel coming up - authorize answered
+  "Not entitled to play" while the very next probe showed Auckland egress (the call went
+  out during reconnect). Second try: entitlement passed but the content CDN
+  (vod-origin-cdn.cms-api.tvnz.co.nz) answered 403 GEO_BLOCKED for the exit IP
+  (103.75.11.133, AS136557 Host Universal) on every attempt - ipinfo calls it NZ and
+  TVNZ+'s authorize APIs accepted it, but the CDN's geo list didn't. Same burst-block
+  pattern the queue.py comment documents; it cleared on its own within ~7 min
+  (a 3-minute poller confirmed 200 without any server change). Third try rode out a
+  fresh 403 burst on the early segments (the app's 8-try, 30 s-apart loops did their
+  job) and completed: Seven Sharp S2026E216, 1920x1080 H.264+AAC, 22.9 min, 601 MB,
+  no subtitle tracks (TVNZ+ offered none for it). The morning's silent pythonw deaths
+  did not recur (faulthandler never fired); the CDN's 403 bursts under parallel
+  segment load remain the best suspect for them.
+- Final scoreboard 7/7, all flat on D:\, encode off everywhere (stream copy only):
+  ABC iView 1920x1080 (46 min, 1 sub); 7plus 1280x720 signed-in (63.5 min, 1 sub);
+  SBS 1920x1080 (52 min, 5 subs); 9Now 1280x720 (24 min); 10 1280x720 (43 min, its
+  1080p upgrade 404s upstream); ThreeNow 1280x720 (44 min); TVNZ+ 1920x1080
+  (22.9 min). Zero dialogs on the requeues, zero deaths after the cookie/queue fixes.
+- Closeout: Z:\scratch rip\settings.json restored from
+  logs\archive-2026-12-15\settings.json.before-D-test (SHA-256 verified; the test-time
+  copy kept at logs\archive-2026-12-16\settings.json.after-D-test). Temp client D is
+  still running in %TEMP%\opencode\rehearsal\rr-client-D for the owner to poke at;
+  snapshots untouched.
+
+## 2026-12-16 — bug-fix run from the rehearsal: SBS search vs the FAST channel (split, folded into 1.4.0)
+
+Owner asked for a bug-fix run off the rehearsal findings, changes pushed and the zip
+built ready for release. 1.4.0 is not yet tagged (latest tag v1.3.2; origin/main
+carries the "Label 1.4.0" commit and split is strictly ahead of it), so the fixes fold
+into the unreleased 1.4.0 - VERSION stays 1.4.0, the "New in 1.4.0" README section and
+its History one-liner gain the fix, and the suite-count line moves 519 -> 521 green.
+
+- Fixes, all in ripper/sites.py + ripper/gui/queue.py:
+  1. search_sbs mapped NEWS_SERIES to "tv-series", so Insight - SBS files news shows
+     under /ondemand/news-series/<slug> - produced a dead address (1.38 MB 404 page).
+     The kind map now sends NEWS_SERIES to "news-series", verified against the live
+     site (news-series/insight serves the full episode tree).
+  2. SBS's 24-hour FAST channel for a show shares the show's slug AND address shape
+     (tv-program/insight), and search_sbs offered it before the real series with no
+     way to tell them apart. The catalogue's own liveStream: true flag (no heuristics
+     needed) now marks it "Insight (live channel)" in search results.
+  3. sbs_episodes' catalogue fallback tried tv-series then tv-programs only, and took
+     the FIRST slug match from search - for Insight that is the channel, whose
+     catalogue payload carries just the now-playing programme, so a queued show page
+     could dead-end on one preview episode. The fallback now collects EVERY matching
+     entity (NEWS_SERIES included), tries series shapes first, each under its own base
+     (news-series/<uuid>), then the others. Live check: sbs_episodes("tv-program",
+     "insight") now returns the full 573-episode catch-up list starting with "The
+     Final Straw" (2514210883666) - the very episode the rehearsal downloaded.
+  4. Queueing a live channel on purpose is still legitimate (it records live); the
+     recipe log now says so up front: in _recipe_run, when st.info carries is_live and
+     the host is sbs.com.au, it logs that the address is the show's live channel, that
+     the recording starts where the channel is up to (the head can be gone), and that
+     the catch-up episode's own video page downloads the whole thing.
+- Evidence from yesterday's log (rr-client-D logs\royalripper-2026-12-15.txt L39-52,
+  L108-119) for why the fix matters: the queued row for the Insight page resolved to
+  /video/2449014339963 (the channel feed), the SBS recipe's probe 403'd ("couldn't
+  read the page"), plain yt-dlp 403'd too, and the surviving capture came through the
+  retry loop riding the live DASH manifest - joining mid-programme, head lost. Also:
+  SBS's live endpoint is exit-IP picky (it 403s again today on a direct probe, like
+  TVNZ+'s CDN bursts) while the catch-up path is fine.
+- NOT bugs, checked and left alone: the Firefox cookie reader already handles the
+  -wal/-shm side files correctly (two-pass _profile_cookies + firefox_signin) - the
+  7plus fix needs no more work; 10's "About to download ... 1080p" label overselling a
+  720p-only episode is cosmetic (the app logs "Got 720p (best on offer: 1080p)" right
+  after) and wording churn there would touch characterization tests for no gain.
+- Tests: 2 new in tests/suite_sites.py SbsLdJsonTests (search kind-mapping + live flag;
+  episodes fallback prefers the series entity when a FAST channel shares the slug).
+  First placement mistake caught by the suite itself: the tests initially landed in
+  ShowListingTests, which has no patch_api/fake_page helpers - moved to SbsLdJsonTests;
+  also an index-dependent assertion (calls[1]) fixed to compare the last call. Gates,
+  all green: pyflakes clean (royalripper.py, sites.py, gui/queue.py, suite_sites.py),
+  kwarg sweep OK (65 module functions), GUI smoke == all good (the benign TclError
+  traceback as usual), and the full suite 557 tests OK skipped=25 on BOTH
+  C:\Python314 and C:\Python312 - the first parallel pair run tripped one load flake
+  on 3.12 (green on the solo re-run), and the folder-guard "working folder changed"
+  note in that pair was this session's own README/NOTES edits landing mid-run.
+- Zip built for release: logs\rel140\RoyalRipper-v1.4.0.zip (36 files, 281,746 bytes,
+  SHA-256 b035d9d8a5bb708a783ae169f5be9c4caaecfc94c7922bb317fb4d4935b954ee) with
+  SHA256SUMS.txt beside it, built by tools/make_release.py from a clean worktree of
+  the merged main tip (verified: the zip carries both fixes and the queue note,
+  VERSION 1.4.0, BOM-free CRLF launchers stamped 1.4.0, tests correctly absent,
+  no empty members; rebuilt once after a NOTES-only amend - zip members unaffected,
+  only the build-timestamp bytes and so the hash changed). History note: origin/main
+  had been rewritten under the local refs (same series, new hashes, e1f573c0 tip,
+  trees verified identical) - split's 39 local commits were rebased onto it cleanly
+  (tree byte-identical after), so the zip's members match the final pushed tip even
+  though the build ran from the pre-rebase tip. NOT done by design: the
+  v1.4.0 tag, the VirusTotal scan and the GitHub publish stay with the owner - the
+  house tags at publish time (the v1.3.2 tag's own message cites its VT permalink),
+  so the owner's steps are: VT-scan the zip, put the permalink in README line 3,
+  commit, tag v1.4.0, upload the zip + SHA256SUMS.txt + RoyalRipper-AV-fix.bat
+  (present in the repo root) and publish; the push of split + main is done by this
+  session.
