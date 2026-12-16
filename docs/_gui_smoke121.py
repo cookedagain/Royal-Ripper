@@ -476,6 +476,57 @@ def _layout_clamped():
 
 check("a window saved on a gone monitor is pulled back on-screen", _layout_clamped)
 
+
+def _clipboard_offer():
+    # 1.4.1 task 9: the bar offers a supported link that isn't queued or in the
+    # history, Add queues it the normal way, x keeps it down for the session - the
+    # clipboard is stubbed, so the real one is never read or touched, nothing saved
+    saved_var = app.v["clipboard_offer"].get()
+    saved_soon = app._save_queue_soon
+    saved_save = app.save_settings
+    saved_clip = app.root.clipboard_get
+    app._save_queue_soon = lambda: None
+    app.save_settings = lambda: None
+    made = []
+    try:
+        app.v["clipboard_offer"].set(True)
+        app.root.clipboard_get = lambda: "https://www.sbs.com.au/show/smoke-offer"
+        app._on_focus_clip()
+        shown = app.clip_bar.winfo_manager() == "pack"
+        text = app._clip_offer_label.get()
+        if not (shown and text == "Add this link?  sbs.com.au/show/smoke-offer"):
+            raise AssertionError("shown=%s text=%r" % (shown, text))
+        app._clip_add()
+        added = [iid for iid, i in app.items.items()
+                 if i.get("url") == "https://www.sbs.com.au/show/smoke-offer"]
+        hidden = app.clip_bar.winfo_manager() != "pack"
+        if not (len(added) == 1 and hidden):
+            raise AssertionError("added=%r hidden=%s" % (added, hidden))
+        made = list(added)
+        # a different supported link is offered; x keeps it down for the session
+        app.root.clipboard_get = lambda: "https://iview.abc.net.au/smoke-offer-2"
+        app._on_focus_clip()
+        shown2 = app.clip_bar.winfo_manager() == "pack"
+        app._clip_dismiss()
+        app._on_focus_clip()
+        stayed_down = app.clip_bar.winfo_manager() != "pack"
+        if not (shown2 and stayed_down):
+            raise AssertionError("shown2=%s stayed_down=%s" % (shown2, stayed_down))
+        return "offered, added the normal way, and x kept the next one down"
+    finally:
+        for iid in made:
+            if app.tree.exists(iid):
+                app.tree.delete(iid)
+            app.items.pop(iid, None)
+        app.root.clipboard_get = saved_clip
+        app.v["clipboard_offer"].set(saved_var)
+        app.save_settings = saved_save
+        app._save_queue_soon = saved_soon
+        app._hide_clip_bar()
+
+
+check("a copied link is offered, added the normal way, and x keeps it down", _clipboard_offer)
+
 check("every pop-up was recorded, none was a real dialog", lambda: (
     "pop-ups recorded: %s" % popped if popped else "none recorded"))
 check("no error or warning pop-ups during the smoke", lambda: (

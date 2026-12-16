@@ -1605,3 +1605,192 @@ class LayoutTests(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"layout": '{"tab": 1}'}, f)               # a good layout travels
         self.assertEqual(ripper.paths.load_settings()["layout"], '{"tab": 1}')
+
+
+class _FakeBar:
+    """The offer bar: records pack / pack_forget, so tests can see whether it shows."""
+
+    def __init__(self):
+        self.managed = None
+
+    def pack(self, **kw):
+        self.managed = "pack"
+
+    def pack_forget(self):
+        self.managed = None
+
+
+class ClipboardOfferTests(unittest.TestCase):
+    """Link on the clipboard (1.4.1 task 9), opt-in: with "Offer links I've copied"
+    on, the window coming to the front offers a supported link that isn't queued or
+    in the history in a slim bar - Add queues it the normal way, Pick episodes opens
+    the picker, x says no for the rest of the session. The clipboard is only read:
+    never logged, never stored, and nothing is added by itself."""
+
+    def _app(self, clip="", offer=True, history=()):
+        logs, stats, queued = [], [], []
+        app = SimpleNamespace(
+            logs=logs, log=logs.append, stats=stats,
+            v={"clipboard_offer": _lvar(offer)},
+            root=SimpleNamespace(clipboard_get=lambda: clip),
+            clip_bar=_FakeBar(), _clip_offer_label=_lvar(""),
+            _clip_bar_showing=None, _clip_declined=None,
+            items={}, history=list(history),
+            queued=queued,
+            opts=lambda: {"outdir": "x", "quality": "1080p"},
+            pick_clicked=lambda url: logs.append("pick %s" % url),
+            _summary=lambda: stats.append("summary"))
+
+        def _enqueue(url, o):               # the real one registers the row too
+            queued.append((url, o))
+            app.items["q%d" % len(queued)] = {"url": url, "status": "Queued"}
+
+        app._enqueue = _enqueue
+        for m in ("_on_focus_clip", "_clip_text", "_clip_link", "_link_known",
+                  "_offer_clip", "_hide_clip_bar", "_clip_add", "_clip_pick", "_clip_dismiss"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        app._short_link = rr.App._short_link   # a staticmethod: carried as a plain function
+        return app
+
+    def test_off_by_default_and_off_means_nothing_happens(self):
+        self.assertIs(ripper.paths.DEFAULTS["clipboard_offer"], False)
+        app = self._app(offer=False, clip="https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        self.assertEqual((app.clip_bar.managed, app._clip_offer_label.get()), (None, ""))
+        self.assertEqual((app._clip_bar_showing, app._clip_declined), (None, None))
+        self.assertEqual(app.logs, [])          # the clipboard was read, never logged
+
+    def test_a_supported_link_is_offered_when_the_window_gains_focus(self):
+        app = self._app(clip="https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        self.assertEqual(app.clip_bar.managed, "pack")
+        self.assertEqual(app._clip_offer_label.get(), "Add this link?  sbs.com.au/show/x")
+        self.assertEqual(app._clip_bar_showing, "https://www.sbs.com.au/show/x")
+        app._on_focus_clip()                    # the window loses and regains focus
+        self.assertEqual(app.clip_bar.managed, "pack")   # still up, still the same link
+        self.assertEqual(app._clip_bar_showing, "https://www.sbs.com.au/show/x")
+
+    def test_the_matcher_takes_the_services_link_and_leaves_the_rest(self):
+        f = rr.App._clip_link
+        self.assertEqual(f(None, "https://www.sbs.com.au/show/x"), "https://www.sbs.com.au/show/x")
+        self.assertEqual(f(None, "https://iview.abc.net.au/show/x"), "https://iview.abc.net.au/show/x")
+        self.assertEqual(f(None, "https://10.com.au/show/x"), "https://10.com.au/show/x")
+        self.assertEqual(f(None, "https://7plus.com.au/x"), "https://7plus.com.au/x")
+        self.assertEqual(f(None, "https://www.9now.com.au/x"), "https://www.9now.com.au/x")
+        self.assertEqual(f(None, "https://www.tvnz.co.nz/shows/x"), "https://www.tvnz.co.nz/shows/x")
+        self.assertEqual(f(None, "https://www.threenow.co.nz/shows/x"), "https://www.threenow.co.nz/shows/x")
+        # a link inside copied prose comes out clean, punctuation and all
+        self.assertEqual(f(None, 'Read this: https://www.sbs.com.au/show/x, it is good.'),
+                         "https://www.sbs.com.au/show/x")
+        # a bare host is taken like the links box takes it (https:// added)
+        self.assertEqual(f(None, "www.sbs.com.au/show/x"), "https://www.sbs.com.au/show/x")
+        self.assertEqual(f(None, "sbs.com.au"), "https://sbs.com.au")
+        # anything else stays alone
+        self.assertEqual(f(None, "https://youtube.com/watch?v=1"), None)
+        self.assertEqual(f(None, "just some words"), None)
+        self.assertEqual(f(None, ""), None)
+
+    def test_the_bar_shows_a_short_link_not_the_whole_url(self):
+        s = rr.App._short_link
+        self.assertEqual(s("https://www.sbs.com.au/show/x"), "sbs.com.au/show/x")
+        self.assertEqual(s("https://iview.abc.net.au/x"), "iview.abc.net.au/x")
+        long_one = "https://www.sbs.com.au/show/" + "a" * 80
+        self.assertEqual(s(long_one), "sbs.com.au/show/" + "a" * 41 + "...")
+        self.assertLessEqual(len(s(long_one)), 60)
+
+    def test_a_link_already_queued_or_in_history_is_not_offered(self):
+        url = "https://www.sbs.com.au/show/x"
+        app = self._app(clip=url)
+        app.items = {"r1": {"url": url, "status": "Queued"}}
+        app._on_focus_clip()
+        self.assertEqual(app.clip_bar.managed, None)
+        app.items = {"r1": {"url": url, "status": "Done"}}   # a finished row counts too
+        app._on_focus_clip()
+        self.assertEqual(app.clip_bar.managed, None)
+        app.items = {}
+        app.history = [{"url": url}]
+        app._on_focus_clip()
+        self.assertEqual(app.clip_bar.managed, None)
+        app.root.clipboard_get = lambda: "https://www.sbs.com.au/show/other"
+        app._on_focus_clip()                    # a different link is still offered
+        self.assertEqual(app.clip_bar.managed, "pack")
+
+    def test_x_says_no_for_this_session_and_a_new_copy_offers_again(self):
+        app = self._app(clip="https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        app._clip_dismiss()
+        self.assertEqual((app.clip_bar.managed, app._clip_declined), (None, "https://www.sbs.com.au/show/x"))
+        app._on_focus_clip()                    # same link: stays down
+        self.assertEqual(app.clip_bar.managed, None)
+        app.root.clipboard_get = lambda: "https://www.sbs.com.au/show/other"
+        app._on_focus_clip()                    # a new copy: offered again
+        self.assertEqual(app.clip_bar.managed, "pack")
+
+    def test_add_queues_the_normal_way_and_never_logs_or_saves(self):
+        app = self._app(clip="https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        app._clip_add()
+        self.assertEqual(app.queued, [("https://www.sbs.com.au/show/x",
+                                       {"outdir": "x", "quality": "1080p"})])
+        self.assertEqual(app.clip_bar.managed, None)
+        self.assertEqual(app.logs, [])          # no log line carries the link
+        self.assertEqual(app.stats, ["summary"])
+        # the same dedupe the links box applies: a row already queued isn't doubled
+        app._on_focus_clip()                    # it is in the queue now: no offer
+        self.assertEqual(app.clip_bar.managed, None)
+        app._clip_bar_showing = "https://www.sbs.com.au/show/x"
+        app._clip_add()
+        self.assertEqual(len(app.queued), 1)
+        app._clip_bar_showing = None
+        app._clip_add()                         # nothing on offer: nothing added
+        self.assertEqual(len(app.queued), 1)
+
+    def test_pick_episodes_uses_the_picker_and_wont_reoffer(self):
+        app = self._app(clip="https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        app._clip_pick()
+        self.assertEqual(app.logs, ["pick https://www.sbs.com.au/show/x"])
+        self.assertEqual(app.clip_bar.managed, None)
+        self.assertEqual(app._clip_declined, "https://www.sbs.com.au/show/x")
+        app._on_focus_clip()
+        self.assertEqual(app.clip_bar.managed, None)     # not offered again this session
+
+    def test_a_broken_or_absent_clipboard_is_quiet(self):
+        import tkinter as tk
+        app = self._app()
+        app.root.clipboard_get = lambda: (_ for _ in ()).throw(tk.TclError("clipboard empty"))
+        app._on_focus_clip()                    # nothing offered, nothing raised
+        self.assertEqual(app.clip_bar.managed, None)
+        app2 = self._app()
+        app2.v = {}                             # the setting isn't there yet
+        app2._on_focus_clip()
+        self.assertEqual(app2.clip_bar.managed, None)
+
+    def test_the_setting_survives_a_140_file_and_a_stray_value(self):
+        p = os.path.join(tempfile.mkdtemp(prefix="cliplink-"), "settings.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(p), ignore_errors=True)
+        saved = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
+        ripper.paths.SETTINGS_FILE = p
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "cfg_ver": "2"}, f)      # a 1.4.0 file: no key
+        self.assertIs(ripper.paths.load_settings()["clipboard_offer"], False)
+        for stray in ("yes", 1, "true", None, []):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"clipboard_offer": stray}, f)
+            self.assertIs(ripper.paths.load_settings()["clipboard_offer"], False)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"clipboard_offer": True}, f)              # a real yes survives
+        self.assertIs(ripper.paths.load_settings()["clipboard_offer"], True)
+
+    def test_the_bar_is_built_hidden_and_the_dialog_carries_the_checkbox(self):
+        import inspect
+        src = inspect.getsource(rr.App._build)
+        self.assertIn("self.clip_bar = ttk.Frame", src)
+        self.assertIn("<FocusIn>", src)                          # the focus hook
+        self.assertIn('text="Add"', src)
+        self.assertIn('text="Pick episodes"', src)
+        self.assertIn('text="x"', src)
+        dlg = inspect.getsource(ripper.gui.dialogs.DialogsMixin.settings_dialog)
+        self.assertIn("Offer links I've copied", dlg)
+        self.assertIn('self.v["clipboard_offer"]', dlg)

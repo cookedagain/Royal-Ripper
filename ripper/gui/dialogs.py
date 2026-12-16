@@ -492,6 +492,13 @@ class DialogsMixin:
                         variable=self.v["syscerts"], command=self._syscerts_changed).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="On 10, a pasted episode link queues its whole season (not just that episode)",
                         variable=self.v["ten_season"]).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Offer links I've copied",
+                        variable=self.v["clipboard_offer"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "When this window comes to the front and the clipboard holds a link from one of the "
+            "supported services that isn't queued or downloaded yet, a slim bar offers to add it. "
+            "Nothing is added unless you click Add, and the clipboard is only read - never logged "
+            "or saved.")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Label(r, text="Sign-in browser").pack(side="left")
         ttk.Combobox(r, textvariable=self.v["signin_browser"], state="readonly", width=21,

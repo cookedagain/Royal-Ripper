@@ -15,7 +15,7 @@ from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
 from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
-from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs
+from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, recipe_for
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
 
@@ -127,6 +127,8 @@ class WindowMixin:
         self.site_logins = {}    # site -> (email, password) entered without "remember"
         self._sort_state = {}    # table -> (column, descending) the user sorted by
         self._sort_labels = {}   # table -> {column: heading text without the sort arrow}
+        self._clip_bar_showing = None  # the link the slim offer bar holds right now
+        self._clip_declined = None     # the link said no to - this session only, never saved
         self.item_lines = None   # error/warning lines from the item being downloaded
         self.settings_win = None
         self.live_procs = {}     # iid -> running live recording process
@@ -386,6 +388,16 @@ class WindowMixin:
         self.total.pack(fill="x", padx=8)
         self.status = tk.StringVar(value="Ready")
         ttk.Label(self.root, textvariable=self.status, anchor="w").pack(fill="x", padx=8, pady=(2, 6))
+
+        # ---- the clipboard offer bar (1.4.1 task 9), built hidden: "Offer links
+        # I've copied" packs it along the bottom edge while a link is on offer
+        self.clip_bar = ttk.Frame(self.root, padding=(8, 3))
+        self._clip_offer_label = tk.StringVar(value="")
+        ttk.Label(self.clip_bar, textvariable=self._clip_offer_label).pack(side="left")
+        ttk.Button(self.clip_bar, text="Add", width=8, command=self._clip_add).pack(side="left", padx=(10, 4))
+        ttk.Button(self.clip_bar, text="Pick episodes", command=self._clip_pick).pack(side="left")
+        ttk.Button(self.clip_bar, text="x", width=3, command=self._clip_dismiss).pack(side="right")
+        self.root.bind("<FocusIn>", self._on_focus_clip, add="+")
         # from here on, a crash in any worker thread reaches the log and the status
         # line instead of vanishing (the extras thread died silently once - rehearsal 1.4.0)
         from ripper.logs import install_thread_hooks
@@ -749,6 +761,118 @@ class WindowMixin:
                 self.tabs.select(tab)
             except tk.TclError:
                 pass
+
+    # ---- the clipboard offer (1.4.1 task 9)
+
+    def _on_focus_clip(self, event=None):
+        """The window came to the front: with "Offer links I've copied" on, and a
+        supported link on the clipboard that isn't queued or in the history, show
+        the slim offer bar. The clipboard is only read here - never logged or
+        stored - and nothing is added unless the user clicks Add."""
+        try:
+            if not self.v["clipboard_offer"].get():
+                return None
+            text = self._clip_text()
+        except Exception:
+            return None
+        url = self._clip_link(text)
+        if url is None:
+            self._hide_clip_bar()
+            return None
+        if url == self._clip_bar_showing or url == self._clip_declined:
+            return None                      # already offering it, or already said no
+        if self._link_known(url):
+            self._hide_clip_bar()
+            return None
+        self._offer_clip(url)
+        return None
+
+    def _clip_text(self):
+        """The clipboard's text, or "" when it holds something else (a screenshot,
+        nothing at all). Read-only - the clipboard is never written."""
+        try:
+            return self.root.clipboard_get()
+        except tk.TclError:
+            return ""
+
+    def _clip_link(self, text):
+        """The supported link in clipboard text, or None: the first http(s) URL in
+        it - or a bare www. host, which the links box also accepts - sitting on one
+        of the app's services. Anything else is None."""
+        if not text:
+            return None
+        m = re.search(r"https?://\S+", text)
+        if m:
+            url = m.group(0).rstrip(".,);\"'")
+        else:
+            url = text.strip()
+            if not re.match(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/|$)", url, re.I):
+                return None
+            url = "https://" + url
+        try:
+            return url if recipe_for(url) else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _short_link(url):
+        """A short rendering of a link for the offer bar: the scheme and www. come
+        off and the middle is elided past 60 characters. Only shown - never logged."""
+        text = re.sub(r"^https?://(?:www\.)?", "", url, flags=re.I)
+        return text if len(text) <= 60 else text[:57] + "..."
+
+    def _link_known(self, url):
+        """True when the link is already in the queue (any row) or the history."""
+        try:
+            if any(i.get("url") == url for i in self.items.values()):
+                return True
+        except Exception:
+            pass
+        try:
+            return any(isinstance(e, dict) and e.get("url") == url for e in self.history)
+        except Exception:
+            return False
+
+    def _offer_clip(self, url):
+        """Show the slim bar offering one link. Nothing is added by itself."""
+        self._clip_bar_showing = url
+        self._clip_offer_label.set("Add this link?  %s" % self._short_link(url))
+        self.clip_bar.pack(side="bottom", fill="x")
+
+    def _hide_clip_bar(self, event=None):
+        self._clip_bar_showing = None
+        self.clip_bar.pack_forget()
+        return None
+
+    def _clip_add(self, event=None):
+        """The offer bar's Add: queue the link exactly like the links box would -
+        the same dedupe against rows already queued or running - then hide the bar."""
+        url = self._clip_bar_showing
+        self._hide_clip_bar()
+        if url:
+            known = {i.get("url") for i in self.items.values()
+                     if i.get("status") in ("Queued", "Working")}
+            if url not in known:
+                self._enqueue(url, self.opts())
+                self._summary()
+        return None
+
+    def _clip_pick(self, event=None):
+        """The offer bar's Pick episodes: the same picker the Tools menu uses, on
+        the offered link. This link isn't offered again this session."""
+        url = self._clip_bar_showing
+        self._clip_declined = url
+        self._hide_clip_bar()
+        if url:
+            self.pick_clicked(url)
+        return None
+
+    def _clip_dismiss(self, event=None):
+        """The offer bar's x: no to this link - it stays unoffered until the
+        clipboard holds something else. Only remembered for this session."""
+        self._clip_declined = self._clip_bar_showing
+        self._hide_clip_bar()
+        return None
 
     # ---- plugins tab
     PCOLS = (("have", "", 30), ("repo", "Repository", 270), ("stars", "Stars", 60),

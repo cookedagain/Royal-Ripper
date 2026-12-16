@@ -2894,3 +2894,61 @@ leaving-soon tests and two plugin-quiet tests, plus the shared one); both fixed
 and re-verified, then the full suites went 665 OK on 3.14.6 and 3.12.10
 (~212 s each), pyflakes clean on both, kwarg sweep OK (65), GUI smoke == all
 good with zero TclError/Traceback lines and all layout checks passing.
+
+## 2026-12-16 - 1.4.1 task 9: link on the clipboard (opt-in)
+
+One new setting, "clipboard_offer" (DEFAULTS False - off by default like the plan
+says; the bool validation in load_settings is generic, so a 1.4.0 file without the
+key and any stray value both read as off, and True survives). The Settings dialog's
+General tab carries the checkbox ("Offer links I've copied") with a grey helper
+line saying what it does and that nothing is added or kept unless you click.
+Export/import needs no code: export_setup/import_setup move whole files and
+settings.json rides along, exactly like presets and layout.
+
+The bar (clip_bar) is built hidden in _build right after the status line - a plain
+ttk.Frame with the question label, [Add], [Pick episodes] and [x] - and packs along
+the bottom edge (side="bottom" keeps the placement deterministic across show/hide)
+only while a link is on offer. The hook is root.bind("<FocusIn>", ..., add="+"),
+which fires for the window and every focus change inside it; the handler is cheap
+and idempotent, so that's fine: setting off -> nothing; clipboard read (root's
+clipboard_get, TclError -> ""); the matcher; already-offering or already-declined
+-> leave things as they are; queued or in history -> bar stays down; otherwise
+offer. A new copy while a link is on offer just switches the bar to the new link.
+
+"Supported link" means recipe_for() answers - a link on one of the seven services
+(abc/10/sbs/7plus/9now/tvnz/threenow hosts). _clip_link takes the first http(s) URL
+in the clipboard text (trailing punctuation stripped), or a bare www. host the way
+the links box accepts it (https:// prepended); anything else - YouTube, words, an
+empty clipboard - is None. _short_link renders it for the bar: scheme and www. off,
+middle elided past 60 characters. The match against the queue and history is exact
+string equality, like the links box's own dedupe - anything fuzzier would offer a
+link whose add would make a duplicate row.
+
+The no-log/no-store rule, and where it ends: the offer machinery itself (detect,
+show, dismiss, the one in-memory offer/decline strings) never logs and never
+persists anything. Acting on the offer is the user's click and goes through the
+app's normal paths: Add runs _enqueue with the current options plus _summary (the
+same dedupe against Queued/Working rows the links box applies, so a link added by
+hand in between isn't doubled), and Pick episodes calls pick_clicked(url) - the
+same picker the Tools menu uses - which logs and reads episodes like any pick.
+Dismissal (x, and Pick too) remembers the link only for the session, so the same
+copy doesn't nag on every alt-tab; a new copy offers again. Nothing is added by
+itself, ever.
+
+Tests: ClipboardOfferTests in suite_gui.py (11 tests,
+fakes only): off by default and off means nothing; the offer on focus and its
+idempotent refocus; the matcher over all seven services plus prose extraction,
+bare hosts, YouTube and junk; the short rendering (scheme/www off, elision);
+queued (any status) and history links aren't offered while a different link still
+is; x declines for the session and a new copy offers again; Add queues with the
+current options, dedupes, never logs and never saves settings; Pick uses the
+picker and won't re-offer; a TclError-ing or absent clipboard is quiet; the
+setting survives a 1.4.0 file and stray values; and source checks that _build
+makes the hidden bar with the FocusIn hook and the dialog carries the checkbox.
+Smoke: with the clipboard stubbed (the real one is never read or touched) the bar
+offers an SBS link with the short text, Add queues it the normal way, a different
+supported link is then offered and x keeps it down for the session.
+
+Full suites: 676 OK on 3.14.6 and 3.12.10 (~212 s each, the 11 new tests included),
+pyflakes clean on both, kwarg sweep OK (65), GUI smoke == all good with zero
+TclError/Traceback lines and the copied-link check passing first try.

@@ -198,6 +198,8 @@ DEFAULTS = {
     "proxies": "",  # per-site proxy table: "host proxy-url" per line, parsed by set_proxies()
     "nz_proxy": "",  # your NZ connection for TVNZ+ (you bring the VPN; one proxy for the whole chain)
     "expiring_days": "7",  # how soon "leaving soon" means, in days (the History tab's leaving-soon view)
+    "clipboard_offer": False,  # offer a copied supported link in a bar when the window comes
+                               # to the front (opt-in; the clipboard is only read, never kept)
 }
 
 # The Options panel's keys - what an option preset captures and fills (Task 6).
