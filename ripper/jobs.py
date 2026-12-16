@@ -1194,7 +1194,7 @@ def save_queue(items):
     from ripper.paths import _save_json
     keep = []
     for it in items:
-        if it.get("live") or it["status"] not in ("Queued", "Working", "Failed", "Stopped"):
+        if it.get("live") or it["status"] not in ("Queued", "Working", "Failed", "Stopped", "Paused"):
             continue
         keep.append({"url": it["url"], "opts": it["opts"], "title": it.get("title", ""),
                      "status": "Queued" if it["status"] == "Working" else it["status"],

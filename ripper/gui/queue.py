@@ -67,7 +67,7 @@ class QueueMixin:
             return
         for it in saved:
             o = dict(self.opts(), **it["opts"])
-            st = it.get("status") if it.get("status") in ("Queued", "Failed", "Stopped") else "Queued"
+            st = it.get("status") if it.get("status") in ("Queued", "Failed", "Stopped", "Paused") else "Queued"
             label = "Audio " + o.get("audio_fmt", "") if o.get("mode") == "Audio" else "%s %s" % (o.get("quality", ""), o.get("container", ""))
             iid = self.tree.insert("", "end", values=(it["url"], label, it.get("shown") or st, "", it.get("title", ""), ""))
             self.items[iid] = {"url": it["url"], "opts": o, "status": st, "title": it.get("title", ""),
@@ -97,13 +97,28 @@ class QueueMixin:
         elif item["status"] == "Done":
             open_path(item["opts"]["outdir"])
 
+    def _menu_selection(self, iid):
+        """Right-click: a click on a row outside the selection selects just that row;
+        a click inside the selection keeps the multi-selection, so the menu's actions
+        hit every selected row."""
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        return list(self.tree.selection())
+
+    def _movable(self, iid):
+        """A row the move/download-next actions may reorder: anything not running."""
+        it = self.items.get(iid) or {}
+        return it.get("status") not in ("Working", "Recording", "Scheduled") and not it.get("live")
+
     def _row_menu(self, event):
         iid = self.tree.identify_row(event.y)
-        item = self.items.get(iid)
-        if not item:
+        if not iid or iid not in self.items:
             return
-        self.tree.selection_set(iid)
+        sel = self._menu_selection(iid)
+        item = self.items[iid]
         f = self._row_file(iid)
+        stats = [self.items.get(s, {}).get("status", "") for s in sel]
+        movable = any(self._movable(s) for s in sel)
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="Play / open the file", state="normal" if f else "disabled",
                       command=lambda: open_path(f))
@@ -113,10 +128,21 @@ class QueueMixin:
             m.add_command(label="Stop recording" if item["status"] == "Recording" else "Cancel recording",
                           state="normal" if item["status"] in ("Recording", "Scheduled") else "disabled",
                           command=lambda: self.stop_live(iid))
-        m.add_command(label="Retry", state="normal" if item["status"] in ("Failed", "Stopped", "Done") else "disabled",
-                      command=lambda: self._retry_one(iid))
-        m.add_command(label="Remove from list", state="disabled" if item["status"] in ("Working", "Recording") else "normal",
-                      command=self.remove_selected)
+        m.add_command(label="Move up", state="normal" if movable else "disabled",
+                      command=lambda: self._move_selected(-1))
+        m.add_command(label="Move down", state="normal" if movable else "disabled",
+                      command=lambda: self._move_selected(1))
+        m.add_command(label="Download next", state="normal" if any(
+            s in ("Queued", "Paused") for s in stats) else "disabled", command=self._download_next)
+        m.add_command(label="Pause", state="normal" if any(
+            s in ("Queued", "Working") for s in stats) else "disabled", command=self._pause_selected)
+        m.add_command(label="Resume", state="normal" if "Paused" in stats else "disabled",
+                      command=self._resume_selected)
+        m.add_command(label="Retry", state="normal" if any(
+            s in ("Failed", "Stopped", "Done") for s in stats) else "disabled",
+                      command=self._retry_selected)
+        m.add_command(label="Remove from list", state="disabled" if any(
+            s in ("Working", "Recording") for s in stats) else "normal", command=self.remove_selected)
         m.add_command(label="Copy link", command=lambda: (self.root.clipboard_clear(), self.root.clipboard_append(item["url"])))
         m.add_command(label="Why is it doing this?", command=lambda: self._explain_row(iid))
         m.add_command(label="Make a report for this item", state="normal" if item.get("log") else "disabled",
@@ -204,6 +230,136 @@ class QueueMixin:
         for iid, it in self.items.items():
             if it["status"] in ("Failed", "Stopped") and not it.get("live"):
                 self._requeue_row(iid)
+        self._summary()
+
+    # ---- queue control (1.4.1 task 4): reorder, download next, pause / resume
+    def _sync_order(self):
+        """The claim order is the items dict's order (the worker threads can't touch
+        Tk widgets), so every tree move is copied into the dict - and the next
+        save_queue call then writes the new order too."""
+        items = self.items
+        ordered = {}
+        for iid in self.tree.get_children():
+            if iid in items:
+                ordered[iid] = items[iid]
+        for iid, it in items.items():  # anything the tree no longer shows stays at the end
+            ordered.setdefault(iid, it)
+        self.items = ordered
+
+    def _move_selected(self, delta):
+        """Move the selected rows up or down one place, block intact (Ctrl+Up/Down
+        and the row menu). Rows that are running don't move."""
+        order = list(self.tree.get_children())
+        sel = set(self.tree.selection())
+        picked = [i for i in order if i in sel and self._movable(i)]
+        if not picked:
+            return "break"
+        if delta < 0:
+            for iid in picked:  # topmost first, so a block keeps its shape
+                n = order.index(iid)
+                if n > 0 and order[n - 1] not in sel:
+                    order[n - 1], order[n] = order[n], order[n - 1]
+        else:
+            for iid in reversed(picked):  # bottommost first
+                n = order.index(iid)
+                if n < len(order) - 1 and order[n + 1] not in sel:
+                    order[n + 1], order[n] = order[n], order[n + 1]
+        for pos, iid in enumerate(order):
+            self.tree.move(iid, "", pos)
+        self._sync_order()
+        self._save_queue_soon()
+        return "break"
+
+    def _download_next(self):
+        """Move the selected rows to the front of the queue - the next rows the
+        workers claim."""
+        order = list(self.tree.get_children())
+        sel = set(self.tree.selection())
+        picked = [i for i in order if i in sel and self._movable(i)
+                  and self.items.get(i, {}).get("status") in ("Queued", "Paused")]
+        if not picked:
+            return
+        rest = [i for i in order if i not in set(picked)]
+        for pos, iid in enumerate(picked + rest):
+            self.tree.move(iid, "", pos)
+        self._sync_order()
+        self.log("Download next: %d row(s) moved to the front of the queue." % len(picked))
+        self._save_queue_soon()
+
+    def _pause_selected(self):
+        """Pause the selected rows. A queued one just waits; a running one is asked to
+        stop after this attempt and its processes are ended, so yt-dlp's partial
+        files stay where they are."""
+        for iid in self.tree.selection():
+            item = self.items.get(iid)
+            if not item or item.get("live"):
+                continue
+            if item["status"] == "Working":
+                item["pause_req"] = True
+                for p in list(self.__dict__.get("_row_procs", {}).get(iid, ())):
+                    kill_tree(p)
+                self.log("Pausing %s - it stops this attempt and waits." %
+                         (item.get("title") or item["url"]))
+            elif item["status"] == "Queued":
+                self._requeue_row(iid, "Paused")
+                self.log("Paused %s - it hadn't started yet." % (item.get("title") or item["url"]))
+        self._summary()
+
+    def _resume_selected(self):
+        """Resume the selected paused rows: back into the queue. The log says whether
+        yt-dlp will pick up from the partial files it left or start from the top."""
+        for iid in self.tree.selection():
+            item = self.items.get(iid)
+            if not item or item.get("live") or item["status"] != "Paused":
+                continue
+            n = item.pop("paused_partials", 0) or 0
+            self.log("Resuming %s%s." % (item.get("title") or item["url"],
+                      " - its %d partial file(s) are kept and the download picks up from them" % n
+                      if n else " - no partial file was left, so it starts from the top"))
+            self._requeue_row(iid, "Queued", "Queued (resumed)")
+        self._summary()
+
+    def _partial_stems(self, item):
+        """How many of this row's downloads are part-way - yt-dlp's .part / .ytdl
+        files newer than the row started - for the pause and resume log lines."""
+        outdir, started = item["opts"].get("outdir") or "", item.get("started", 0)
+        stems = set()
+        for root, dirs, files in os.walk(outdir):
+            for f in files:
+                low = f.lower()
+                if not (low.endswith((".part", ".ytdl")) or re.search(r"\.part-frag\d+$", low)):
+                    continue
+                try:
+                    if os.path.getmtime(os.path.join(root, f)) < started - 5:
+                        continue
+                except OSError:
+                    continue
+                stems.add(re.sub(r"(\.part-frag\d+)?\.(part|ytdl)$", "", f))
+        return len(stems)
+
+    def _apply_pause(self, item, result):
+        """A pause asked while the attempt ran: its processes were ended and yt-dlp's
+        partial files stay, so the row lands as Paused, not Failed. A row that finished
+        anyway stays Done."""
+        if item.pop("pause_req", None) and result != "Done":
+            result = self._paused_result(item)
+        return result
+
+    def _paused_result(self, item):
+        """The worker's attempt unwound because the row was paused (not failed): say
+        whether a resume will pick up from the partial files or start from the top."""
+        n = self._partial_stems(item)
+        item["paused_partials"] = n
+        self.log("Paused %s - %s" % (item["url"],
+                 "%d download(s) were part-way; resuming picks up from them." % n if n
+                 else "nothing was part-way yet; it starts from the top when you resume."))
+        return "Paused"
+
+    def _retry_selected(self):
+        """Retry every selected row that can retry (the row menu's Retry with a
+        multi-selection); _retry_one skips the ones that can't."""
+        for iid in self.tree.selection():
+            self._retry_one(iid)
         self._summary()
 
     def _arm_auto_retry(self, iid, item, why):
@@ -408,8 +564,10 @@ class QueueMixin:
         st = [i["status"] for i in self.items.values()]
         done = sum(x in ("Done", "Failed", "Stopped") for x in st)
         self.total.configure(value=100 * done / len(st) if st else 0)
-        self.status.set("%d queued, %d done, %d failed%s" % (
-            st.count("Queued"), st.count("Done"), st.count("Failed"),
+        n_paused = st.count("Paused")
+        paused = (", %d paused" % n_paused) if n_paused else ""
+        self.status.set("%d queued, %d done, %d failed%s%s" % (
+            st.count("Queued"), st.count("Done"), st.count("Failed"), paused,
             "  -  running" if self.running else ""))
 
     # ---- per-download-thread state (several downloads can run at once)
@@ -420,12 +578,20 @@ class QueueMixin:
 
     def _proc_set(self, p):
         running = self.__dict__.setdefault("_running_procs", set())
+        rows = self.__dict__.setdefault("_row_procs", {})
+        row = getattr(QueueMixin._tls, "row", "")
         old = getattr(QueueMixin._tls, "proc", None)
         if old is not None:
             running.discard(old)
+            got = rows.get(row)
+            if got:
+                got.discard(old)
+                if not got:
+                    rows.pop(row, None)
         QueueMixin._tls.proc = p
         if p is not None:
             running.add(p)
+            rows.setdefault(row, set()).add(p)
     proc = property(_proc_get, _proc_set)
     item_lines = property(lambda self: getattr(QueueMixin._tls, "item_lines", None),
                           lambda self, v: setattr(QueueMixin._tls, "item_lines", v))
@@ -525,6 +691,7 @@ class QueueMixin:
             item = self.items.get(iid)
             if item is None:  # removed from the queue a moment ago
                 continue
+            QueueMixin._tls.row = iid  # so Pause can find this row's processes
             free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
             need = disk_minimum_gb(item["opts"].get("min_free_gb"))
             if free is not None and need > 0 and free < need:
@@ -628,6 +795,7 @@ class QueueMixin:
                     self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
                 result, errors = "Failed", 0
             self.proc = None
+            result = self._apply_pause(item, result)
             item["status"] = result
             if result == "Failed":
                 why = label or friendly_error(self.item_lines) or "Failed - see the log"
@@ -640,6 +808,8 @@ class QueueMixin:
                         item.get("title") or "An episode", leaving_day(item.get("expires"))),
                         item["opts"].get("sound", True))
                 shown = why + "  - double-click for a report"
+            elif result == "Paused":
+                shown = "Paused - Resume from the row's right-click menu to carry on"
             elif result == "Done":
                 shown = label or ("Done \u2713 - subtitles look incomplete" if item.get("sub_warn") else "Done \u2713")
             else:

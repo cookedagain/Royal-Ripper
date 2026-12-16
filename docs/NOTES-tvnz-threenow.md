@@ -2524,3 +2524,50 @@ console window per spawn on Windows - pass CREATE_NO_WINDOW.
 Gates after the tweak, all green: full suite 599 tests OK on 3.14.6 AND 3.12.10
 (596 + 3 mismatch tests, sequential, ~211 s each); pyflakes clean on both; kwarg
 sweep OK (65 module functions); GUI smoke == all good (12 checks).
+
+## 2026-12-16 - 1.4.1 task 4 (queue control)
+
+Commit follows. The queue's rows can now be reordered and controlled: right-click
+a row for Move up / Move down / Download next / Pause / Resume (the menu keeps a
+multi-selection when the click lands inside it and replaces it when it lands
+outside), Ctrl+Up / Ctrl+Down move the selected rows one place, and Retry /
+Remove / Pause / the moves all work on a Ctrl/Shift-click multi-selection (a
+running row can't be removed or retried, same as before). The spec's
+"(right-click and Ctrl+Up/Down)" was read as: the moves come from both the menu
+and the keys, Download next is menu-only (it has no natural key).
+
+How it works: the workers claim from the items dict's order (`_next`), never the
+tree, so every move is copied into the dict by `_sync_order` and the next
+`_save_queue_soon` write persists it - order and paused state now ride the
+existing save_queue/load_queue (Paused joins the kept statuses; a Working row
+still saves as Queued). Pausing a queued row is just a status; pausing a RUNNING
+row sets pause_req, ends that row's processes (procs are now tracked per row via
+QueueMixin._tls.row set at claim time) and lets the attempt unwind - the worker
+then runs `_apply_pause`: a row that finished anyway stays Done, everything else
+becomes Paused with `_paused_result` counting yt-dlp's .part/.ytdl/.part-fragNN
+files newer than the attempt start, logging "N download(s) were part-way;
+resuming picks up from them" or "nothing was part-way yet; it starts from the
+top", and the resume log repeats that story ("picks up from them" / "starts from
+the top"). Resume puts the row back in the queue as Queued (resumed). The status
+line gained ", N paused" when any are paused. The claim loop already skipped
+non-Queued rows, so Paused rows simply wait.
+
+Tests: QueueControlTests in suite_queue.py (11) on a new _QTree fake (real
+insert/move/delete/item semantics, auto-minted ids) - move up/down + block move +
+claim-order sync + save flag, running rows stay put, download-next fronts the
+selection (running members don't), queued pause, running pause (kill_tree
+observed, partials counted from real .part files in a tmp outdir, pause flag
+spent once), Done beats a pause asked at the wire, resume's two log stories,
+menu multi-selection rules, retry/remove on a multi-selection, and a
+save_queue/load_queue/_restore_queue round-trip (order kept, Working->Queued,
+Paused comes back as Paused with its row text). Smoke: a "queue control" probe
+before the dialog section (open_and_close destroys the main widgets, so the
+probe enqueues two rows, moves the last up one place, pauses and resumes it, and
+cleans up after itself with _save_queue_soon stubbed to keep the smoke
+read-only).
+
+Gates, all green: full suite 610 tests OK on 3.14.6 AND 3.12.10 (599 + 11,
+sequential, ~211-216 s each); pyflakes clean on both over royalripper.py,
+tests/test_royalripper.py, suite_queue.py, the touched ripper modules and the
+smoke; kwarg sweep OK (65 module functions); GUI smoke == all good (16 checks,
+queue control included).

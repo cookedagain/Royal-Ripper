@@ -283,6 +283,8 @@ class WindowMixin:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.tree.bind("<Control-Up>", lambda e: self._move_selected(-1))
+        self.tree.bind("<Control-Down>", lambda e: self._move_selected(1))
         self.tree.bind("<Double-1>", self._row_double_click)
         self.tree.bind("<Button-3>", self._row_menu)
         panes.add(qf, weight=3)

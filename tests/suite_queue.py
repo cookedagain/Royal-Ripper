@@ -2544,3 +2544,238 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             self.assertEqual(got, ("Done", 0, "Skipped (filter)"))
             self.assertEqual([c[0] for c in calls].count("ytdlp"), 0)
             self.assertFalse(os.path.isfile(os.path.join(tmp, "Show S01E01 [abc123].mp4")))
+
+
+class _QTree:
+    """Just enough of the queue tree: rows with ids, a remembered selection, and
+    real move / delete / item behaviour so the queue-control actions can be checked."""
+
+    def __init__(self):
+        self.rows, self.sel = [], []
+
+    def insert(self, parent, index, iid=None, values=()):
+        if iid is None:
+            iid = "r%d" % (len(self.rows) + 1)  # the real tree mints ids like I001
+        self.rows.append((iid, tuple(values)))
+        return iid
+
+    def get_children(self):
+        return [i for i, _ in self.rows]
+
+    def selection(self):
+        return list(self.sel)
+
+    def selection_set(self, ids):
+        self.sel = list(ids) if isinstance(ids, (list, tuple)) else [ids]
+
+    def move(self, iid, parent, pos):
+        n = next(k for k, (i, _) in enumerate(self.rows) if i == iid)
+        self.rows.insert(pos, self.rows.pop(n))
+
+    def item(self, iid, values=None, **k):
+        if values is not None:
+            self.rows = [(i, values if i == iid else v) for i, v in self.rows]
+
+    def set(self, iid, col, v=None):
+        return ""
+
+    def exists(self, iid):
+        return iid in [i for i, _ in self.rows]
+
+    def delete(self, iid):
+        self.rows = [(i, v) for i, v in self.rows if i != iid]
+        self.sel = [s for s in self.sel if s != iid]
+
+
+class QueueControlTests(unittest.TestCase):
+    """Queue control (1.4.1 task 4): the rows can be reordered (Move up / Move down
+    and Download next, from the right-click menu and Ctrl+Up/Down), a row can be
+    paused and resumed - a running one stops cleanly with its partial files kept and
+    the resume log says whether the download picks up from them or starts from the
+    top - and the row menu's Retry / Remove / Pause / Move work on a multi-selection.
+    The order and the paused rows are saved with the queue and come back next start.
+    Rows that are running never move."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="queuectl-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _app(self):
+        logs = []
+        app = SimpleNamespace(items={}, running=False, logs=logs, saved=[],
+                              log=logs.append, _summary=lambda: None,
+                              _save_queue_soon=lambda: app.saved.append("save"))
+        app.tree = _QTree()
+        for m in ("_requeue_row", "_sync_order", "_movable", "_menu_selection",
+                  "_move_selected", "_download_next", "_pause_selected", "_resume_selected",
+                  "_apply_pause", "_paused_result", "_partial_stems", "_retry_selected",
+                  "_retry_one", "remove_selected"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _row(self, app, iid, status, **extra):
+        app.tree.insert("", "end", iid=iid, values=(iid, "label", status, "", "", ""))
+        app.items[iid] = dict({"url": "https://svc.test/" + iid,
+                               "opts": {"outdir": self.tmp}, "status": status}, **extra)
+
+    def test_move_up_and_down_reorder_the_rows_and_the_claim_order(self):
+        app = self._app()
+        for iid in ("a", "b", "c"):
+            self._row(app, iid, "Queued")
+        app.tree.selection_set("c")
+        self.assertEqual(app._move_selected(-1), "break")
+        self.assertEqual(app.tree.get_children(), ["a", "c", "b"])
+        self.assertEqual(list(app.items), ["a", "c", "b"])  # the worker claims in this order
+        self.assertEqual(app.saved, ["save"])              # and the new order is saved
+        app.tree.selection_set("c")
+        app._move_selected(-1)
+        self.assertEqual(app.tree.get_children(), ["c", "a", "b"])
+        app.tree.selection_set("b")
+        app._move_selected(1)
+        self.assertEqual(app.tree.get_children(), ["c", "a", "b"])  # already last: no change
+
+    def test_a_block_of_selected_rows_moves_as_one(self):
+        app = self._app()
+        for iid in ("a", "b", "c", "d"):
+            self._row(app, iid, "Queued")
+        app.tree.selection_set(["b", "c"])
+        app._move_selected(-1)
+        self.assertEqual(app.tree.get_children(), ["b", "c", "a", "d"])
+        self.assertEqual(list(app.items), ["b", "c", "a", "d"])
+
+    def test_a_running_row_stays_put(self):
+        app = self._app()
+        self._row(app, "a", "Queued")
+        self._row(app, "b", "Working")
+        app.tree.selection_set("b")
+        app._move_selected(-1)
+        self.assertEqual(app.tree.get_children(), ["a", "b"])
+        self.assertEqual(list(app.items), ["a", "b"])
+        self.assertFalse(app._movable("b"))
+        self.assertTrue(app._movable("a"))
+
+    def test_download_next_fronts_the_selection(self):
+        app = self._app()
+        for iid in ("a", "b", "c", "d"):
+            self._row(app, iid, "Queued")
+        app.tree.selection_set(["c", "d"])
+        app._download_next()
+        self.assertEqual(app.tree.get_children(), ["c", "d", "a", "b"])
+        self.assertEqual(list(app.items), ["c", "d", "a", "b"])
+        self.assertTrue(any("front of the queue" in l for l in app.logs))
+        # a running row in the selection stays where it is; the queued one still fronts
+        app.tree.selection_set(["a", "b"])
+        app.items["a"]["status"] = "Working"
+        app.logs.clear()
+        app._download_next()
+        self.assertEqual(app.tree.get_children(), ["b", "c", "d", "a"])
+        self.assertEqual(len(app.saved), 2)
+
+    def test_pausing_a_queued_row_marks_it_paused(self):
+        app = self._app()
+        self._row(app, "a", "Queued", title="Show S01E01")
+        self._row(app, "b", "Queued", title="Show S01E02")
+        app.tree.selection_set(["a", "b"])
+        app._pause_selected()
+        self.assertEqual([app.items[i]["status"] for i in ("a", "b")], ["Paused", "Paused"])
+        self.assertEqual(app.tree.rows[0][1][2], "Paused")  # the row carries a Paused text
+        self.assertTrue(any("hadn't started yet" in l for l in app.logs))
+        # pause skips rows that are already paused
+        app.logs.clear()
+        app._pause_selected()
+        self.assertEqual(app.logs, [])
+
+    def test_pausing_a_running_row_stops_it_and_keeps_the_partials(self):
+        app = self._app()
+        self._row(app, "a", "Working", title="Show S01E01")
+        proc = object()
+        app._row_procs = {"a": {proc}}
+        killed = []
+        saved = ripper.gui.queue.kill_tree
+        self.addCleanup(setattr, ripper.gui.queue, "kill_tree", saved)
+        ripper.gui.queue.kill_tree = lambda p: killed.append(p)
+        app.tree.selection_set("a")
+        app._pause_selected()
+        self.assertEqual(killed, [proc])
+        self.assertTrue(app.items["a"]["pause_req"])
+        # the attempt unwinds as Failed, but the pause turns it into a Paused row
+        part = os.path.join(self.tmp, "ep.mp4.part")
+        open(part, "wb").close()
+        app.items["a"]["started"] = time.time()
+        result = app._apply_pause(app.items["a"], "Failed")
+        app.items["a"]["status"] = result  # the worker assigns what comes back
+        self.assertEqual(result, "Paused")
+        self.assertEqual(app.items["a"]["paused_partials"], 1)
+        self.assertTrue(any("1 download(s) were part-way" in l for l in app.logs))
+        # the pause flag is spent once it's acted on: the next unwind isn't a pause
+        self.assertEqual(app._apply_pause(app.items["a"], "Failed"), "Failed")
+
+    def test_a_pause_asked_at_the_end_of_an_attempt_is_forgotten_when_it_finished(self):
+        app = self._app()
+        self._row(app, "a", "Working")
+        app.items["a"]["pause_req"] = True
+        self.assertEqual(app._apply_pause(app.items["a"], "Done"), "Done")
+        self.assertEqual(app.items["a"]["status"], "Working")
+        self.assertNotIn("pause_req", app.items["a"])
+
+    def test_resuming_says_whether_the_partials_are_used(self):
+        app = self._app()
+        self._row(app, "a", "Paused", paused_partials=2, title="Show S01E01")
+        app.tree.selection_set("a")
+        app._resume_selected()
+        self.assertEqual(app.items["a"]["status"], "Queued")
+        self.assertTrue(any("picks up from them" in l for l in app.logs))
+        self.assertEqual(app.tree.rows[0][1][2], "Queued (resumed)")
+        self.assertNotIn("paused_partials", app.items["a"])
+        # with nothing part-way the log says it starts from the top
+        self._row(app, "b", "Paused", title="Show S01E02")
+        app.tree.selection_set("b")
+        app._resume_selected()
+        self.assertTrue(any("starts from the top" in l for l in app.logs))
+
+    def test_the_row_menu_keeps_a_multi_selection(self):
+        app = self._app()
+        for iid in ("a", "b", "c"):
+            self._row(app, iid, "Queued")
+        app.tree.selection_set(["a", "b"])
+        self.assertEqual(app._menu_selection("a"), ["a", "b"])  # a click inside: kept
+        self.assertEqual(app._menu_selection("c"), ["c"])       # a click outside: replaced
+
+    def test_retry_and_remove_work_on_a_multi_selection(self):
+        app = self._app()
+        self._row(app, "a", "Failed")
+        self._row(app, "b", "Working")
+        self._row(app, "c", "Done")
+        app.tree.selection_set(["a", "b", "c"])
+        app._retry_selected()
+        self.assertEqual([app.items[i]["status"] for i in ("a", "b", "c")],
+                         ["Queued", "Working", "Queued"])  # the running row is left alone
+        app.tree.selection_set(["b", "c"])
+        app.remove_selected()
+        self.assertEqual(app.tree.get_children(), ["a", "b"])  # a running row can't be removed
+
+    def test_the_order_and_the_paused_rows_are_saved_with_the_queue(self):
+        app = self._app()
+        self._row(app, "a", "Paused", title="Show S01E01")
+        self._row(app, "b", "Working")
+        self._row(app, "c", "Done")
+        self._row(app, "d", "Queued")
+        app.items["b"]["live"] = True  # a live recording is never saved
+        qf = os.path.join(self.tmp, "queue.json")
+        saved = ripper.jobs.QUEUE_FILE
+        self.addCleanup(setattr, ripper.jobs, "QUEUE_FILE", saved)
+        ripper.jobs.QUEUE_FILE = qf
+        ripper.jobs.save_queue(list(app.items.values()))
+        with open(qf) as fh:
+            data = json.load(fh)
+        # the order is kept, Working saves as Queued, and the Done and live rows drop out
+        self.assertEqual([(x["url"].rsplit("/", 1)[-1], x["status"]) for x in data],
+                         [("a", "Paused"), ("d", "Queued")])
+        app2 = self._app()
+        app2.opts = lambda: {"quality": "Best", "container": "mp4"}
+        app2._restore_queue = getattr(rr.App, "_restore_queue").__get__(app2)
+        app2._restore_queue()
+        self.assertEqual([it["status"] for it in app2.items.values()],
+                         ["Paused", "Queued"])  # Paused comes back as Paused
+        self.assertEqual([r[1][2] for r in app2.tree.rows],
+                         ["Paused", "Queued"])  # the row text comes back too

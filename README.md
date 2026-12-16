@@ -81,6 +81,13 @@ Every release tells its own story in a "New in ..." section below, newest first 
   checking, and a "Show what I have" checkbox lists the episodes you already have with why each
   counted (number, title, history or archive).
 
+- **Queue control.** Right-click a queue row for Move up, Move down and Download next
+  (Ctrl+Up / Ctrl+Down move the selected rows too), Pause and Resume. Pausing a running
+  download stops it cleanly - yt-dlp's partial files are kept - and the log says whether
+  resuming picks up from them or starts from the top. Retry, Remove, Pause and the moves work
+  on several selected rows at once (Ctrl/Shift-click), and the queue's order and its paused
+  rows are saved with the queue so they come back next start.
+
 ## New in 1.4.0
 
 - **The site's weather is timed, and busy patches are waited out.** Before and during a

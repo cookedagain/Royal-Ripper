@@ -78,6 +78,37 @@ check("the Watch tab carries the leaving-soon list", lambda: (
         app.l_get.state(), app.l_count.get())))
 
 
+def check_queue_control():
+    # queue control (1.4.1 task 4): move the last row up one place, pause it, resume
+    # it - the claim order (items) follows the tree, nothing is written to disk. Runs
+    # before the dialog section below: open_and_close destroys the main widgets.
+    saved_soon = app._save_queue_soon
+    app._save_queue_soon = lambda: None
+    made = []
+    try:
+        for n in (1, 2):
+            made.append(app._enqueue("https://smoke.test/ep%d" % n, dict(app.opts())))
+        i1, i2 = made
+        app.tree.selection_set(i2)
+        app._move_selected(-1)
+        order = list(app.items)[-2:]
+        app._pause_selected()
+        paused = app.items[i2]["status"]
+        app._resume_selected()
+        resumed = app.items[i2]["status"]
+        return (order == [i2, i1] and paused == "Paused" and resumed == "Queued" or
+                "order=%s paused=%r resumed=%r" % (order, paused, resumed))
+    finally:
+        for iid in made:
+            if app.tree.exists(iid):
+                app.tree.delete(iid)
+            app.items.pop(iid, None)
+        app._save_queue_soon = saved_soon
+
+
+check("queue control: move, pause and resume a row", check_queue_control)
+
+
 def open_and_close(name, fn):
     def run():
         fn()
