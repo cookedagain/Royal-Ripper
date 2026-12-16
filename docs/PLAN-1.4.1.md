@@ -69,6 +69,14 @@
   (powercfg /a) and label it "Sleep" or "Hibernate" to match what will really happen.
 - Anything else small noticed in Tasks 6-11: list each with a one-line reason, fix the safe
   ones, and put anything risky in NOTES for later.
+- (owner, after Task 11) Size lookups: wait at least 3 seconds between lookups on the same
+  site (use the existing site_calm pacing if it fits), so a 40-episode season doesn't fire 40
+  back-to-back requests. Test the spacing with a fake clock.
+- (owner, after Task 11) Watch list double-click: if it did something before Task 11, restore
+  that and keep "Show options ..." on the button and the right-click menu only. If it did
+  nothing before, leave it.
+- (owner, after Task 11) The restored-queue title landing in the Speed column (noted in
+  Task 10).
 
 ## Task 13 - First-run wizard
 - Shown once, on the first start with no settings.json (never on updates, never in tests): 3
