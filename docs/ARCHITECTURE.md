@@ -47,7 +47,7 @@ appends to as it imports):
 | `ripper/plugins.py` | gh_json, catalog, install/extract/update, installed_plugins, BUNDLED_PLUGIN_SOURCE |
 | `ripper/update.py` | app update + beta channel, checkup, self-check, migration, problem report, diagnose, export/import, headless_update, SHIPPED_FILES |
 | `ripper/checkup.py` | the scheduled check-up pass |
-| `ripper/gui/` | the App class by mixin: window, queue (`_run_recipe` inside), dialogs, search, pick, plugins, library tabs, updates |
+| `ripper/gui/` | the App class by mixin: window, queue (`_run_recipe` inside), dialogs, search, pick, gaps (missing-episode finder), plugins, library tabs, updates |
 
 `ripper/MANIFEST.txt` lists every shipped `ripper/*.py` (+ itself). On first start the
 app **deletes any ripper module the MANIFEST doesn't list** — that is how a release

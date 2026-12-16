@@ -161,6 +161,7 @@ class WindowMixin:
         tools.add_separator()
         tools.add_command(label="Record live TV ...", command=self.live_dialog)
         tools.add_command(label="Pick episodes from a season / feed ...", command=self.pick_clicked)
+        tools.add_command(label="Find missing episodes ...", command=self.gaps_clicked)
         tools.add_command(label="Update yt-dlp now", command=self.update_ytdlp)
         tools.add_command(label="Update all the other tools now", command=lambda: self._auto_tool_update(force=True))
         tools.add_command(label="Check for a %s update" % APP_NAME, command=lambda: self._auto_app_check(force=True))

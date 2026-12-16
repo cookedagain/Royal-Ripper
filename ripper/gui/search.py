@@ -55,6 +55,11 @@ class SearchMixin:
             if sel:
                 self.pick_clicked(sel[0][2])
 
+        def gaps():
+            sel = chosen()
+            if sel:
+                self.gaps_clicked(sel[0][2])
+
         def watch():
             for chan, title, url in chosen():
                 self.w_url.set(url); self.w_name.set(title); self.w_match.set("")
@@ -97,6 +102,7 @@ class SearchMixin:
         b = ttk.Frame(win)
         b.pack(fill="x", padx=10, pady=(4, 10))
         ttk.Button(b, text="Pick episodes ...", command=pick).pack(side="left")
+        ttk.Button(b, text="Find missing episodes ...", command=gaps).pack(side="left", padx=6)
         ttk.Button(b, text="Add whole show to queue", command=add_queue).pack(side="left", padx=6)
         ttk.Button(b, text="Add to watch list", command=watch).pack(side="left")
         ttk.Button(b, text="Open in browser", command=browser).pack(side="left", padx=6)

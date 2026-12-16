@@ -11,12 +11,13 @@ from ripper.gui.queue import QueueMixin
 from ripper.gui.dialogs import DialogsMixin
 from ripper.gui.search import SearchMixin
 from ripper.gui.pick import PickMixin
+from ripper.gui.gaps import GapsMixin
 from ripper.gui.plugins import PluginsMixin
 from ripper.gui.library import LibraryMixin
 from ripper.gui.updates import UpdatesMixin
 
 
-class App(WindowMixin, QueueMixin, DialogsMixin, SearchMixin, PickMixin,
+class App(WindowMixin, QueueMixin, DialogsMixin, SearchMixin, PickMixin, GapsMixin,
           PluginsMixin, LibraryMixin, UpdatesMixin):
     pass
 

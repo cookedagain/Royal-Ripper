@@ -2410,3 +2410,95 @@ kwarg sweep OK (65 module functions); GUI smoke == all good on both.
 
 
 
+
+## 2026-12-16 - 1.4.1: privacy sweep, the Task 12 list gains its first item, task 3 (gaps finder)
+
+The owner asked for three things in this session, in order: a privacy sweep of the
+task-2 evidence, one addition to the Task 12 list, then task 3.
+
+PRIVACY SWEEP (logs/rel141/ + the task-2 fixtures). Every file under logs/rel141/
+was scanned for token-like values: "token=" in any shape, Authorization/Bearer
+headers, licence/signed-manifest URLs (widevine/playready/.mpd?, hdnea=/hdnts=/
+sign=), device ids, cookies, account details (emails, logins), long hex (32+) and
+long base64, and any real JWT. The leaving-soon probe outputs (_leaving_probe1-13.py,
+_leaving_findings1-8.json) carry only public catalogue data: show titles and
+phrases ("Available for 6 weeks"), field KEYS (expiryDate, ed_dt, availability),
+episode urls, one UNSIGNED clear Brightcove HLS base url (manifest.prod.boltdns.net
+/manifest/v1/hls/v3/clear/<public account id>), 10's public CDN image hash, and
+ABC's public contact address. The NZ proxy note in the probes reads the saved
+setting ("set": false) - no proxy address, no credentials. So there was nothing to
+delete or redact: no tokens, no licence URLs, no signed manifest URLs, no device
+ids, no cookies, no account details, and in particular no TVNZ+/ThreeNow resolve
+dumps were ever written to these files. Nothing was deleted or archived; the files
+stay as evidence for the task-2 findings. The task-2 test fixtures are inline dicts
+in suite_queue.py/suite_sites.py - all synthetic (tok123, SECRET123, Bearer ET, a
+deliberately unsigned two-claim JWT, deadbeef).
+
+To keep it that way, tests/suite_release.py gained FixturePrivacyTests: it walks
+tests/ (skipping cache dirs) and fails on a signed three-part JWT, a literal
+token=.../"token":... value of 24+ chars, an Authorization header value of 32+
+chars, a 40+ hex or 48+ base64 run on a line mentioning token/licence/authoriz/
+bearer/cookie/password/secret/api key/access key, or a signed-manifest query
+(hdnea=/hdnts=/sig(nature)=) of 40+ chars. The deliberate placeholders pass (the
+unsigned JWT has no signature part; SECRET123 and tok123 are short; the
+deadbeef-style hdnea value is 33 chars). A real captured token - the thing the
+sweep was about - trips it with file/line in the message.
+
+TASK 12 LIST, first item (owner, verbatim): show the "Leaves" date in the Pick
+episodes dialog for services that provide it (SBS, TVNZ+, ThreeNow). The task 12
+list ("small fixes noticed along the way") lives in these notes until that
+session; more items join as they are noticed.
+
+TASK 3 - GAPS FINDER. Tools > "Find missing episodes ..." (ripper/gui/gaps.py,
+new GapsMixin assembled into App beside PickMixin): a chooser window offers the
+watch list in a dropdown (type a show link straight over it if it is not there),
+a folder row with Browse, and a "Find the gaps" button that reads the episode
+list off the UI thread. The search tab's results window gained a "Find missing
+episodes ..." button beside "Pick episodes ..." - it opens the chooser pre-filled
+with the selected show's link, which is the "from search" route.
+
+The compare lives in ripper/library.py so the picker has no monopoly on it:
+episode_of_name(name) reads ("1", "2") out of S01E02 / s02.e05 / 1x02 shapes and
+("", "12") out of "Episode 12" / "Ep 12" / episode12, refusing resolutions like
+1920x1080 (the 1x02 shape requires the x between small numbers and nothing
+digit-ish around it); disk_episodes(folder) walks the folder and its subfolders
+READ-ONLY (names only, video + audio extensions, dotfiles and .part/.tmp/
+.crdownload/.download/.ytdl skipped), letting a file that only says "Episode 12"
+take its season from a "Season 02" / "S02" parent folder; _url_id_bits(url)
+collects the address bits archive.txt lines end with (query values like 7plus's
+episode-id, the last few path segments like sbs's /video/<mpx> or 10's tpv code);
+gaps_missing(entries, disk, history, archive) marks a service row had when its
+numbers match a file, its flattened title matches a file name, its address is in
+the history (_url_keys, the same loose matching the queue uses), or an archive
+line ends with one of its id bits. It returns (missing rows, how many file names
+matched nothing) - the second is the honest "the folder holds things the service
+didn't list" count, reported in the window, never acted on.
+
+The results window is the pick window's shape (filter box, tick column Season/
+Ep/Title, count, Add to queue) with the defaults all ticked - they are the
+missing ones - and a standing note: "Your folder is only read - nothing in it is
+moved, renamed or deleted." Add to queue enqueues the ticked rows through
+_enqueue with the same opts the picker uses (playlist only for items/shows rows),
+then saves settings and refreshes the summary. Errors on listing show one error
+box; the folder itself is never written.
+
+No new settings (nothing to export/import), no new packages, the VERSION stamp
+stays 1.4.0 until the final step.
+
+Tests: tests/suite_gaps.py is new and registered in test_royalripper's
+load_tests (16 tests): episode_of_name across all the shapes and refusals;
+disk_episodes against a fake tree (numbers, season-from-folder, ignored
+partials/hidden/non-media, mtime snapshot proving the walk is read-only, sorted
+paths, empty/missing folder); _url_id_bits per service spelling; gaps_missing
+on numbers, titles, history urls, archive lines (hit and near-miss),
+episode-only rows, unmatched counting, and one run with the real store files;
+plus _season_of_dir's folder shapes. ripper/MANIFEST.txt gained gui/gaps.py
+(the manifest guard caught the omission on the first full run). The GUI smoke
+gained "Find missing episodes dialog opens" (the chooser opens and closes clean,
+no dialogs). README's "New in 1.4.1" gained the gaps bullet; ARCHITECTURE.md's
+gui mixin line names the gaps module.
+
+Gates, all green: full suite 596 tests OK on 3.14.6 AND 3.12.10 (579 + 16 gaps
++ 1 scanner, sequential, ~211 s each); pyflakes clean on both over royalripper.py,
+tests/test_royalripper.py, the touched suites and the touched ripper modules;
+kwarg sweep OK (65 module functions); GUI smoke == all good.

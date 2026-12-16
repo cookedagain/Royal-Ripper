@@ -72,6 +72,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   (the folders themselves are unchanged), and the XML .nfo option is retired - settings that
   used the old names move over by themselves the first time 1.4.1 starts, and the log says so.
 
+- **Find missing episodes.** Tools > "Find missing episodes ..." checks a show against a folder
+  on disk: it reads the S01E02 / 1x02 / "Episode 12" numbers out of the file names (and the
+  Season folders around them), compares them with the service's own episode list plus your
+  history and archive.txt, and lists what's missing to tick and add to the queue. The folder is
+  only read - nothing in it is moved, renamed or deleted.
+
 ## New in 1.4.0
 
 - **The site's weather is timed, and busy patches are waited out.** Before and during a

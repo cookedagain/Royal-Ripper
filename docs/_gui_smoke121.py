@@ -95,6 +95,7 @@ def open_and_close(name, fn):
 check("Per-site proxies dialog opens", open_and_close("proxies", app.proxies_dialog))
 check("Sign-in dialog opens", open_and_close("signin", app.signin_dialog))
 check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
+check("Find missing episodes dialog opens", open_and_close("gaps", app.gaps_clicked))
 check("Services tab tools that read settings still work",
       lambda: (app.opts()["cookies"] and "cookies setting reads: %r" % app.opts()["cookies"]))
 

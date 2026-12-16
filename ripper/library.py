@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 
 from ripper.paths import (APP_ID, APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, HISTORY_FILE,
@@ -330,6 +331,131 @@ def service_label(url):
         if host_matches(host, site):
             return names[0]
     return {"tvnz.co.nz": "TVNZ+", "threenow.co.nz": "ThreeNow"}.get(host, host or "")
+
+
+# ---------------------------------------------  gaps finder
+VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".webm",
+              ".m4v", ".mpg", ".mpeg", ".m2ts") + tuple(AUDIO_EXTS)
+_PARTIAL_ENDS = (".part", ".tmp", ".download", ".crdownload", ".ytdl")
+_SEASON_DIR_RE = re.compile(r"(?i)(?:\bseason|(?<![a-z0-9])s)[\s._-]*(\d{1,2})\b")
+
+
+def episode_of_name(name):
+    """The (season, episode) numbers a file name or episode title states - ("1", "2")
+    for "S01E02" and "1x02", ("", "12") when only the episode is stated ("Episode 12",
+    "Ep 12"), None when the name carries no episode numbers. The SxxExy and NxNN
+    shapes say both numbers; the "Episode" shape says only one."""
+    text = os.path.splitext(str(name or ""))[0].replace("_", " ")
+    m = re.search(r"(?i)\bs(\d{1,2})[\s._-]?e(\d{1,3})(?!\d)", text)
+    if m:
+        return str(int(m.group(1))), str(int(m.group(2)))
+    m = re.search(r"(?i)(?<![0-9a-z])(\d{1,2})x(\d{1,3})(?![0-9])", text)
+    if m:
+        return str(int(m.group(1))), str(int(m.group(2)))
+    m = re.search(r"(?i)\bep(?:isode)?s?[\s._#-]*(\d{1,3})(?!\d)", text)
+    if m:
+        return "", str(int(m.group(1)))
+    return None
+
+
+def _season_of_dir(path):
+    """The season a parent folder name states - 'Season 02', 'S02' - '' when none does."""
+    m = _SEASON_DIR_RE.search(os.path.basename(os.path.normpath(str(path or ""))))
+    return str(int(m.group(1))) if m else ""
+
+
+def disk_episodes(folder, log=lambda t: None):
+    """What a show's folder already holds, read-only: the video (and audio) file names
+    in folder and its subfolders, with the (season, episode) numbers their names state -
+    a file that only says "Episode 12" takes the season from its "Season 02" parent
+    folder. -> [{"name", "path", "season", "episode"}]. Nothing in the folder is
+    changed, moved or deleted."""
+    exts = {e.lower() for e in VIDEO_EXTS}
+    out = []
+    for root, dirs, files in os.walk(str(folder or "")):
+        for name in files:
+            if name.startswith(".") or name.lower().endswith(_PARTIAL_ENDS):
+                continue
+            if os.path.splitext(name)[1].lower() not in exts:
+                continue
+            row = {"name": name, "path": os.path.join(root, name), "season": "", "episode": ""}
+            got = episode_of_name(name)
+            if got:
+                row["season"], row["episode"] = got
+                if not row["season"]:
+                    row["season"] = _season_of_dir(root)
+            out.append(row)
+    out.sort(key=lambda r: r["path"].lower())
+    return out
+
+
+def _url_id_bits(url):
+    """The identifying bits of an episode address, for matching archive.txt lines:
+    the values of its query options (7plus spells its episodes ?episode-id=...) and
+    the last few path segments (sbs's /video/<mpx id>, 10's /video/<tpv code>)."""
+    bits = []
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return bits
+    try:
+        for k, v in urllib.parse.parse_qsl(parts.query):
+            if len(v) >= 4 and v.lower() not in bits:
+                bits.append(v.lower())
+    except ValueError:
+        pass
+    segs = [s for s in parts.path.split("/") if s]
+    for seg in reversed(segs[-3:]):
+        if len(seg) >= 4 and seg.lower() not in bits:
+            bits.append(seg.lower())
+    return bits
+
+
+def _flat_name(s):
+    """A file name or episode title boiled down for comparing: lowercase alphanumerics only."""
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def gaps_missing(entries, disk, history=None, archive=None):
+    """The service's episode rows a folder doesn't hold yet: a row is had when its
+    numbers match a file name's SxxExy / 1x02 / "Episode N", its title matches a
+    file name, its address is in the history, or an archive.txt line ends with its
+    id (it was downloaded under an earlier naming). -> (missing rows, how many file
+    names matched none of the service's rows)."""
+    seen = set()
+    for e in (load_history() if history is None else history):
+        if isinstance(e, dict):
+            seen |= _url_keys(e.get("url"))
+    lines = [l.strip().lower() for l in (archive_set() if archive is None else archive) if l.strip()]
+
+    def norm(v):
+        s = str(v or "").strip()
+        return str(int(s)) if s.isdigit() else s
+
+    numbered, titled = {}, {}
+    for f in disk:
+        if f.get("episode"):
+            numbered.setdefault((norm(f.get("season")), norm(f["episode"])), set()).add(f["path"])
+        titled.setdefault(_flat_name(os.path.splitext(f["name"])[0]), set()).add(f["path"])
+
+    missing, claimed = [], set()
+    for entry in entries:
+        url = entry.get("url") or ""
+        if _url_keys(url) & seen:
+            continue
+        if any(l.endswith(" " + b) for l in lines for b in _url_id_bits(url)):
+            continue
+        name = _flat_name(entry.get("title"))
+        if name and name in titled:
+            claimed |= titled[name]
+            continue
+        s, e = norm(entry.get("season")), norm(entry.get("episode"))
+        if e and e.isdigit() and (s, e) in numbered:
+            claimed |= numbered[(s, e)]
+            continue
+        missing.append(entry)
+    unmatched = sum(1 for f in disk if f["path"] not in claimed)
+    return missing, unmatched
 # ---------------------------------------------  show / season folder layout
 def show_season_rel(info, ext, audio=False):
     """Where the Show / Season folders layout puts this file, relative to the save folder."""

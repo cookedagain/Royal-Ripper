@@ -20,12 +20,14 @@ from tests import (    suite_protected,
     suite_updates,
     suite_logins,
     suite_release,
+    suite_gaps,
 
 )
 
 
 def load_tests(loader, tests, pattern):
     for mod in (suite_protected, suite_sites, suite_net, suite_tools,
-                suite_gui, suite_queue, suite_updates, suite_logins, suite_release):
+                suite_gui, suite_queue, suite_updates, suite_logins, suite_release,
+                suite_gaps):
         tests.addTests(loader.loadTestsFromModule(mod))
     return tests
