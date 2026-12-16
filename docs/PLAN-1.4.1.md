@@ -7,6 +7,7 @@
 - Task 4 Queue control - DONE 1406776d + a577a562
 - Cookie fallback (user report) - DONE 7de974a9
 - Task 5 Start later / when done - DONE 50f5a4bc
+- Task 6 Option presets - DONE 1f776e37
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -21,7 +22,7 @@
 - Background work runs off the UI thread and reports through the existing log/status pump.
 - 1.4.1 is NOT finished until the FINAL step is done.
 
-## Task 6 - Option presets
+## Task 6 - Option presets (DONE 1f776e37)
 - "Presets" dropdown beside the options: Save current options as ..., Rename, Delete. Picking a
   preset fills all the options. Ship two starters: "Best quality (MKV)" and "Audio only".
 - Stored in settings; included in export/import. Tests.
