@@ -52,21 +52,26 @@ WHEN_DONE_SECONDS = 60
 
 
 class QueueMixin:
-    def _enqueue(self, url, o, label=None, extra=None):
+    def _enqueue(self, url, o, label=None, extra=None, probe=True):
         self._maybe_ask_ten_login(url)
         if label is None:
             label = "Audio " + o["audio_fmt"] if o["mode"] == "Audio" else o["quality"] + " " + o["container"]
         iid = self.tree.insert("", "end", values=(url, label, "Queued", "", "", "", ""))
         self.items[iid] = dict({"url": url, "opts": dict(o), "status": "Queued"}, **(extra or {}))
-        self._size_soon(iid)
+        if probe:  # a watch-list check adds rows quietly: sizes come when the user looks
+            self._size_soon(iid)
         return iid
 
-    # ---- size before downloading (1.4.1 task 10): after a row is queued, one
-    # background worker asks yt-dlp what the row's chosen format would weigh and the
-    # answer lands in the Size column - one lookup at a time, so adding rows never
-    # waits, and the answer is cached per URL + options. The clipboard is only read
-    # here in spirit: nothing is downloaded, nothing auto-starts.
+    # ---- size before downloading (1.4.1 task 10, paced per the follow-up): after a
+    # row is queued, one background worker asks yt-dlp what the row's chosen format
+    # would weigh and the answer lands in the Size column - one lookup at a time, at
+    # most one per site, never while that site is downloading, and never for a site
+    # that signs in with a password (10: a lookup must never touch the saved
+    # sign-in, so it reads "?"). The answer is cached per URL + options, and nothing
+    # is ever downloaded.
     def _size_soon(self, iid):
+        if not self.v["size_estimates"].get():
+            return
         it = self.items.get(iid)
         if not it or it["status"] != "Queued":
             return
@@ -75,6 +80,10 @@ class QueueMixin:
         if key in cache:  # already looked this link up with these options
             self._apply_size(iid, size_text(cache[key]), cache[key])
             return
+        waiting = self.__dict__.setdefault("_size_waiting", set())
+        if iid in waiting:
+            return
+        waiting.add(iid)
         self.__dict__.setdefault("_size_q", queue_mod.Queue()).put(iid)
         if not getattr(self, "_size_thread", None):
             self._size_thread = True
@@ -83,29 +92,69 @@ class QueueMixin:
     def _size_key(self, url, o):
         return json.dumps([url, o], sort_keys=True, default=str)
 
+    def _size_site(self, url):
+        """The per-site key a lookup paces by: the link's canonical site."""
+        return canonical_site(url_host(url)) or ""
+
+    def _site_downloading(self, site):
+        """True while a download of |site| is running - a lookup would read the same
+        pages that download is reading, so it steps aside. Runs on the worker thread
+        while the window thread adds rows, so a queue that changes under it just
+        reads as quiet for this round."""
+        try:
+            return any(i.get("status") in ("Working", "Recording")
+                       and self._size_site(i.get("url", "")) == site
+                       for i in list(self.items.values()))
+        except RuntimeError:
+            return False
+
     def _size_worker(self):
         """Runs on its own daemon thread for the app's whole life: works through the
-        pending rows one yt-dlp lookup at a time. Only plain data is touched here -
-        the answer lands on the window thread through the pump."""
+        pending rows one yt-dlp lookup at a time (so never two lookups at once, let
+        alone two for the same site). Only plain data is touched here - the answer
+        lands on the window thread through the pump."""
         q = self.__dict__.setdefault("_size_q", queue_mod.Queue())
         while True:
-            self._size_one(q.get())
+            iid = q.get()
+            if self._size_pace(iid):
+                self._size_one(iid)
+
+    def _size_pace(self, iid):
+        """The per-site pacing a lookup gets, like the downloads' own gates: while a
+        download of the row's site is running the row goes back in the pending line
+        and is tried again a moment later. -> True when it can be looked up now."""
+        it = self.items.get(iid)
+        if not it or it.get("status") != "Queued":
+            self.__dict__.setdefault("_size_waiting", set()).discard(iid)
+            return False
+        if self._site_downloading(self._size_site(it["url"])):
+            time.sleep(2)
+            self.__dict__.setdefault("_size_q", queue_mod.Queue()).put(iid)
+            return False
+        return True
 
     def _size_one(self, iid):
         it = self.items.get(iid)
         if not it or it["status"] != "Queued":
             return
+        self.__dict__.setdefault("_size_waiting", set()).discard(iid)
         key = self._size_key(it["url"], it["opts"])
         cache = self.__dict__.setdefault("_size_cache", {})
         if key not in cache:
-            n = None
-            exe = tool_path("yt-dlp")
-            if exe:
-                try:
-                    n = probe_size(exe, it["url"], it["opts"])
-                except Exception:
-                    n = None
-            cache[key] = n  # the bytes, or None -> the cell reads "?"
+            if login_site(it["url"]):
+                cache[key] = None  # 10 signs in with a password: a lookup never does
+            else:
+                locks = self.__dict__.setdefault("_size_site_locks", {})
+                with locks.setdefault(self._size_site(it["url"]), threading.Lock()):
+                    if key not in cache:  # answered while this one waited, maybe
+                        n = None
+                        exe = tool_path("yt-dlp")
+                        if exe:
+                            try:
+                                n = probe_size(exe, it["url"], it["opts"])
+                            except Exception:
+                                n = None
+                        cache[key] = n  # the bytes, or None -> the cell reads "?"
         self._apply_size(iid, size_text(cache[key]), cache[key])
 
     def _apply_size(self, iid, text, n):
@@ -121,6 +170,23 @@ class QueueMixin:
                 self.tree.set(iid, "size", text)
             self._summary()
         self.ui(go)
+
+    def _on_tab_seen_queue(self, event=None):
+        """The user is looking at the queue tab (it's the first tab): rows waiting
+        for a size estimate - a watch-list check adds its rows without looking any
+        up - start theirs now, so the Size column fills when the user looks."""
+        try:
+            if self.tabs.index(self.tabs.select()) != 0:
+                return None
+        except Exception:
+            return None
+        items = getattr(self, "items", None)
+        if not items:
+            return None
+        for iid, it in list(items.items()):
+            if it.get("status") == "Queued" and not it.get("size"):
+                self._size_soon(iid)
+        return None
 
     def _queued_bytes(self):
         """The estimated size of the rows that still have to download, in bytes

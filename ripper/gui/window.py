@@ -259,6 +259,9 @@ class WindowMixin:
         self.tabs.pack(fill="both", expand=True, padx=6, pady=(6, 2))
         page = ttk.Frame(self.tabs)
         self.tabs.add(page, text="  Downloads  ")
+        # the Size column fills when the user actually looks at the queue (1.4.1
+        # task 10 follow-up): rows a watch-list check added look their sizes up now
+        self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_seen_queue, add="+")
         self._build_watch_tab()
         self._build_history_tab()
         self._build_plugins_tab()

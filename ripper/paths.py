@@ -200,6 +200,9 @@ DEFAULTS = {
     "expiring_days": "7",  # how soon "leaving soon" means, in days (the History tab's leaving-soon view)
     "clipboard_offer": False,  # offer a copied supported link in a bar when the window comes
                                # to the front (opt-in; the clipboard is only read, never kept)
+    "size_estimates": True,  # estimate each queued row's size in the Size column - a small
+                             # yt-dlp lookup per row, nothing downloaded (off for slow
+                             # connections or touchy accounts)
 }
 
 # The Options panel's keys - what an option preset captures and fills (Task 6).

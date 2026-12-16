@@ -141,6 +141,7 @@ def check_queue_control():
 check("Per-site proxies dialog opens", open_and_close("proxies", app.proxies_dialog))
 check("Sign-in dialog opens", open_and_close("signin", app.signin_dialog))
 check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
+check("Settings dialog opens", open_and_close("settings", app.settings_dialog))
 check("Find missing episodes dialog opens", open_and_close("gaps", app.gaps_clicked))
 
 _WARN = "Your files and the site number episodes differently - check before adding"

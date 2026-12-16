@@ -2775,6 +2775,9 @@ class QueueControlTests(unittest.TestCase):
                          [("a", "Paused"), ("d", "Queued")])
         app2 = self._app()
         app2.opts = lambda: {"quality": "Best", "container": "mp4"}
+        vok = _Recorder()  # task 10 follow-up: the estimate setting, on
+        vok.set(True)
+        app2.v = {"size_estimates": vok}
         app2._restore_queue = getattr(rr.App, "_restore_queue").__get__(app2)
         app2._size_soon = getattr(rr.App, "_size_soon").__get__(app2)  # task 10: rows without a size get probed
         app2._size_key = getattr(rr.App, "_size_key").__get__(app2)
@@ -3296,16 +3299,19 @@ class SizeColumnTests(unittest.TestCase):
         self.addCleanup(setattr, mod, name, saved)
         setattr(mod, name, value)
 
-    def _app(self):
+    def _app(self, estimates=True):
         logs = []
+        est = _Recorder()
+        est.set(True if estimates else False)
         app = SimpleNamespace(
             logs=logs, log=logs.append, items={}, running=False,
-            v={"outdir": _Recorder()}, status=_Recorder(),
+            v={"outdir": _Recorder(), "size_estimates": est}, status=_Recorder(),
             total=SimpleNamespace(configure=lambda **k: None))
         app.tree = _SizeTree()
-        for m in ("_enqueue", "_size_soon", "_size_key", "_size_worker", "_size_one",
-                  "_apply_size", "_queued_bytes", "_start_disk_log", "_summary",
-                  "_requeue_row", "ui", "bg"):
+        for m in ("_enqueue", "_size_soon", "_size_key", "_size_site", "_site_downloading",
+                  "_size_worker", "_size_pace", "_size_one", "_apply_size", "_queued_bytes",
+                  "_start_disk_log", "_summary", "_requeue_row", "_on_tab_seen_queue",
+                  "ui", "bg"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         app.ui = lambda fn: fn()          # the pump, run inline: deterministic
         app._workers = []
@@ -3504,4 +3510,147 @@ class SizeColumnTests(unittest.TestCase):
         app3._restore_queue()
         self.assertEqual(len(app3._workers), 1)
         self.assertEqual(app3.tree.values[next(iter(app3.items))][-1], "")
+
+    def test_the_setting_is_on_by_default_and_survives_a_140_file(self):
+        self.assertIs(ripper.paths.DEFAULTS["size_estimates"], True)
+        p = os.path.join(self.tmp, "settings.json")
+        saved = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
+        ripper.paths.SETTINGS_FILE = p
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "cfg_ver": "2"}, f)      # a 1.4.0 file: no key
+        self.assertIs(ripper.paths.load_settings()["size_estimates"], True)
+        for stray in ("no", 0, "", None, []):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"size_estimates": stray}, f)
+            self.assertIs(ripper.paths.load_settings()["size_estimates"], True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"size_estimates": False}, f)              # a real no travels
+        self.assertIs(ripper.paths.load_settings()["size_estimates"], False)
+
+    def test_the_setting_off_means_no_lookups_at_all(self):
+        calls = []
+        self._patch(ripper.gui.queue, "probe_size", lambda *a, **k: calls.append(1) or 100)
+        app = self._app(estimates=False)
+        iid = app._enqueue("https://svc.test/a", self._opts())
+        self.assertEqual((app._workers, app.tree.set(iid, "size")), ([], ""))
+        self.assertEqual(calls, [])
+        est = app.v["size_estimates"]
+        est.set(True)
+        app._size_soon(iid)      # turned back on: the row can still get its size
+        self.assertEqual(len(app._workers), 1)
+
+    def test_a_password_site_is_never_looked_up(self):
+        def explode(*a, **k):
+            raise AssertionError("a password site must never be probed")
+        self._patch(ripper.gui.queue, "probe_size", explode)
+        app = self._app()
+        iid = app._enqueue("https://10.com.au/show/x", self._opts())
+        app._size_one(iid)
+        self.assertEqual(app.tree.set(iid, "size"), "?")
+        self.assertEqual(app.items[iid]["size"], "?")
+        self.assertIsNone(app.items[iid]["size_bytes"])
+        iid2 = app._enqueue("https://10.com.au/show/x", self._opts())
+        self.assertEqual(app.tree.set(iid2, "size"), "?")    # cached, still never probed
+
+    def test_probe_size_never_creates_a_login_config(self):
+        def no_login(*a, **k):
+            raise AssertionError("login_args must never run for a size lookup")
+        self._patch(ripper.jobs, "login_args", no_login)
+        seen = {}
+
+        def fake_run(args, log, set_proc):
+            seen["args"] = args
+            return 0, "123"
+        self._patch(ripper.jobs, "run_capture", fake_run)
+        self.assertEqual(ripper.jobs.probe_size("yt-dlp.exe", "https://10.com.au/x", self._opts()), 123)
+        self.assertNotIn("--config-location", seen["args"])
+
+    def test_a_lookup_pauses_while_its_site_downloads(self):
+        app = self._app()
+        app.items["busy"] = {"url": "https://www.sbs.com.au/ondemand/x", "status": "Working",
+                             "opts": {"outdir": "Z:\\q"}}
+        iid = app._enqueue("https://www.sbs.com.au/show/y", self._opts())
+        q = app.__dict__["_size_q"]
+        with mock.patch.object(time, "sleep", return_value=None) as slept:
+            q.get()                                          # the worker has taken the row
+            self.assertIs(app._size_pace(iid), False)        # its site is downloading
+            self.assertEqual(slept.call_count, 1)
+            self.assertEqual(q.qsize(), 1)                   # it waits back in the line
+            app.items["busy"]["status"] = "Done"             # the download is over
+            self.assertIs(app._size_pace(iid), True)
+        # a different site's download never holds this lookup up
+        app.items["busy"] = {"url": "https://iview.abc.net.au/x", "status": "Working",
+                             "opts": {"outdir": "Z:\\q"}}
+        self.assertIs(app._size_pace(iid), True)
+        # and a live recording of the row's own site counts as busy too
+        app.items["busy"] = {"url": "https://www.sbs.com.au/live", "status": "Recording",
+                             "opts": {"outdir": "Z:\\q"}}
+        self.assertIs(app._size_pace(iid), False)
+
+    def test_the_lookup_holds_its_sites_lock(self):
+        held = []
+        app = self._app()
+
+        def fake_probe(exe, url, o):
+            locks = app.__dict__.get("_size_site_locks", {})
+            held.append(locks[app._size_site(url)].locked())
+            return 123
+        self._patch(ripper.gui.queue, "probe_size", fake_probe)
+        self._patch(ripper.gui.queue, "tool_path", lambda name: "yt-dlp.exe")
+        iid = app._enqueue("https://www.sbs.com.au/show/x", self._opts())
+        app._size_one(iid)
+        self.assertEqual(held, [True])   # the site's own lock is held around the lookup
+        self.assertEqual(app.tree.set(iid, "size"), "< 1 MB")
+
+    def test_the_watch_check_does_not_look_sizes_up(self):
+        def explode(*a, **k):
+            raise AssertionError("a watch check must never probe a size")
+        self._patch(ripper.gui.queue, "probe_size", explode)
+        self._patch(ripper.gui.library, "save_watch", lambda w: None)
+        self._patch(ripper.gui.library, "write_stamp", lambda p: None)
+        app = self._app()
+        app.watch = [{"url": "https://www.tvnz.co.nz/shows/x", "name": "X", "match": ""}]
+        app._fill_watch = lambda: None
+        app.opts = lambda: self._opts()      # watch_check builds the row's options from these
+        started = []
+        app.start = lambda: started.append(1)
+        app.watch_check = getattr(rr.App, "watch_check").__get__(app)
+        app.watch_check()
+        iid = next(iter(app.items))
+        self.assertEqual(app.tree.values[iid][1], "Watch: X")
+        self.assertEqual((app._workers, app.tree.set(iid, "size")), ([], ""))
+        self.assertEqual(started, [1])   # the check still starts the queue as it always did
+        # ... and the sizes arrive when the user looks at the queue tab
+        app.tabs = SimpleNamespace(select=lambda: "queuepage", index=lambda w: 0)
+        app._on_tab_seen_queue()
+        self.assertEqual(len(app._workers), 1)
+        self.assertEqual(app.__dict__["_size_q"].qsize(), 1)
+
+    def test_looking_at_the_queue_tab_fills_the_missing_sizes(self):
+        app = self._app()
+        app.tabs = SimpleNamespace(select=lambda: "queuepage", index=lambda w: 0)
+        app.items = {"a": {"url": "https://svc.test/a", "status": "Queued", "opts": {}},
+                     "b": {"url": "https://svc.test/b", "status": "Queued", "opts": {},
+                           "size": "1.0 GB"},
+                     "c": {"url": "https://svc.test/c", "status": "Working", "opts": {}}}
+        app._on_tab_seen_queue()
+        self.assertEqual(len(app._workers), 1)
+        self.assertEqual(app.__dict__["_size_q"].qsize(), 1)     # only the row that lacks one
+        app._on_tab_seen_queue()                                 # again: no duplicate
+        self.assertEqual(app.__dict__["_size_q"].qsize(), 1)
+        app.tabs = SimpleNamespace(select=lambda: "otherpage", index=lambda w: 1)
+        app._on_tab_seen_queue()
+        self.assertEqual(app.__dict__["_size_q"].qsize(), 1)     # not looking at the queue
+
+    def test_the_wiring_carries_the_new_pieces(self):
+        import inspect
+        self.assertIn("<<NotebookTabChanged>>", inspect.getsource(rr.App._build))
+        self.assertIn("_on_tab_seen_queue", inspect.getsource(rr.App._build))
+        self.assertIn("probe=False", inspect.getsource(rr.App.watch_check))
+        self.assertIn("login_site", inspect.getsource(rr.App._size_one))
+        self.assertIn("_size_site_locks", inspect.getsource(rr.App._size_one))
+        dlg = inspect.getsource(ripper.gui.dialogs.DialogsMixin.settings_dialog)
+        self.assertIn("Estimate download sizes", dlg)
+        self.assertIn('self.v["size_estimates"]', dlg)
 

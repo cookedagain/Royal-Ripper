@@ -494,6 +494,13 @@ class DialogsMixin:
                         variable=self.v["ten_season"]).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Offer links I've copied",
                         variable=self.v["clipboard_offer"]).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Estimate download sizes",
+                        variable=self.v["size_estimates"]).pack(anchor="w", **pad)
+        ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
+            "After a link is queued, quietly ask the site what the chosen format would "
+            "weigh - a small lookup, nothing is downloaded - and show it in the queue's "
+            "Size column. Turn off for a slow connection or a touchy account: the column "
+            "just stays blank.")).pack(anchor="w", **pad)
         ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
             "When this window comes to the front and the clipboard holds a link from one of the "
             "supported services that isn't queued or downloaded yet, a slim bar offers to add it. "

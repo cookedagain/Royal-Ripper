@@ -324,13 +324,14 @@ class LibraryMixin:
                 continue
             o = dict(self.opts(), archive=True, playlist=True, watch=w.get("name") or w["url"],
                      match=w.get("match", ""))
-            self._enqueue(w["url"], o, label="Watch: " + (w.get("name") or "")[:30])
+            self._enqueue(w["url"], o, label="Watch: " + (w.get("name") or "")[:30], probe=False)
             w["last"] = time.strftime("%Y-%m-%d %H:%M")
         save_watch(self.watch)
         self._fill_watch()
         write_stamp(LAST_WATCH_FILE)
         self.log("Watch list: checking %d show(s) for new episodes ..." % len(todo))
         self._summary()
+        self._on_tab_seen_queue()   # sizes for the new rows, if the user is on the queue tab
         if not self.running:
             self.start()
 

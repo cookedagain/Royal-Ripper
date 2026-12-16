@@ -3058,3 +3058,53 @@ Full suites: 688 OK on 3.14.6 and 3.12.10 (~212 s each; the 11 new SizeColumnTes
 plus the follow-up's service-table test included), pyflakes clean on both Pythons
 for every touched file, kwarg sweep OK (65), GUI smoke == all good with zero
 TclError/Traceback lines and the size check passing first try.
+
+
+## 2026-12-17 - task 10 follow-up: polite size lookups, the setting, and the watch-list rule
+
+Owner-requested follow-up to task 10 (separate commit from the feature; the task 9
+clipboard-widening follow-up was already its own commit, e09b487ec, also separate).
+
+- Password sites are never looked up. _size_one checks login_site(url) (10's
+  password login) before anything else and caches None -> the cell reads "?",
+  no yt-dlp process is started. Structurally probe_size can't sign in either:
+  build_args only appends login_args(login, login) when a login pair is passed,
+  and probe_size passes none - so no login config file is ever created for a
+  lookup. Test pins it (login_args patched to explode; args carry no
+  --config-location even for a 10 URL).
+- Lookups are paced per site, like downloads. One daemon worker still takes one
+  lookup at a time (so never two for the same site); before each lookup
+  _size_pace checks _site_downloading(canonical site) - true while any row of
+  that site is Working or Recording - and if so sleeps 2 s and puts the row back
+  in the pending line, so it retries once the download ends. The lookup itself
+  holds a per-site threading.Lock (_size_site_locks) and re-checks the cache
+  under it. _size_waiting now stops duplicate queue entries for the same row
+  and is discarded when the row is no longer Queued (no leak if removed while
+  waiting). _site_downloading reads a copy of self.items and treats a
+  concurrent-change RuntimeError as quiet - the worker thread iterates while the
+  window thread inserts rows.
+- Watch-list checks add rows with probe=False, so a check never triggers a
+  lookup. Sizes arrive when the user looks at the queue: the notebook's
+  <<NotebookTabChanged>> calls _on_tab_seen_queue (queue tab is index 0), which
+  schedules _size_soon for Queued rows with no size yet (already-scheduled rows
+  are skipped by _size_waiting; cached ones fill straight away). watch_check
+  also calls _on_tab_seen_queue at the end, so a check run while the Downloads
+  tab is showing fills the column right away. If the setting is off, nothing is
+  scheduled anywhere.
+- New setting size_estimates ("Estimate download sizes"), DEFAULTS True, with a
+  Settings > General checkbox + grey helper text (on by default; turn off for a
+  slow connection or a touchy account: the column stays blank). Plain bool, so
+  load_settings keeps the default for a 1.4.0 settings.json and rejects stray
+  values (only a real False turns it off); export/import moves settings.json
+  wholesale. _size_soon returns early when it is off.
+- Smoke: the existing _size_soon class-level stub still keeps the smoke
+  network-free; added a check that the Settings dialog opens and closes
+  (open_and_close "settings"), which builds the new checkbox.
+
+Tests: SizeColumnTests grew from 11 to 20 (9 new: setting default True, 1.4.0
+survival and stray values, off = no lookups and re-enabling still works, password
+site never probed and cached "?", probe_size passes no login args, pause while
+its site downloads / other sites don't hold it up / Recording counts, the
+per-site lock held around the lookup, watch_check doesn't look up and schedules
+when seen, tab-seen fill and no duplicates, source wiring checks for the tab
+hook, probe=False, login_site/_size_site_locks and the Settings checkbox).

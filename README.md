@@ -141,7 +141,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   the chosen format would weigh and shows it in a new Size column ("?" when the site
   won't say). Pressing Start puts the queue's estimated total next to the save drive's
   free space in the log, and the status line warns when the queue won't fit. Nothing
-  is downloaded to find out, and the answers are remembered per link.
+  is downloaded to find out, and the answers are remembered per link. The lookups
+  are polite: one at a time, never two for the same service, and a service that is
+  busy downloading is left alone until it finishes. Sites that sign in with a
+  password (10) are never looked up - they read "?" - and a watch-list check adds its
+  rows without looking anything up until you open the queue tab. "Estimate download
+  sizes" in Settings > General turns it off for slow connections or touchy accounts.
 
 ## New in 1.4.0
 
