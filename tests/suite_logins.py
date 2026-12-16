@@ -198,9 +198,10 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                 return 0
 
         app = SimpleNamespace(items={}, q=SimpleNamespace(put=lambda *a: None),
-                              log=lambda t: None, proc=None,
+                              log=lambda t: None, proc=None, stop_flag=False, item_lines=[],
                               _set_proc=lambda p: setattr(app, "proc", p))
         app.ui = rr.App.ui.__get__(app)
+        app._run_ytdlp_once = rr.App._run_ytdlp_once.__get__(app)  # the wrapper retries from it
         args = ripper.sites.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
         saved_popen = ripper.gui.queue.popen
         ripper.gui.queue.popen = lambda a, **k: FakeProc()

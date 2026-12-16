@@ -1130,3 +1130,50 @@ class ThreadHookTests(unittest.TestCase):
         self.assertEqual(len(logged), 1)
         self.assertIn("[main]", logged[0])
         self.assertIn("main thread blew up", logged[0])
+
+
+class CheckupSigninCookieTests(unittest.TestCase):
+    """1.4.1: the checkup's sign-in lines own the cookie truth. Firefox gets a real copy
+    test (the private copy deleted at once, its temp path never shown), Chromium browsers
+    carry the same advice the download gives instead of a plain green - and only when the
+    cookies setting actually points at that browser."""
+
+    def _run(self, browser, cookie_browser, copy_result=None, made=None):
+        saved = (ripper.checkup.SIGNIN_SITES, ripper.checkup.signin_state,
+                 ripper.checkup.load_settings, ripper.checkup.firefox_cookie_copy)
+        ripper.checkup.SIGNIN_SITES = (("ABC iView", "https://iview.abc.net.au", "abc.net.au"),)
+        ripper.checkup.signin_state = lambda domain, pref, *a, **k: (browser, "ready")
+        ripper.checkup.load_settings = lambda: {"cookies": cookie_browser}
+        if copy_result is not None or made is not None:
+            ripper.checkup.firefox_cookie_copy = lambda url: made.append(url) or copy_result
+        else:
+            ripper.checkup.firefox_cookie_copy = lambda url: (_ for _ in ()).throw(
+                AssertionError("no copy test expected"))
+        try:
+            return ripper.checkup.checkup_signins()
+        finally:
+            (ripper.checkup.SIGNIN_SITES, ripper.checkup.signin_state,
+             ripper.checkup.load_settings, ripper.checkup.firefox_cookie_copy) = saved
+
+    def test_a_chromium_signin_carries_the_cookie_advice(self):
+        states = self._run("chrome", "chrome")
+        self.assertTrue(any("close Chrome completely" in s and "sign in with Firefox" in s
+                            for s in states), states)
+
+    def test_firefox_is_copy_tested_and_the_copy_is_deleted_at_once(self):
+        tmp = tempfile.mkdtemp(prefix="chkcopy-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        made = []
+        states = self._run("firefox", "firefox", copy_result=tmp, made=made)
+        self.assertEqual(made, ["https://iview.abc.net.au"])
+        self.assertFalse(os.path.exists(tmp))    # the checkup's copy test deletes it at once
+        self.assertTrue(any(": signed in (Firefox)" in s for s in states), states)
+
+    def test_a_firefox_signin_whose_cookies_cant_be_copied_says_so(self):
+        states = self._run("firefox", "firefox", copy_result=None, made=[])
+        self.assertTrue(any("couldn't be copied just now" in s and "close Firefox and re-check" in s
+                            for s in states), states)
+
+    def test_plain_green_when_the_cookies_setting_points_elsewhere(self):
+        self.assertTrue(any(s.endswith(": signed in (Chrome)") for s in self._run("chrome", "None")))
+        self.assertTrue(any(s.endswith(": signed in (Firefox)") for s in self._run("firefox", "chrome")))

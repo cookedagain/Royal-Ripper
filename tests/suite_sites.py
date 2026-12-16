@@ -1244,3 +1244,95 @@ class ThreeNowHopGateTests(unittest.TestCase):
                                   "mac_sh_61183/v16", log=lambda t: None)
         self.assertIn("[v15]", out["fname"])
         self.assertEqual(fetches.get("mid15"), 1)  # probed once, reused, never re-fetched
+
+
+import shutil
+import sqlite3
+
+
+class FirefoxCookieCopyTests(unittest.TestCase):
+    """1.4.1, after a user report (the status said signed in while downloads said the
+    browser's sign-in couldn't be read): a download that can't read Firefox's cookies
+    retries once from a private copy of the cookie database - main file plus the -wal and
+    -shm side files, so a sign-in made while Firefox is still open (still sitting in the
+    -wal) comes through. Fixture profiles only; the copy's temp path never shows anywhere."""
+
+    DOM = "abc.net.au"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ffcopy-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _fixture(self, prof="prof", name="auth_token", host=".abc.net.au"):
+        """A Firefox profile folder with one site cookie. -> (root, profile, connection).
+        The connection stays OPEN with the row uncheckpointed, so the cookie lives in the
+        -wal side file exactly like a sign-in made while Firefox is still running."""
+        root = os.path.join(self.tmp, "fxroot")
+        p = os.path.join(root, prof)
+        os.makedirs(p)
+        with open(os.path.join(root, "profiles.ini"), "w", encoding="utf-8") as f:
+            f.write("[Profile0]\nName=%s\nIsRelative=1\nPath=%s\nDefault=1\n" % (prof, prof))
+        con = sqlite3.connect(os.path.join(p, "cookies.sqlite"))
+        con.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, host TEXT, value TEXT)")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO moz_cookies (name, host, value) VALUES (?, ?, 'v')", (name, host))
+        con.commit()
+        return root, p, con
+
+    def test_a_wal_only_sign_in_comes_through_in_the_copy(self):
+        root, prof, con = self._fixture()
+        copy = None
+        try:
+            copy = ripper.sites.firefox_cookie_copy("https://iview.abc.net.au/show", root=root)
+            self.assertTrue(copy, "no private copy was made")
+            self.assertTrue(os.path.isfile(os.path.join(copy, "cookies.sqlite")))
+            self.assertTrue(os.path.isfile(os.path.join(copy, "cookies.sqlite-wal")))
+            self.assertIn("auth_token",
+                          ripper.sites._profile_cookies(copy, self.DOM, with_wal=True))
+            # the row was only in the -wal when the copy was made: the main file alone lacks it
+            self.assertNotIn("auth_token",
+                             ripper.sites._profile_cookies(prof, self.DOM, with_wal=False))
+        finally:
+            con.close()
+        shutil.rmtree(copy, ignore_errors=True)   # the caller's job (the runner's finally)
+        self.assertFalse(os.path.exists(copy))
+
+    def test_the_profile_holding_the_site_cookies_wins(self):
+        root = os.path.join(self.tmp, "fxroot2")
+        os.makedirs(root)
+        with open(os.path.join(root, "profiles.ini"), "w", encoding="utf-8") as f:
+            f.write("[Profile0]\nName=a\nIsRelative=1\nPath=newer\nDefault=1\n"
+                    "[Profile1]\nName=b\nIsRelative=1\nPath=older\n")
+        for prof, name, host, mtime in (("newer", "sbs_sess", ".sbs.com.au", time.time()),
+                                        ("older", "abc_sess", ".abc.net.au", time.time() - 5000)):
+            p = os.path.join(root, prof)
+            os.makedirs(p)
+            con = sqlite3.connect(os.path.join(p, "cookies.sqlite"))
+            con.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, host TEXT)")
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("INSERT INTO moz_cookies (name, host) VALUES (?, ?)", (name, host))
+            con.commit()
+            con.close()
+            os.utime(os.path.join(p, "cookies.sqlite"), (mtime, mtime))  # 'newer' sorts first
+        copy = ripper.sites.firefox_cookie_copy("https://iview.abc.net.au/show", root=root)
+        self.assertTrue(copy)
+        self.assertEqual(ripper.sites._profile_cookies(copy, self.DOM, with_wal=True),
+                         ["abc_sess"])  # not the newer profile's sbs cookie
+        shutil.rmtree(copy, ignore_errors=True)
+
+    def test_no_copy_when_there_is_nothing_to_copy_or_the_copy_fails(self):
+        self.assertIsNone(ripper.sites.firefox_cookie_copy("https://iview.abc.net.au/",
+                                                           root=os.path.join(self.tmp, "nope")))
+        root, _prof, con = self._fixture()
+        con.close()
+        with mock.patch.object(ripper.sites.shutil, "copy2", side_effect=OSError("locked")):
+            self.assertIsNone(ripper.sites.firefox_cookie_copy("https://iview.abc.net.au/", root=root))
+
+    def test_the_cookie_error_messages(self):
+        chrome = ripper.logs.friendly_error(["ERROR: could not copy chrome cookie database - it may be in use"])
+        self.assertIn("close the browser completely", chrome)
+        self.assertIn("sign in with Firefox", chrome)
+        self.assertIn("sign in with Firefox", ripper.logs.friendly_error(["ERROR: failed to decrypt with dpapi"]))
+        generic = ripper.logs.friendly_error(["ERROR: Unable to open the cookies database"])
+        self.assertEqual(generic,
+                         "Couldn't read the browser sign-in - close the browser, or use 'Sign in to a site'")

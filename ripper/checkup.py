@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import time
@@ -82,7 +83,9 @@ def checkup_extra_tools():
 
 def checkup_signins():
     """The sign-in sites, with the one checker the sign-in dialogs all share."""
-    pref = (load_settings() or {}).get("signin_browser") or None
+    s = load_settings() or {}
+    pref = s.get("signin_browser") or None
+    cookie_browser = s.get("cookies") or "None"
     states, good = [], 0
     for name, _url, domain in SIGNIN_SITES:
         if domain == "10.com.au":  # email + password, not browser cookies
@@ -102,6 +105,17 @@ def checkup_signins():
                     words += ", runs out in %s" % left
                     if "day" not in left:
                         words += " - sign in again to refresh it"
+            elif cookie_browser == browser:
+                label = BROWSER_LABEL.get(browser, browser)
+                if browser == "firefox":
+                    copy = firefox_cookie_copy(_url)  # the same copy a stuck download retries with
+                    if copy:
+                        shutil.rmtree(copy, ignore_errors=True)  # the copy's temp path never shows anywhere
+                    else:
+                        words += ", but the cookies couldn't be copied just now - close Firefox and re-check"
+                else:
+                    words += (" - if a download says it couldn't read %s's cookies: close %s completely, "
+                              "or sign in with Firefox (Royal Ripper reads Firefox reliably)" % (label, label))
             states.append("%s: signed in (%s)" % (name, words))
         elif name == "9Now" and state in ("visited", "no", "noprofile"):
             good += 1
@@ -303,7 +317,7 @@ def needs_account_hint(url, o, login):
                 "press Check. It also needs your own NZ connection (Tools > 'Per-site proxies ...').")
     return None
 
-from ripper.sites import (BROWSER_LABEL, SIGNIN_SITES, login_args,
+from ripper.sites import (BROWSER_LABEL, SIGNIN_SITES, firefox_cookie_copy, login_args,
                           saved_login_usable, signin_state)
 from ripper.nz import (nz_connection_test, tvnz_signin_expires_text,
                        tvnz_signin_state)

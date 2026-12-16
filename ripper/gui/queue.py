@@ -32,12 +32,20 @@ from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes,
 from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE, SHOW_SEASON, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
 from ripper.plugins import plugin_args
 from ripper.sites import (BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback,
-                          SBS_SHOW, WORK_DIR, drop_login_configs, find_feed, firefox_site, is_audio_page,
+                          SBS_SHOW, WORK_DIR, drop_login_configs, find_feed, firefox_cookie_copy,
+                          firefox_site, is_audio_page,
                           login_site, recipe_for, saved_login_usable, sbs_leaving, signin_browser,
                           ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons,
                           ten_show_slug)
 from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, tool_path, tool_version
 from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs, fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args, nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached, widevine_keys_patient
+
+# The ways yt-dlp says it couldn't read the browser's cookies (the same family
+# ripper.logs maps to plain words) - these are worth one private-copy retry for Firefox.
+COOKIE_READ = re.compile(r"could not find .*cookies|failed to decrypt with dpapi|"
+                         r"could not copy .* cookie|cookies database|failed to load cookies", re.I)
+
+
 class QueueMixin:
     def _enqueue(self, url, o, label=None, extra=None):
         self._maybe_ask_ten_login(url)
@@ -1183,6 +1191,50 @@ class QueueMixin:
         return ("Done" if code == 0 else "Failed"), errors
 
     def _run_ytdlp(self, args, iid, o, title=None):
+        """Run a yt-dlp download, feeding progress and stages to the queue row. When the
+        browser's cookies couldn't be read, Firefox gets one more go from a private copy of
+        its cookie database (Chrome and Edge keep theirs locked and app-bound encrypted, so
+        they get plain advice instead). -> (code, errors)"""
+        code, errors = self._run_ytdlp_once(args, iid, o, title=title)
+        if code == 0 or self.stop_flag or o.get("cookies", "None") == "None" \
+                or "--cookies-from-browser" not in args \
+                or not COOKIE_READ.search("\n".join(self.item_lines or [])):
+            return code, errors
+        if o["cookies"] != "firefox":
+            label = BROWSER_LABEL.get(o["cookies"], o["cookies"])
+            self.log("It couldn't read %s's cookies (%s may be open, or has just updated and "
+                     "locked them) - close %s completely and Retry, or sign in with Firefox, "
+                     "which Royal Ripper reads reliably." % (label, label, label))
+            return code, errors
+        copy = firefox_cookie_copy(args[-1])
+        if not copy:
+            self.log("It couldn't read Firefox's cookies, and no private copy could be made - "
+                     "close Firefox completely and Retry, or use 'Sign in to a site' again.")
+            return code, errors
+        self.log("It couldn't read Firefox's cookies (Firefox may be open, or has just updated "
+                 "and locked them) - trying once more from a private copy of them.")
+        swapped = list(args)
+        swapped[swapped.index("--cookies-from-browser") + 1] = "firefox:" + copy
+        real_log, had_own = self.log, "log" in self.__dict__
+        try:
+            self.log = lambda t: real_log(t.replace(copy, "the private copy"))
+            try:
+                code, errors = self._run_ytdlp_once(swapped, iid, o, title=title)
+            finally:
+                if had_own:
+                    self.log = real_log
+                else:
+                    try:
+                        del self.log
+                    except AttributeError:
+                        pass
+                self.item_lines = [l.replace(copy, "the private copy")
+                                   for l in (self.item_lines or [])]
+        finally:
+            shutil.rmtree(copy, ignore_errors=True)  # the private copy never outlives the run
+        return code, errors
+
+    def _run_ytdlp_once(self, args, iid, o, title=None):
         """Run a yt-dlp download, feeding progress and stages to the queue row. -> (code, errors)"""
         errors, tail, told, phase, parts, last_post = 0, "", None, None, 0, 0.0
         smooth = SmoothProgress()

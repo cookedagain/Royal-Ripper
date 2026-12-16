@@ -404,6 +404,44 @@ def firefox_signin(domain, root=None):
     return best
 
 
+def cookie_domain_of(url):
+    """Which sign-in domain a URL belongs to (abc.net.au for iview.abc.net.au), or ''."""
+    host = (url_host(url) or "").lower().strip(".")
+    for _name, _page, domain in SIGNIN_SITES:
+        if host == domain or host.endswith("." + domain):
+            return domain
+    return ""
+
+
+def firefox_cookie_copy(url="", root=None):
+    """A private copy of Firefox's cookie database for one retried download: cookies.sqlite
+    plus its -wal and -shm side files (a sign-in made while Firefox is still open can sit in
+    the -wal alone) copied into a fresh temp folder, which the caller points yt-dlp at as
+    --cookies-from-browser firefox:<folder> and deletes in its finally. The profile that
+    actually holds the site's cookies is preferred. -> the folder path, or None when there
+    is nothing to copy; the path is never logged."""
+    profs = firefox_profiles(root)
+    domain = cookie_domain_of(url)
+    if domain:
+        with_site = [p for p in profs if _profile_cookies(p, domain, with_wal=True)]
+        profs = with_site or profs
+    if not profs:
+        return None
+    tmp = tempfile.mkdtemp(prefix="RoyalRipper-cookies-")
+    try:
+        for suffix in ("", "-wal", "-shm"):
+            src = os.path.join(profs[0], "cookies.sqlite" + suffix)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(tmp, "cookies.sqlite" + suffix))
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    if not os.path.isfile(os.path.join(tmp, "cookies.sqlite")):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    return tmp
+
+
 # ---------------------------------------------------- Edge and Chrome sign-ins, automatically
 # Chromium's browsers keep their cookies in an sqlite database (the values are encrypted,
 # but the names carry the sign-in state) and their localStorage in a folder of LevelDB

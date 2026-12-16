@@ -92,6 +92,17 @@ Every release tells its own story in a "New in ..." section below, newest first 
   original - a half-written file is never treated as finished. Retry, Remove, Pause and the
   moves work on several selected rows at once (Ctrl/Shift-click), and the queue's order and
   its paused rows are saved with the queue so they come back next start.
+- **ABC/SBS sign-ins survive a locked browser.** A user report showed downloads saying the
+  browser sign-in couldn't be read while the sign-in status said signed in: the status reads
+  cookie names off disk (works while the browser runs), but the download hands the browser's
+  cookie store to yt-dlp live, and that copy can fail when the browser is open or has just
+  updated. Now a Firefox download that hits that error gets one retry from a private copy of
+  the cookie database - main file plus the -wal and -shm side files, so a sign-in made while
+  Firefox is still open counts - and the copy is deleted the moment the download ends (its
+  temp path never shows in the log). Chrome and Edge keep their cookies locked and
+  app-bound encrypted, so there the app says plainly what to do: close the browser completely,
+  or sign in with Firefox, which Royal Ripper reads reliably - and the checkup's sign-in lines
+  say the same instead of a plain green.
 
 ## New in 1.4.0
 

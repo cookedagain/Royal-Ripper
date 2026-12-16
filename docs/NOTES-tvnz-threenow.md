@@ -2607,3 +2607,50 @@ keeps, no keeps recording), the mid-step pause/resume cycle with a fake process
 (kill observed, .mrenc tmp deleted on resume, original kept, redo_encode drives a
 stubbed encode_file on the resumed attempt), and the mux tmp cleared with no redo
 mark.
+
+Committed: a577a562 (task 4 owner fixes; 5 files, +245/-30). Full suites re-run
+on the pure fix tree after lifting the not-yet-wired task-5 groundwork: 614 OK
+on 3.14.6 and 3.12.10 (sequential, ~211 s each); pyflakes clean on both; kwarg
+sweep OK (65); GUI smoke == all good, zero TclError/Traceback lines.
+
+## 2026-12-16 - 1.4.1: browser-cookie fallback after a user report (owner-approved)
+
+A user reported sign-in errors for ABC and SBS "even though the sign in status says
+signed in" ("couldn't read the browser sign in"). Triage: the status checkers read
+cookie NAMES straight off disk (they work while the browser runs), but downloads pass
+--cookies-from-browser to yt-dlp live, and yt-dlp's own copy/decrypt of the store can
+fail - the browser holding the database, or an update rotating the encryption - while
+the app's own read succeeded. Owner approved the fix with corrections, all applied:
+
+1. Firefox only: firefox_cookie_copy (ripper/sites.py) copies cookies.sqlite WITH its
+   -wal and -shm side files into a fresh temp folder and the download retries once
+   with --cookies-from-browser firefox:<folder>; the profile that actually holds the
+   site's cookies is preferred (cookie_domain_of maps the URL through SIGNIN_SITES).
+   A sign-in made while Firefox is still open can sit in the -wal alone - tested.
+2. Chrome/Edge (app-bound encrypted, file locked): no fallback - the plain advice
+   instead ("close the browser completely, or sign in with Firefox (Royal Ripper reads
+   Firefox reliably)"), as the immediate log line, the row's why (a new, more specific
+   friendly-error entry ahead of the generic one in ripper/logs.py) and the checkup's
+   sign-in lines in place of a plain green (only when the cookies setting actually
+   points at that browser).
+3. Temp hygiene: the folder is deleted in a finally right after the run (crash
+   included) and its path is scrubbed from the log and the row's lines
+   ("the private copy"), so it never reaches logs, problem reports or NOTES; the
+   checkup's copy test deletes its copy at once. Tests use fixture profiles only.
+
+Tests: FirefoxCookieCopyTests (WAL-only sign-in comes through the copy; the
+site-cookie profile wins over the most recent one; nothing-to-copy and copy-failure
+return None; the two cookie messages), CookieFallbackTests (retry swaps the profile
+argument, the copy is deleted on success/failure/exception, the temp path is scrubbed
+from log and item_lines, Chromium advice with no retry, no retry on a 404 / cookies
+off / stop, and the no-copy path) and CheckupSigninCookieTests (Chromium carries the
+advice, the Firefox copy test deletes its copy at once, the can't-copy line, and
+plain green when the cookies setting points elsewhere).
+
+Full suites: 627 OK on 3.14.6 and 3.12.10 (sequential). The first 3.14 run caught
+LoginConfigLifetimeTests calling the real _run_ytdlp wrapper on a fake app that
+never got the renamed _run_ytdlp_once bound - fixed by binding it next to ui; a
+second, fully quiet 3.14 run plus the 3.12 run both came back OK. pyflakes clean
+on both interpreters, kwarg sweep OK (65), GUI smoke == all good with zero
+TclError/Traceback lines (its first attempt ran next to the suite and tripped the
+working-folder guard with the app's own log line - the guard works).

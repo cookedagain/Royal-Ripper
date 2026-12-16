@@ -42,8 +42,10 @@ FRIENDLY_ERRORS = (
     (r"requested format is not available", "That quality isn't available - try Quality: Best"),
     (r"ffmpeg not found|ffprobe and ffmpeg not found|ffmpeg is not installed|ffmpeg is needed",
      "ffmpeg is missing - Settings > Tools & engines > Reinstall"),
-    (r"could not find .*cookies|failed to decrypt with dpapi|could not copy chrome cookie|cookies database|"
-     r"failed to load cookies",
+    (r"could not copy .* cookie|failed to decrypt with dpapi",
+     "Couldn't read the browser's cookies - close the browser completely, or sign in with "
+     "Firefox (Royal Ripper reads Firefox reliably)"),
+    (r"could not find .*cookies|cookies database|failed to load cookies",
      "Couldn't read the browser sign-in - close the browser, or use 'Sign in to a site'"),
     (r"certificate_verify_failed|certificate verify failed",
      "A security check was blocked (antivirus?) - see the log"),

@@ -2884,3 +2884,123 @@ class QueueControlTests(unittest.TestCase):
         app._resume_selected()
         self.assertFalse(os.path.exists(mtmp))
         self.assertEqual(app.items["a"]["status"], "Queued")
+
+
+class CookieFallbackTests(unittest.TestCase):
+    """1.4.1: a download that can't read the browser's cookies gets plain advice for Chrome
+    and Edge, and for Firefox one retry from a private copy of its cookie database - the
+    copy is deleted in a finally (crash included) and its temp path never reaches the log,
+    the row's lines or anything a problem report would carry."""
+
+    ARGS = ["yt-dlp", "--cookies-from-browser", "firefox", "--", "https://iview.abc.net.au/ep1"]
+
+    def _app(self):
+        logs, lines = [], []
+        app = SimpleNamespace(items={}, stop_flag=False, logs=logs,
+                              q=SimpleNamespace(put=lambda *a: None))
+        app.log = lambda t: (logs.append(t), lines.append(t))
+        app.item_lines = lines
+        for m in ("_run_ytdlp", "_run_ytdlp_once", "_set_proc"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _fake_run(self, app, runs):
+        """runs: (returncode, lines) per _run_ytdlp_once call; -> the args of every popen."""
+        procs = [SimpleNamespace(stdout=iter(lines), wait=lambda rc=rc: rc,
+                                 poll=lambda: 1, pid=0)  # poll says exited, so kill_tree is a no-op
+                 for rc, lines in runs]
+        made = []
+        saved = ripper.gui.queue.popen
+        self.addCleanup(setattr, ripper.gui.queue, "popen", saved)
+        ripper.gui.queue.popen = lambda args, **k: made.append(list(args)) or procs.pop(0)
+        return made
+
+    def _fake_copy(self, result, asked):
+        saved = ripper.gui.queue.firefox_cookie_copy
+        self.addCleanup(setattr, ripper.gui.queue, "firefox_cookie_copy", saved)
+        ripper.gui.queue.firefox_cookie_copy = lambda url: asked.append(url) or result
+
+    def test_a_firefox_cookie_failure_retries_from_a_private_copy(self):
+        app = self._app()
+        copy = tempfile.mkdtemp(prefix="fbcopy-")
+        self.addCleanup(shutil.rmtree, copy, ignore_errors=True)
+        made = self._fake_run(app, [(1, ["ERROR: Unable to open the cookies database"]),
+                                    (0, ["Downloaded from %s fine" % copy])])
+        asked = []
+        self._fake_copy(copy, asked)
+        code, errors = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "firefox", "mode": "Video"})
+        self.assertEqual(code, 0)
+        self.assertEqual(asked, ["https://iview.abc.net.au/ep1"])  # the URL chose the profile
+        self.assertEqual(len(made), 2)
+        self.assertEqual(made[1][made[1].index("--cookies-from-browser") + 1], "firefox:" + copy)
+        self.assertEqual(made[0], self.ARGS)                       # the first run went out unchanged
+        self.assertFalse(os.path.exists(copy))                     # deleted right after the run
+        self.assertIn("Downloaded from the private copy fine", app.logs)  # temp path scrubbed
+        self.assertTrue(any("private copy of them" in l for l in app.logs))
+        self.assertTrue(all(copy not in l for l in app.logs))      # never in the log ...
+        self.assertTrue(all(copy not in l for l in app.item_lines))  # ... or the row's lines
+
+    def test_the_copy_is_deleted_even_when_the_run_raises(self):
+        app = self._app()
+        copy = tempfile.mkdtemp(prefix="fbcopy-")
+        self.addCleanup(shutil.rmtree, copy, ignore_errors=True)
+        asked = []
+        self._fake_copy(copy, asked)
+        app.item_lines.append("ERROR: Unable to open the cookies database")
+        calls = []
+
+        def once(args, iid, o, title=None):
+            calls.append(list(args))
+            if len(calls) == 1:
+                return 1, 1  # the first run fails on the cookies; item_lines is pre-filled
+            raise RuntimeError("boom")
+
+        app._run_ytdlp_once = once
+        self.assertRaises(RuntimeError, app._run_ytdlp, list(self.ARGS), "a",
+                          {"cookies": "firefox", "mode": "Video"})
+        self.assertEqual(len(calls), 2)
+        self.assertIn("firefox:" + copy, calls[1])
+        self.assertFalse(os.path.exists(copy))   # the finally ran even on the way out
+
+    def test_a_chromium_cookie_failure_gets_advice_and_no_retry(self):
+        app = self._app()
+        made = self._fake_run(app, [(1, ["ERROR: failed to decrypt with dpapi"])])
+        asked = []
+        self._fake_copy("never", asked)
+        code, _errors = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "chrome", "mode": "Video"})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(made), 1)           # no second run for app-bound encrypted browsers
+        self.assertEqual(asked, [])              # and no private copy either
+        self.assertTrue(any("close Chrome completely" in l for l in app.logs))
+        self.assertTrue(any("sign in with Firefox" in l for l in app.logs))
+        self.assertIn("sign in with Firefox", ripper.logs.friendly_error(app.item_lines))
+
+    def test_no_retry_without_a_cookie_error_without_cookies_or_when_stopped(self):
+        app = self._app()
+        made = self._fake_run(app, [(1, ["ERROR: HTTP Error 404: Not Found"]),
+                                    (1, ["ERROR: HTTP Error 404: Not Found"]),
+                                    (1, ["ERROR: HTTP Error 404: Not Found"])])
+        asked = []
+        self._fake_copy("never", asked)
+        code, _ = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "firefox", "mode": "Video"})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(made), 1)           # a 404 is not a cookie problem: one run, no retry
+        self.assertEqual(asked, [])
+        code, _ = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "None", "mode": "Video"})
+        self.assertEqual(len(made), 2)           # cookies off: one run, nothing to retry with
+        self.assertEqual(asked, [])
+        app.stop_flag = True
+        code, _ = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "firefox", "mode": "Video"})
+        self.assertEqual(len(made), 3)           # stopped: one run, no retry on top of the stop
+        self.assertEqual(asked, [])
+
+    def test_when_no_private_copy_can_be_made(self):
+        app = self._app()
+        made = self._fake_run(app, [(1, ["ERROR: Unable to open the cookies database"])])
+        asked = []
+        self._fake_copy(None, asked)
+        code, _ = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "firefox", "mode": "Video"})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(asked, ["https://iview.abc.net.au/ep1"])
+        self.assertTrue(any("close Firefox completely and Retry" in l for l in app.logs))
