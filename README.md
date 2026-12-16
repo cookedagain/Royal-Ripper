@@ -114,9 +114,16 @@ Every release tells its own story in a "New in ..." section below, newest first 
   commands do the work (shutdown /s /t 0; sleep via SetSuspendState).
 - **Option presets.** A Presets dropdown sits beside the options: pick a preset and every
   option above fills in from it (the save folder isn't part of a preset). Two starters
-  ship - "Best quality (MKV)" and "Audio only" - and "Save current options as ..." turns
-  the options as they stand into a preset of your own; Rename and Delete manage them.
+  ship - "Best quality (MKV)" and "Audio only" (keeps the original audio, no re-encode) -
+  and "Save current options as ..." turns the options as they stand into a preset of
+  your own; Rename and Delete manage them.
   Presets live in settings.json and travel with the setup zip.
+- **Keyboard shortcuts.** Ctrl+V pastes the clipboard into the links box (unless you're
+  typing in a text box), Ctrl+Enter adds it to the queue, Delete removes the selected
+  rows while the queue list has the focus - it asks first when one is still running -
+  Ctrl+F jumps to the History search, F5 checks the watch list now, and Ctrl+, opens
+  Settings. The Ctrl+Up / Ctrl+Down row moves stay, and Help > Keyboard shortcuts
+  lists them all.
 
 ## New in 1.4.0
 

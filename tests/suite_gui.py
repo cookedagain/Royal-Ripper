@@ -1177,3 +1177,156 @@ class CheckupSigninCookieTests(unittest.TestCase):
     def test_plain_green_when_the_cookies_setting_points_elsewhere(self):
         self.assertTrue(any(s.endswith(": signed in (Chrome)") for s in self._run("chrome", "None")))
         self.assertTrue(any(s.endswith(": signed in (Firefox)") for s in self._run("firefox", "chrome")))
+
+
+class _KeyRoot:
+    """A root that records bind calls instead of binding anything."""
+
+    def __init__(self):
+        self.bound = []
+
+    def bind(self, seq, fn):
+        self.bound.append((seq, fn))
+
+
+class KeyBindingsTests(unittest.TestCase):
+    """Keyboard shortcuts (1.4.1 task 7): the six keys bind on the top window;
+    Ctrl+V only pastes into the links box when no text box has the focus (an
+    Entry or Text widget anywhere - links box, search boxes, dialog entries -
+    keeps its own paste); Delete only removes queue rows while the queue list
+    itself has the focus, and asks first when a selected row is still running
+    (that row stays until it finishes, like the row menu's Remove); Ctrl+F
+    jumps to History's search box; F5 checks the watch list; Ctrl+, opens
+    Settings; and the help table lists the same keys plus the queue tree's
+    own Ctrl+Up / Ctrl+Down moves."""
+
+    def _app(self):
+        logs = []
+        tree = SimpleNamespace(selection=lambda: ["r1", "r2"])
+        app = SimpleNamespace(
+            logs=logs, log=logs.append,
+            paste=lambda: logs.append("paste"),
+            add_urls=lambda: logs.append("add"),
+            watch_check=lambda: logs.append("watch"),
+            settings_dialog=lambda: logs.append("settings"),
+            remove_selected=lambda: logs.append("remove"),
+            tree=tree,
+            items={"r1": {"status": "Working"}, "r2": {"status": "Done"}},
+            tabs=SimpleNamespace(select=lambda p: logs.append("tab")),
+            history_page="history page",
+            h_entry=SimpleNamespace(focus_set=lambda: logs.append("focus")),
+            root=SimpleNamespace(focus_get=lambda: tree))  # the queue list, by default
+        for m in ("install_keys", "_focused_text", "_key_paste", "_key_add", "_key_delete",
+                  "_key_history_search", "_key_watch_check", "_key_settings"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _ask(self, yes=True):
+        saved = ripper.gui.window.messagebox
+        asked = []
+        self.addCleanup(setattr, ripper.gui.window, "messagebox", saved)
+        ripper.gui.window.messagebox = SimpleNamespace(
+            askyesno=lambda *a, **k: asked.append(a) or yes)
+        return asked
+
+    def test_the_six_shortcuts_bind_on_the_window(self):
+        app = self._app()
+        root = _KeyRoot()
+        app.install_keys(root)
+        self.assertEqual([s for s, _f in root.bound],
+                         ["<Control-v>", "<Control-Return>", "<Delete>",
+                          "<Control-f>", "<F5>", "<Control-comma>"])
+        self.assertEqual([f for _s, f in root.bound],
+                         [app._key_paste, app._key_add, app._key_delete,
+                          app._key_history_search, app._key_watch_check,
+                          app._key_settings])
+        app2 = self._app()
+        app2.root = _KeyRoot()
+        app2.install_keys()
+        self.assertEqual(len(app2.root.bound), 6)  # no argument: the app's own window
+
+    def test_ctrl_v_pastes_only_when_no_text_box_has_the_focus(self):
+        app = self._app()
+        app._key_paste()
+        self.assertEqual(app.logs, ["paste"])
+        app.logs.clear()
+        # any text-entry kind keeps its own paste - the links box (Text), the
+        # search boxes and every dialog's entries (TEntry/Entry), spinners,
+        # comboboxes; the handler must not paste a second time on top of theirs
+        for cls in ("Text", "TEntry", "Entry", "Spinbox", "TSpinbox", "TCombobox"):
+            app.root.focus_get = lambda c=cls: SimpleNamespace(winfo_class=lambda: c)
+            app._key_paste()
+            self.assertEqual(app.logs, [], cls)
+        app.root.focus_get = lambda: SimpleNamespace(winfo_class=lambda: "Treeview")
+        app._key_paste()
+        self.assertEqual(app.logs, ["paste"])      # a list is not a text box
+        app.logs.clear()
+        app.root.focus_get = lambda: SimpleNamespace(winfo_class=lambda: "Tk")
+        app._key_paste()
+        self.assertEqual(app.logs, ["paste"])      # nowhere in particular: the links box
+
+    def test_delete_asks_first_when_a_selected_row_is_running(self):
+        app = self._app()                          # focus on the queue list by default
+        asked = self._ask(yes=False)
+        app._key_delete()
+        self.assertEqual(len(asked), 1)            # r1 is Working: it asks
+        self.assertEqual(app.logs, [])             # the answer was no: nothing went
+        self._ask(yes=True)
+        app._key_delete()
+        self.assertEqual(app.logs, ["remove"])
+        app.logs.clear()
+        app.items["r1"]["status"] = "Done"         # nothing running any more
+        asked2 = self._ask(yes=False)
+        app._key_delete()
+        self.assertEqual(asked2, [])               # nothing running: no ask
+        self.assertEqual(app.logs, ["remove"])
+
+    def test_delete_only_acts_when_the_queue_list_itself_has_the_focus(self):
+        app = self._app()
+        asked = self._ask(yes=True)
+        for cls in ("Text", "TEntry", "Entry", "TCombobox"):
+            # a text box has the focus (links box, a search box, a dialog entry):
+            # Delete keeps its normal text behaviour and the queue is never touched
+            app.root.focus_get = lambda c=cls: SimpleNamespace(winfo_class=lambda: c)
+            app._key_delete()
+            self.assertEqual(app.logs, [], cls)
+            self.assertEqual(asked, [], cls)
+        app.root.focus_get = lambda: SimpleNamespace(winfo_class=lambda: "Treeview")
+        app._key_delete()                          # another list (History, watch...)
+        self.assertEqual(app.logs, [])
+        self.assertEqual(asked, [])                # it never asked either
+        app.root.focus_get = lambda: app.tree      # the queue list itself
+        app._key_delete()
+        self.assertEqual(app.logs, ["remove"])
+        self.assertEqual(len(asked), 1)            # r1 is Working: asked once
+
+    def test_ctrl_f_jumps_to_history_and_focuses_the_search_box(self):
+        app = self._app()
+        app._key_history_search()
+        self.assertEqual(app.logs, ["tab", "focus"])
+        app.logs.clear()
+        app.history_page = None
+        app._key_history_search()
+        self.assertEqual(app.logs, [])             # nothing to jump to: harmless
+
+    def test_f5_checks_the_watch_list_and_ctrl_comma_opens_settings(self):
+        app = self._app()
+        app._key_watch_check()
+        app._key_settings()
+        self.assertEqual(app.logs, ["watch", "settings"])
+
+    def test_the_help_table_matches_the_keys_and_the_row_moves_stay(self):
+        import inspect
+        self.assertEqual([k for k, _d in ripper.gui.window.KEYHELP],
+                         ["Ctrl+V", "Ctrl+Enter", "Delete", "Ctrl+F", "F5",
+                          "Ctrl+,", "Ctrl+Up / Ctrl+Down"])
+        self.assertEqual([k for _s, _n, k, _d in ripper.gui.window.KEYBINDS],
+                         [k for k, _d in ripper.gui.window.KEYHELP][:6])
+        for _seq, name, _k, _d in ripper.gui.window.KEYBINDS:
+            self.assertTrue(callable(getattr(rr.App, name, None)), name)
+        src = inspect.getsource(rr.App._build)
+        self.assertIn("self.install_keys()", src)
+        self.assertIn('add_cascade(label="Help"', src)
+        self.assertIn("<Control-Up>", src)         # task 4's row moves stay on the tree
+        self.assertIn("<Control-Down>", src)
+        self.assertNotIn('self.tree.bind("<Delete>"', src)  # Delete asks first now

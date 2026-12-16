@@ -1083,3 +1083,26 @@ class DialogsMixin:
                 self.signin_dialog(preset="10")
         self.root.after(200, ask)
 
+    def shortcuts_dialog(self):
+        """Help > Keyboard shortcuts: what every key does (1.4.1 task 7). The list is
+        the KEYBINDS table plus the queue tree's own Ctrl+Up / Ctrl+Down row moves."""
+        from ripper.gui.window import KEYHELP
+        win = tk.Toplevel(self.root)
+        win.title("Keyboard shortcuts")
+        self._fit_geometry(win, 560, 320)
+        ttk.Label(win, foreground="#666", wraplength=620, justify="left", text=(
+            "These work wherever the focus is in the main window. Ctrl+V and Delete step "
+            "aside while you're typing in a text box, so typing and editing keep working "
+            "the usual way.")).pack(anchor="w", padx=10, pady=(10, 4))
+        tv = ttk.Treeview(win, columns=("key", "does"), show="headings", height=8)
+        tv.heading("key", text="Key")
+        tv.heading("does", text="What it does")
+        tv.column("key", width=170, anchor="w", stretch=False)
+        tv.column("does", width=360, anchor="w", stretch=True)
+        for key, does in KEYHELP:
+            tv.insert("", "end", values=(key, does))
+        tv.pack(fill="both", expand=True, padx=10, pady=4)
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
+

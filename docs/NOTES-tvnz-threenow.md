@@ -2749,3 +2749,74 @@ Full suites: 648 OK on 3.14.6 and 3.12.10 (sequential, ~211-212 s each, the 9 ne
 preset tests included); pyflakes clean on both; kwarg sweep OK (65); GUI smoke
 == all good, zero TclError/Traceback lines, with the three preset checks passing
 (the dropdown's exact list; the apply-restore cycle; Save-as recorded, nothing saved).
+
+Committed: 1f776e37 (7 files, +468/-4).
+
+## 2026-12-16 - the "Audio only" starter keeps the original audio (owner request)
+
+The starter now fills mode Audio with audio_fmt m4a instead of mp3: yt-dlp's Audio
+mode already fetches bestaudio/best (-f ba/b, jobs.py), and -x --audio-format m4a
+remuxes the original AAC stream untouched, where mp3 forced a real conversion. The
+Encoding tab's re-encode setting stays out of presets on purpose (that tab isn't the
+Options panel, and its own default is already "Copy" - checked, not assumed). The
+presets shape test and the apply test now assert m4a, and README's preset bullet
+says "(keeps the original audio, no re-encode)".
+
+## 2026-12-16 - 1.4.1 task 7: keyboard shortcuts
+
+As specified: six shortcuts bound on the top window (so they work wherever the focus
+is), listed by a new Help > Keyboard shortcuts dialog, with task 4's Ctrl+Up /
+Ctrl+Down row moves kept untouched on the queue tree. window.py carries two module
+tables - KEYBINDS (bind sequence, handler, plain key name, what it does) and KEYHELP
+(the same rows plus the tree's row moves) - so the bindings and the help list can't
+drift apart. install_keys() binds them; _build calls it right after the menu is
+configured, and the Help cascade is added after the dark-mode index is captured so
+the light/dark toggle's entryconfig index keeps pointing at its own item.
+
+The step-aside rule (owner-confirmed): _focused_text() asks the focused widget's
+winfo_class() and stays out of the way for Entry / TEntry / Text / Spinbox /
+TSpinbox / TCombobox - so Ctrl+V pastes into the links box only when no text box
+has the focus (an entry with focus pastes for itself; any text box in the main
+window or a dialog keeps its own Ctrl+V). Both real widgets and the suite's fakes
+work through the same call (fakes answer winfo_class or raise, which reads as
+"not a text box").
+
+Delete replaces the queue tree's old widget-level <Delete> binding with a
+window-wide _key_delete that only acts while the queue list itself has the focus
+(identity check against self.tree) - every text box and every other list (History,
+watch) keeps its own Delete. When the queue list has the focus and any selected row
+is Working or Recording it asks first: the ask says those rows stay until they're
+done and only the other selected rows go, which matches the app's existing rule
+(remove_selected skips running rows; the row menu's Remove is disabled while one
+runs). Answering no removes nothing; with nothing running there's no ask, exactly
+like before.
+
+The other keys: Ctrl+Enter calls add_urls, Ctrl+F selects the History tab and focuses
+its search box (the tab build now keeps history_page and h_entry references), F5 calls
+watch_check() (the same as the watch list's "Check all now" button), Ctrl+, opens
+Settings. shortcuts_dialog (dialogs.py) is a small Close-button window listing the
+KEYHELP table; it lazy-imports it from window.py like on_close's lazy gui import.
+
+Tests: KeyBindingsTests in suite_gui.py - the six sequences bind to the right
+handlers (and with no argument, on the app's own window); Ctrl+V's paste/no-paste
+across every text-widget class (Text, TEntry, Entry, Spinbox, TSpinbox, TCombobox)
+and its paste when a list or nothing has focus; Delete's ask-first / no-ask paths
+on the queue list and its no-op for every text-box class and for another list's
+focus (it never even asks there); Ctrl+F's jump and its harmless no-op when the
+history tab isn't built; F5 and Ctrl+,; and the help table's contents against the
+bindings plus source checks that _build installs the keys, adds the Help cascade,
+keeps the tree's Ctrl+Up/Down and no longer binds Delete on the tree. Smoke:
+bindinfo proves all six are bound on the real window, the shortcuts dialog opens
+and closes, Delete leaves the real links box and the real History list alone and
+acts on the queue list, Ctrl+V steps aside in the links box and pastes elsewhere,
+and the ask-first path runs on real enqueued rows with the queue list focused and
+the messagebox recorded - "no" keeps both, "yes" removes only the finished one.
+
+Full suites: 655 OK on 3.14.6 and 3.12.10 (sequential, ~211 s each, the 7 new
+keyboard tests included). One checkpoint run before the owner's focus-rule
+confirmation caught window.py mid-edit (a source check read a neighbour method's
+lines) - the final run over the stable tree is the one that counts. pyflakes clean
+on both; kwarg sweep OK (65); GUI smoke == all good, zero TclError/Traceback lines,
+all seven preset and shortcut checks passing. The smoke's binding probe first used
+root.bindinfo, which doesn't exist in tkinter - the query form is root.bind(seq)
+with no callback, which returns the bound script.

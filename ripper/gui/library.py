@@ -24,10 +24,12 @@ class LibraryMixin:
     def _build_history_tab(self):
         page = ttk.Frame(self.tabs)
         self.tabs.add(page, text="  History  ")
+        self.history_page = page
         r = ttk.Frame(page); r.pack(fill="x", padx=8, pady=6)
         ttk.Label(r, text="Search").pack(side="left")
         self.h_term = tk.StringVar()
-        ttk.Entry(r, textvariable=self.h_term, width=34).pack(side="left", padx=6)
+        self.h_entry = ttk.Entry(r, textvariable=self.h_term, width=34)
+        self.h_entry.pack(side="left", padx=6)
         self.h_term.trace_add("write", lambda *a: self._fill_history())
         self.h_count = tk.StringVar()
         ttk.Label(r, textvariable=self.h_count).pack(side="left", padx=8)

@@ -23,6 +23,25 @@ from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
 # picking any other name in the list applies that preset instead.
 PRESET_ACTIONS = ("Save current options as ...", "Rename", "Delete")
 
+# The main window's keyboard shortcuts (1.4.1 task 7): the bind sequence, the method
+# that handles it, the key's plain name and what it does. Bound on the top window, so
+# they work wherever the focus is; Ctrl+V steps aside while any text box has the
+# focus, and Delete only acts while the queue list itself has the focus. Help >
+# Keyboard shortcuts lists the same rows (KEYHELP, which adds the queue tree's own
+# Ctrl+Up / Ctrl+Down row moves from task 4).
+KEYBINDS = (
+    ("<Control-v>", "_key_paste", "Ctrl+V", "Paste the clipboard into the links box"),
+    ("<Control-Return>", "_key_add", "Ctrl+Enter", "Add the links box to the queue"),
+    ("<Delete>", "_key_delete", "Delete",
+     "Remove the selected queue rows - asks first when one is still running"),
+    ("<Control-f>", "_key_history_search", "Ctrl+F", "Search in History"),
+    ("<F5>", "_key_watch_check", "F5", "Check the watch list now"),
+    ("<Control-comma>", "_key_settings", "Ctrl+,", "Open Settings"),
+)
+KEYHELP = tuple((key, does) for _seq, _name, key, does in KEYBINDS) + (
+    ("Ctrl+Up / Ctrl+Down", "Move the selected queue rows up / down"),
+)
+
 
 class WindowMixin:
     def __init__(self, root):
@@ -185,7 +204,11 @@ class WindowMixin:
         menu.add_cascade(label="Tools", menu=tools)
         menu.add_command(label="\u263e Dark mode", command=self.toggle_dark)
         self.menubar, self.dark_index = menu, menu.index("end")
+        help_menu = tk.Menu(menu, tearoff=0)
+        help_menu.add_command(label="Keyboard shortcuts", command=self.shortcuts_dialog)
+        menu.add_cascade(label="Help", menu=help_menu)
         self.root.config(menu=menu)
+        self.install_keys()
         self.tabs = ttk.Notebook(self.root)
         self.tabs.pack(fill="both", expand=True, padx=6, pady=(6, 2))
         page = ttk.Frame(self.tabs)
@@ -300,7 +323,6 @@ class WindowMixin:
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.tree.bind("<Delete>", lambda e: self.remove_selected())
         self.tree.bind("<Control-Up>", lambda e: self._move_selected(-1))
         self.tree.bind("<Control-Down>", lambda e: self._move_selected(1))
         self.tree.bind("<Double-1>", self._row_double_click)
@@ -437,6 +459,80 @@ class WindowMixin:
         self._preset_current = ""
         self._preset_sel.set("")
         self.log("Deleted the preset '%s'." % name)
+
+    # ---- keyboard shortcuts (1.4.1 task 7)
+
+    def install_keys(self, root=None):
+        """Bind the main window's shortcuts (KEYBINDS) on the top window, so they work
+        wherever the focus is; the ones that would get in the way of typing step aside
+        while a text box has the focus."""
+        root = root if root is not None else self.root
+        for seq, name, _key, _does in KEYBINDS:
+            root.bind(seq, getattr(self, name))
+
+    def _focused_text(self):
+        """The widget with the keyboard focus when it's a text-entry kind (an entry,
+        text box, spin box or combobox) - the typing keys leave those alone - else None."""
+        try:
+            w = self.root.focus_get()
+        except (AttributeError, KeyError, tk.TclError):
+            return None
+        try:
+            cls = w.winfo_class()
+        except (AttributeError, KeyError, tk.TclError):
+            return None
+        return w if cls in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox") else None
+
+    def _key_paste(self, event=None):
+        if self._focused_text() is None:  # in a text box the box pastes for itself
+            self.paste()
+        return None
+
+    def _key_add(self, event=None):
+        self.add_urls()
+        return None
+
+    def _key_delete(self, event=None):
+        """Delete removes the selected queue rows - but only while the queue list
+        itself has the focus, so every text box and every other list keeps its own
+        Delete. It asks first when any selected row is still working or recording:
+        those rows stay until they finish (the same rule the row menu's Remove
+        follows) and the finished rows go."""
+        try:
+            focused = self.root.focus_get()
+        except (AttributeError, KeyError, tk.TclError):
+            return None
+        tree = getattr(self, "tree", None)
+        if tree is None or focused is not tree:
+            return None
+        busy = [iid for iid in tree.selection()
+                if self.items.get(iid, {}).get("status") in ("Working", "Recording")]
+        if busy:
+            msg = ("The selected row is still working or recording - it stays until it's "
+                   "done. Remove the other selected rows?"
+                   if len(busy) == 1 else
+                   "%d of the selected rows are still working or recording - they stay "
+                   "until they're done. Remove the other selected rows?" % len(busy))
+            if not messagebox.askyesno(APP_NAME, msg):
+                return None
+        self.remove_selected()
+        return None
+
+    def _key_history_search(self, event=None):
+        page = getattr(self, "history_page", None)
+        entry = getattr(self, "h_entry", None)
+        if page is not None and entry is not None:
+            self.tabs.select(page)
+            entry.focus_set()
+        return None
+
+    def _key_watch_check(self, event=None):
+        self.watch_check()
+        return None
+
+    def _key_settings(self, event=None):
+        self.settings_dialog()
+        return None
 
     # ---- plugins tab
     PCOLS = (("have", "", 30), ("repo", "Repository", 270), ("stars", "Stars", 60),

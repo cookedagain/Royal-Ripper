@@ -266,6 +266,126 @@ def check_when_done_countdown():
 check("When the queue is done: the countdown arms and its Cancel stops it",
       check_when_done_countdown)
 
+
+def _keys_bound():
+    # 1.4.1 task 7: the six shortcuts are bound on the real window
+    seqs = ("<Control-v>", "<Control-Return>", "<Delete>",
+            "<Control-f>", "<F5>", "<Control-comma>")
+    missing = [k for k in seqs if not root.bind(k)]
+    if missing:
+        raise AssertionError("not bound: %s" % ", ".join(missing))
+    return "all six bound on the window"
+
+
+check("the keyboard shortcuts are bound on the window", _keys_bound)
+
+check("Help > Keyboard shortcuts opens",
+      open_and_close("shortcuts", app.shortcuts_dialog))
+
+
+def _delete_scopes():
+    # Delete keeps its normal text behaviour in every text box, does nothing
+    # while another list has the focus, and only removes rows from the queue list
+    called = []
+    saved_rm = app.remove_selected
+    app.remove_selected = lambda: called.append(1)
+    saved_fg = app.root.focus_get
+    try:
+        app.root.focus_get = lambda: app.urls    # the links box: Delete keeps editing
+        app._key_delete()
+        aside_text = not called
+        app.root.focus_get = lambda: app.h_tree  # the History list: not the queue's
+        app._key_delete()
+        aside_other = not called
+        app.root.focus_get = lambda: app.tree    # the queue list itself: it acts
+        app._key_delete()
+        acted = bool(called)
+        if not (aside_text and aside_other and acted):
+            raise AssertionError("text=%s other=%s acted=%s" % (aside_text, aside_other, acted))
+        return "links box and History keep their Delete; the queue list acts"
+    finally:
+        app.remove_selected = saved_rm
+        app.root.focus_get = saved_fg
+
+
+check("Delete only removes queue rows when the queue list has the focus", _delete_scopes)
+
+
+def _paste_scopes():
+    # Ctrl+V pastes into the links box only when no text box has the focus
+    pasted = []
+    saved_paste = app.paste
+    app.paste = lambda: pasted.append(1)
+    saved_fg = app.root.focus_get
+    try:
+        app.root.focus_get = lambda: app.urls    # the links box pastes for itself
+        app._key_paste()
+        aside = not pasted
+        app.root.focus_get = lambda: app.tree    # not a text box: the links box gets it
+        app._key_paste()
+        acted = bool(pasted)
+        if not (aside and acted):
+            raise AssertionError("aside=%s acted=%s" % (aside, acted))
+        return "steps aside in the links box, pastes elsewhere"
+    finally:
+        app.paste = saved_paste
+        app.root.focus_get = saved_fg
+
+
+check("Ctrl+V only pastes into the links box when no text box has the focus", _paste_scopes)
+
+
+def _delete_asks_first():
+    # a selected row marked Working: Delete asks, 'no' keeps everything, 'yes'
+    # removes the finished row and leaves the running one to finish
+    saved_soon = app._save_queue_soon
+    app._save_queue_soon = lambda: None
+    holder_saved = [(m, m.messagebox) for m in _holders("messagebox")]
+    asked, answer, made = [], [False], []
+    saved_fg = app.root.focus_get
+    app.root.focus_get = lambda: app.tree        # the queue list has the focus
+
+    class _AskMB:
+        @staticmethod
+        def askyesno(*a, **k):
+            asked.append(a)
+            return answer[0]
+        showinfo = staticmethod(lambda *a, **k: None)
+        showwarning = staticmethod(lambda *a, **k: None)
+        showerror = staticmethod(lambda *a, **k: None)
+        askokcancel = staticmethod(lambda *a, **k: None)
+
+    for m, _old in holder_saved:
+        m.messagebox = _AskMB
+    try:
+        i_run = app._enqueue("https://smoke.test/del-run", dict(app.opts()))
+        i_done = app._enqueue("https://smoke.test/del-done", dict(app.opts()))
+        made = [i_run, i_done]
+        app.items[i_run]["status"] = "Working"
+        app.items[i_done]["status"] = "Done"
+        app.tree.selection_set(i_run)
+        app.tree.selection_add(i_done)
+        app._key_delete()                        # the answer is no
+        kept = app.tree.exists(i_run) and app.tree.exists(i_done)
+        answer[0] = True
+        app._key_delete()                        # the answer is yes
+        gone = not app.tree.exists(i_done) and app.tree.exists(i_run)
+        if not (len(asked) == 2 and kept and gone):
+            raise AssertionError("asked=%d kept=%s gone=%s" % (len(asked), kept, gone))
+        return "asked each press; no keeps both, yes removes the finished row"
+    finally:
+        for m, old in holder_saved:
+            m.messagebox = old
+        for iid in made:
+            if app.tree.exists(iid):
+                app.tree.delete(iid)
+            app.items.pop(iid, None)
+        app.root.focus_get = saved_fg
+        app._save_queue_soon = saved_soon
+
+
+check("Delete asks before removing when a row is running", _delete_asks_first)
+
 check("every pop-up was recorded, none was a real dialog", lambda: (
     "pop-ups recorded: %s" % popped if popped else "none recorded"))
 check("no error or warning pop-ups during the smoke", lambda: (
