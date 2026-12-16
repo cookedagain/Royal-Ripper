@@ -1988,7 +1988,11 @@ class WatchAirTests(unittest.TestCase):
         three_at = src.index("eps = threenow_show_episodes(m.group(2), m.group(1), self.log)")
         self.assertTrue(three_at < hold_at < only_at < queue_at)  # hold first, then the
         # queue-only-new filter, then queue what's left
-        self.assertIn('" - next airs %s" % _pretty_day(ea["date"])', src)  # the watch tab shows the day
+        self.assertIn("watch_next_text(w, daily, age)", src)  # Next check column: the air day...
+        self.assertIn('"Next check"', src)
+        self.assertEqual(
+            ripper.library.watch_next_text({"expect_air": {"date": self.FUTURE}}, True, 0),
+            "When it airs, %s" % ripper.nz._pretty_day(self.FUTURE))  # ...says when it airs
 
 
 class _FakeTree:
@@ -2070,7 +2074,7 @@ class LeavingSoonTests(unittest.TestCase):
         app._summary = lambda: None
         app._sort_state = {}  # nothing sorted yet: the fills' re-sort is a no-op
         for m in ("_fill_history", "_fill_watch", "_fill_leaving", "_get_leaving",
-                  "_watch_leaving", "_finished_file", "_resort"):
+                  "_watch_leaving", "_finished_file", "_resort", "_watch_opts"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 
@@ -2257,7 +2261,8 @@ class LeavingSoonTests(unittest.TestCase):
                                  "expect_air": {"date": "2027-01-02"},
                                  "leaving": [{"aid": "x 1", "url": "u", "title": "E", "expires": now + 3600}]}])
         both._fill_watch()
-        self.assertEqual(both.w_tree.rows[0][1][3], "never - next airs Sat 02 Jan - 1 leaves soon")
+        self.assertEqual(both.w_tree.rows[0][1][3], "never - 1 leaves soon")   # badge stays on Last checked
+        self.assertEqual(both.w_tree.rows[0][1][5], "When it airs, Sat 02 Jan")  # ...the air day is Next check
 
     def test_the_badge_wording_pluralises(self):
         lb = ripper.library.leave_badge
@@ -2430,6 +2435,269 @@ class LeavingSoonTests(unittest.TestCase):
                               {"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "opts": po},
                               ("sbs.com.au", {"name": "SBS On Demand"}), None, self._st())
         self.assertEqual(calls, [("tv-series", "the-dry")])
+
+
+class WatchDetailsTests(unittest.TestCase):
+    """Watch list details (1.4.1 task 11): the tab's Last new episode and Next check
+    columns (last checked keeps its leaving-soon badge), and per-show overrides for
+    quality, save folder and file naming - blank or unrecognised = use the main
+    settings. Fakes only; the dialog itself is built by the GUI smoke."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="watchdetails-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _patch(self, name, value):
+        targets = _patch_owners(name)
+        saved = [(o, a, getattr(o, a)) for o, a in targets]
+        self.addCleanup(lambda: [setattr(o, a, v) for o, a, v in saved])
+        for o, a in targets:
+            setattr(o, a, value)
+
+    def _opts(self, **over):
+        o = {"outdir": "Z:\\main", "mode": "Video", "quality": "720p", "container": "mp4",
+             "audio_fmt": "mp3", "template": "Title", "compat": True, "subs": True,
+             "playlist": True, "meta": True, "thumb": False, "archive": False,
+             "cookies": "None", "extra": "", "items": "", "match": "", "rate": ""}
+        o.update(over)
+        return o
+
+    def _stamp(self, age):
+        self._patch("stamp_age", lambda path: age)
+
+    def _tab_app(self, watch=(), daily=True, age=float("inf")):
+        """Just enough of the App for the watch tab's fill, _watch_got and the
+        show-options save: a fake tree, a settings map, the injected watch store."""
+        logs = []
+        app = SimpleNamespace(watch=list(watch), logs=logs, log=logs.append, items={},
+                              v={"expiring_days": SimpleNamespace(get=lambda: "7"),
+                                 "watch_daily": SimpleNamespace(get=lambda: daily)},
+                              _sort_state={})
+        app.w_tree = _FakeTree()
+        app.saved_watch = []
+        self._stamp(age)
+        self._patch("save_watch", lambda items: app.saved_watch.append(json.loads(json.dumps(items))))
+        self._patch("archive_set", lambda: set())
+        for m in ("_fill_watch", "_fill_leaving", "_resort", "_watch_got",
+                  "_watch_save_options"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _queue_app(self, watch):
+        """Just enough for watch_check: the check queues through _enqueue."""
+        logs = []
+        app = SimpleNamespace(watch=list(watch), logs=logs, log=logs.append, items={}, queued=[],
+                              running=True, opts=lambda: self._opts())
+        app._enqueue = lambda url, o, label=None, extra=None, probe=True: app.queued.append(
+            (url, dict(o, _probe=probe)))
+        self._patch("save_watch", lambda items: None)
+        self._patch("write_stamp", lambda path: None)
+        app._fill_watch = lambda: None
+        app._summary = lambda: None
+        app._on_tab_seen_queue = lambda: None
+        app.start = lambda: None
+        for m in ("watch_check", "_watch_opts"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def _leaving_app(self, watch):
+        """Just enough for Get them now: the list fills and the check queues."""
+        logs = []
+        app = SimpleNamespace(watch=list(watch), logs=logs, log=logs.append, items={}, queued=[],
+                              v={"expiring_days": SimpleNamespace(get=lambda: "7")},
+                              opts=lambda: self._opts(), l_count=_Recorder(), _sort_state={})
+        app.l_tree = _FakeTree()
+        app.l_get = SimpleNamespace(state=lambda states: None)
+        app._enqueue = lambda url, o, label=None, extra=None: app.queued.append((url, dict(o)))
+        app._summary = lambda: None
+        self._patch("save_watch", lambda items: None)
+        self._patch("archive_set", lambda: set())
+        for m in ("_fill_leaving", "_get_leaving", "_watch_opts", "_resort"):
+            setattr(app, m, getattr(rr.App, m).__get__(app))
+        return app
+
+    def test_watch_next_text_reads_plainly(self):
+        f = ripper.library.watch_next_text
+        gap = ripper.library.WATCH_DAILY_GAP
+        self.assertEqual(gap, 20 * 3600)
+        plain = {"url": "u", "name": "N", "last": "never", "got": 0}
+        self.assertEqual(f(plain, False, 0), "Only when I check")
+        self.assertEqual(f(plain, True, float("inf")), "On the next start")
+        self.assertEqual(f(plain, True, None), "On the next start")
+        self.assertEqual(f(plain, True, 5 * 3600), "In about 15 h")
+        self.assertEqual(f(plain, True, 19.5 * 3600), "In about 1 h")   # never "0 h"
+        self.assertEqual(f(plain, True, gap), "Due now")
+        self.assertEqual(f(plain, True, gap + 3600), "Due now")
+        airing = dict(plain, expect_air={"date": "2027-01-02", "ep": "x"})
+        self.assertEqual(f(airing, False, 0), "When it airs, Sat 02 Jan")  # the air day wins
+        self.assertEqual(f(airing, True, 5 * 3600), "When it airs, Sat 02 Jan")
+        self.assertEqual(f(airing, True, gap), "When it airs, Sat 02 Jan")
+        self.assertEqual(f(dict(plain, expect_air={"ep": "x"}), True, 5 * 3600), "In about 15 h")
+        self.assertEqual(f({"url": "u", "expect_air": {"date": "not a day"}}, True, 0),
+                         "When it airs, not a day")  # a raw date is shown as it is
+
+    def test_the_watch_tab_lists_last_found_and_next_check(self):
+        now = time.time()
+        w = [{"url": "https://s/a", "name": "A", "match": "S1", "last": "2026-12-10 09:00", "got": 3,
+              "found": "2026-12-16 21:15"},
+             {"url": "https://s/b", "name": "B", "last": "never", "got": 0},
+             {"url": "https://s/c", "name": "C", "last": "never", "got": 0,
+              "expect_air": {"date": "2027-01-02"},
+              "leaving": [{"aid": "x 1", "url": "u", "title": "E", "expires": now + 3600}]}]
+        app = self._tab_app(watch=w, daily=True, age=5 * 3600)
+        app._fill_watch()
+        a, b, c = [r[1] for r in app.w_tree.rows]
+        self.assertEqual([len(r) for r in (a, b, c)], [7, 7, 7])  # the two new columns ride along
+        self.assertEqual(a[:6], ("A", "https://s/a", "S1", "2026-12-10 09:00", "2026-12-16 21:15",
+                                 "In about 15 h"))
+        self.assertEqual(a[6], 3)
+        self.assertEqual(b[3], "never")
+        self.assertEqual(b[4], "never")                  # never found a new episode yet
+        self.assertEqual(b[5], "In about 15 h")
+        self.assertEqual(c[3], "never - 1 leaves soon")  # the leaving badge stays on Last checked
+        self.assertEqual(c[4], "never")
+        self.assertEqual(c[5], "When it airs, Sat 02 Jan")
+        off = self._tab_app(watch=w, daily=False, age=5 * 3600)
+        off._fill_watch()
+        self.assertEqual(off.w_tree.rows[1][1][5], "Only when I check")
+        self.assertEqual(off.w_tree.rows[2][1][5], "When it airs, Sat 02 Jan")  # an air day still checked
+        fresh = self._tab_app(watch=w, daily=True, age=float("inf"))
+        fresh._fill_watch()
+        self.assertEqual(fresh.w_tree.rows[1][1][5], "On the next start")
+        due = self._tab_app(watch=w, daily=True, age=ripper.library.WATCH_DAILY_GAP + 60)
+        due._fill_watch()
+        self.assertEqual(due.w_tree.rows[1][1][5], "Due now")
+        bare = self._tab_app(watch=w)                    # a fake without watch_daily: same as on
+        del bare.v["watch_daily"]
+        bare._fill_watch()
+        self.assertEqual(bare.w_tree.rows[1][1][5], "On the next start")
+
+    def test_a_new_episode_records_when_it_was_found(self):
+        w = [{"url": "https://s/a", "name": "A", "last": "never", "got": 0}]
+        app = self._tab_app(watch=w)
+        app._watch_got("A", 2)
+        found = app.watch[0]["found"]
+        self.assertRegex(found, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(app.watch[0]["got"], 2)
+        self.assertEqual(app.saved_watch[-1][0]["found"], found)
+        self.assertEqual(app.w_tree.rows[0][1][4], found)   # the column shows it
+        app._watch_got("Other", 1)                          # an unknown show changes nothing here
+        self.assertEqual(app.watch[0]["got"], 2)
+        self.assertEqual(app.watch[0]["found"], found)
+
+    def test_a_shows_own_options_fill_in_where_set(self):
+        app = SimpleNamespace(opts=lambda: self._opts())
+        app._watch_opts = getattr(rr.App, "_watch_opts").__get__(app)
+        base = {"url": "https://s/a", "name": "A", "match": "S1"}
+        o = app._watch_opts(base)
+        self.assertEqual((o["quality"], o["outdir"], o["template"]), ("720p", "Z:\\main", "Title"))
+        self.assertEqual((o["watch"], o["match"], o["archive"], o["playlist"]), ("A", "S1", True, True))
+        self.assertEqual(o["mode"], "Video")             # the rest is the main settings
+        own = dict(base, quality="1080p", outdir=" Z:\\own ", template=ripper.paths.SHOW_SEASON)
+        o = app._watch_opts(own)
+        self.assertEqual((o["quality"], o["outdir"], o["template"]),
+                         ("1080p", "Z:\\own", ripper.paths.SHOW_SEASON))
+        self.assertEqual(o["container"], "mp4")
+        junk = dict(base, quality="Ultra 8K", outdir="   ", template="Nonsense")
+        o = app._watch_opts(junk)                        # junk or blank = the main settings
+        self.assertEqual((o["quality"], o["outdir"], o["template"]), ("720p", "Z:\\main", "Title"))
+
+    def test_a_watch_check_queues_with_the_shows_own_options(self):
+        w = [{"url": "https://www.tvnz.co.nz/shows/x", "name": "X", "match": "S1",
+              "last": "never", "got": 0, "quality": "1080p", "outdir": "Z:\\own",
+              "template": ripper.paths.SHOW_SEASON}]
+        app = self._queue_app(w)
+        app.watch_check()
+        self.assertEqual(len(app.queued), 1)
+        url, o = app.queued[0]
+        self.assertEqual(url, "https://www.tvnz.co.nz/shows/x")
+        self.assertEqual((o["quality"], o["outdir"], o["template"]),
+                         ("1080p", "Z:\\own", ripper.paths.SHOW_SEASON))
+        self.assertEqual((o["watch"], o["match"], o["archive"], o["playlist"]), ("X", "S1", True, True))
+        self.assertNotEqual(app.watch[0]["last"], "never")   # stamped with the check time
+        main = self._queue_app([{"url": "https://www.tvnz.co.nz/shows/y", "name": "Y",
+                                 "last": "never", "got": 0}])
+        main.watch_check()
+        mo = main.queued[0][1]
+        self.assertEqual((mo["quality"], mo["outdir"], mo["template"]), ("720p", "Z:\\main", "Title"))
+
+    def test_get_them_now_uses_the_shows_own_options(self):
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/x", "name": "X", "match": "S1 ",
+              "last": "never", "got": 0, "quality": "480p", "outdir": "Z:\\own",
+              "template": ripper.paths.SHOW_SEASON,
+              "leaving": [{"aid": "sbs 111", "url": "https://www.sbs.com.au/ondemand/video/111",
+                           "title": "S1 E1", "expires": time.time() + 3600}]}]
+        app = self._leaving_app(w)
+        app._fill_leaving()
+        app._get_leaving()
+        self.assertEqual(len(app.queued), 1)
+        _url, o = app.queued[0]
+        self.assertEqual((o["quality"], o["outdir"], o["template"]),
+                         ("480p", "Z:\\own", ripper.paths.SHOW_SEASON))
+        self.assertEqual((o["watch"], o["match"]), ("X", "S1 "))
+        self.assertTrue(o["archive"] and o["playlist"])
+
+    def test_saving_show_options_stores_overrides_and_blanks_fall_back(self):
+        w = [{"url": "https://s/a", "name": "A", "last": "never", "got": 0}]
+        app = self._tab_app(watch=w)
+        app._watch_save_options(0, "1080p", "  Z:\\own  ", ripper.paths.SHOW_SEASON)
+        e = app.watch[0]
+        self.assertEqual((e["quality"], e["outdir"], e["template"]),
+                         ("1080p", "Z:\\own", ripper.paths.SHOW_SEASON))
+        self.assertEqual(app.saved_watch[-1][0]["quality"], "1080p")
+        self.assertEqual(app.logs[-1], "Watch list: saved options for A.")
+        self.assertEqual(app.w_tree.rows[0][1][0], "A")     # the tab redrew
+        app._watch_save_options(0, "", "   ", "")           # all back on the main settings
+        self.assertEqual([k for k in ("quality", "outdir", "template") if k in e], [])
+        self.assertEqual(len(app.saved_watch), 2)
+        app._watch_save_options(0, "Nonsense", "", "nope")  # junk counts as blank
+        self.assertEqual([k for k in ("quality", "outdir", "template") if k in e], [])
+        app._watch_save_options(9, "1080p", "Z:\\x", "Title")  # no such row: nothing happens
+        self.assertEqual(len(app.saved_watch), 3)
+
+    def test_show_options_needs_a_selected_row(self):
+        seen = []
+        mod = ripper.gui.library
+        self.addCleanup(setattr, mod.messagebox, "showinfo", mod.messagebox.showinfo)
+        mod.messagebox.showinfo = lambda *a, **k: seen.append(a)
+        app = SimpleNamespace(w_tree=_FakeTree(), watch=[{"url": "https://s/a", "name": "A"}])
+        app.watch_options_dialog = getattr(rr.App, "watch_options_dialog").__get__(app)
+        app.watch_options_dialog()                    # nothing selected: says so, no window
+        self.assertEqual(seen[-1][1], "Select a show in the watch list first.")
+        app.watch_options_dialog("99")                # a row that isn't there: quietly nothing
+        self.assertEqual(len(seen), 1)
+
+    def test_the_overrides_survive_the_watch_file(self):
+        p = os.path.join(self.tmp, "watch.json")
+        self._patch("WATCH_FILE", p)
+        old = [{"url": "https://s/a", "name": "A", "last": "never", "got": 0},
+               {"url": "https://s/b", "name": "B", "last": "never", "got": 0,
+                "quality": "1080p", "outdir": "Z:\\own", "template": ripper.paths.SHOW_SEASON}]
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        got = ripper.library.load_watch()
+        self.assertEqual(got, old)                    # a pre-1.4.1 entry loads as it was
+        got[0]["found"] = "2026-12-17 08:00"
+        ripper.library.save_watch(got)
+        again = ripper.library.load_watch()
+        self.assertEqual(again[0]["found"], "2026-12-17 08:00")
+        self.assertEqual((again[1]["quality"], again[1]["outdir"], again[1]["template"]),
+                         ("1080p", "Z:\\own", ripper.paths.SHOW_SEASON))
+
+    def test_the_wiring_carries_the_details(self):
+        import inspect
+        tab = inspect.getsource(rr.App._build_watch_tab)
+        self.assertIn('("found", "Last new episode", 120)', tab)
+        self.assertIn('("next", "Next check", 155)', tab)
+        self.assertIn('"Show options ..."', tab)
+        self.assertIn("command=self.watch_options_dialog", tab)
+        self.assertIn('self.w_tree.bind("<Double-1>", self._watch_dblclick)', tab)
+        self.assertIn('"Show options - %s"', inspect.getsource(rr.App.watch_options_dialog))
+        self.assertIn("self._watch_opts(w)", inspect.getsource(rr.App.watch_check))
+        self.assertIn("self._watch_opts(w)", inspect.getsource(rr.App._get_leaving))
+        self.assertIn('w["found"] = time.strftime', inspect.getsource(rr.App._watch_got))
+        self.assertIn("WATCH_DAILY_GAP", inspect.getsource(rr.App._auto_watch))
+        self.assertIn("watch_next_text(w, daily, age)", inspect.getsource(rr.App._fill_watch))
 
 
 class RunRecipeCharacterisationTests(unittest.TestCase):
@@ -3311,7 +3579,7 @@ class SizeColumnTests(unittest.TestCase):
         for m in ("_enqueue", "_size_soon", "_size_key", "_size_site", "_site_downloading",
                   "_size_worker", "_size_pace", "_size_one", "_apply_size", "_queued_bytes",
                   "_start_disk_log", "_summary", "_requeue_row", "_on_tab_seen_queue",
-                  "ui", "bg"):
+                  "_watch_opts", "ui", "bg"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         app.ui = lambda fn: fn()          # the pump, run inline: deterministic
         app._workers = []

@@ -21,7 +21,7 @@ from ripper.sites import (BROWSER_UA, IVIEW_LIST, IVIEW_SHOW, NINENOW_SHOW,
                           iview_show_episodes, iview_shows, ninenow_episodes,
                           sbs_episodes, sevenplus_episodes, ten_season_episodes,
                           ten_show_seasons, ten_show_slug)
-from ripper.nz import THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
+from ripper.nz import THREENOW_SHOW, TVNZ_SHOW, _pretty_day, threenow_show_episodes, tvnz_show_episodes
 from ripper.plugins import plugin_args
 
 def archive_id(info):
@@ -280,6 +280,27 @@ def leave_badge(count):
     if count <= 0:
         return ""
     return " - %d %s soon" % (count, "leaves" if count == 1 else "leave")
+
+
+WATCH_DAILY_GAP = 20 * 3600  # the daily watch check is due once this long has passed since the last one
+
+
+def watch_next_text(w, daily, age):
+    """The Watch list's Next check column (1.4.1 task 11): when the show will next be
+    looked at by itself. A waited-for premiere's air day wins (the check runs once it
+    has aired); otherwise the daily check's next due time - |age| is the seconds since
+    the last check, inf when it never ran - or that only the buttons check it."""
+    ea = w.get("expect_air") or {}
+    if ea.get("date"):
+        return "When it airs, %s" % _pretty_day(ea["date"])
+    if not daily:
+        return "Only when I check"
+    if not isinstance(age, (int, float)) or age == float("inf"):
+        return "On the next start"
+    left = WATCH_DAILY_GAP - age
+    if left <= 0:
+        return "Due now"
+    return "In about %d h" % max(1, int(round(left / 3600.0)))
 
 
 def archive_set():

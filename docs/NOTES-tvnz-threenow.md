@@ -3108,3 +3108,62 @@ its site downloads / other sites don't hold it up / Recording counts, the
 per-site lock held around the lookup, watch_check doesn't look up and schedules
 when seen, tab-seen fill and no duplicates, source wiring checks for the tab
 hook, probe=False, login_site/_size_site_locks and the Settings checkbox).
+
+
+## 2026-12-17 - 1.4.1 task 11: watch list details
+
+- Watch tab columns (in _build_watch_tab): name, url, match, last (Last checked, 130),
+  found (Last new episode, 120), next (Next check, 155), got (Episodes got, 80) -
+  widths fit the 1100 design window; the saved layout widths for the old columns still
+  restore and the two new columns keep their defaults.
+- Last checked keeps the leaving-soon badge (leave_badge(count)) exactly as before.
+  The "next airs <day>" note moved off it into the Next check column.
+- Last new episode: _watch_got (called when a watch-queued download finishes with
+  new files) now records w["found"] = time.strftime("%Y-%m-%d %H:%M") when n > 0;
+  the column shows that stamp or "never". Old entries simply read "never".
+- Next check: pure helper watch_next_text(w, daily, age) in ripper/library.py, with
+  WATCH_DAILY_GAP = 20 * 3600 now the single source for the daily gap (_auto_watch
+  uses it too, same 20 h engine). Rules: a waited-for premiere's air day wins ->
+  "When it airs, Sat 02 Jan" (_pretty_day, raw date when junk - the check runs once
+  it has aired, daily setting or not); otherwise daily off -> "Only when I check";
+  daily on with no stamp yet -> "On the next start"; stamp older than the gap ->
+  "Due now"; else "In about N h" (N >= 1, rounded). _fill_watch reads
+  stamp_age(LAST_WATCH_FILE) once per fill; fake apps without watch_daily default on.
+- Per-show overrides live in watch.json on the entry as optional keys quality,
+  outdir, template (no new settings; missing keys = use main, so a pre-1.4.1 watch
+  file needs no migration). _watch_opts(w) builds a watch row's options: the main
+  opts() plus archive/playlist/watch/match as before, with quality/template/outdir
+  replaced only when set to a valid value (QUALITIES / TEMPLATES keys / a non-blank
+  folder after strip). Used by watch_check and _get_leaving (Get them now); _expand
+  already inherits the parent row's opts, so expanded episodes keep them.
+- UI: watch tab gains a "Show options ..." button and double-click on a row
+  (_watch_dblclick -> identify_row). watch_options_dialog(row=None): row defaults to
+  the selected tree row (none selected -> the usual "Select a show in the watch
+  list first." box); non-modal Toplevel "Show options - <name>" with Quality and
+  File naming readonly comboboxes ("Use the main setting" + the main choices) and a
+  Save folder entry + Browse ... (filedialog.askdirectory) with a grey "Blank = the
+  main save folder" line; Save calls _watch_save_options(row, quality, outdir,
+  template) which stores only valid non-blank values, drops the keys when blank,
+  save_watch, _fill_watch and logs "Watch list: saved options for <name>."; Cancel /
+  Escape closes, Return saves. The dialog maps "Use the main setting" to blank.
+- watch tab intro text now mentions a show's own options.
+
+Tests: WatchDetailsTests (10, fakes only) - watch_next_text wording incl. air day
+winning, rounding and raw dates; the tab's 7 values (found/never, next texts for
+daily on/off/no-stamp/due, leaving badge stays on Last checked, air day in Next
+check); _watch_got records "found" and saves; _watch_opts valid/blank/junk overrides;
+watch_check and _get_leaving queue with the show's own options; _watch_save_options
+stores, trims, drops on blank/junk and ignores a bad row; selecting nothing shows
+the message and no window; overrides/found round-trip watch.json (old entries load
+unchanged); source wiring checks. Updated the two tests that pinned the old wording
+(LeavingSoonTests row test now asserts the badge on Last checked and the air day in
+Next check; WatchAirTests checks watch_next_text) and added _watch_opts to the
+LeavingSoonTests fake bindings (SizeColumnTests' fake, which calls watch_check,
+gained the _watch_opts binding too in the post-gate rerun). Smoke: checks the new headings/column tuple and opens
+the Show options dialog for a temporary in-memory entry (watch list restored, nothing
+saved).
+
+Gates: 707 tests OK on 3.14.6 and 3.12.10 (~213 s each; the 10 new WatchDetailsTests
+included), pyflakes clean on both Pythons for every touched file, kwarg sweep OK (65),
+GUI smoke == all good with zero TclError/Traceback lines and the new Watch tab checks
+passing.

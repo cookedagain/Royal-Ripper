@@ -147,6 +147,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   password (10) are never looked up - they read "?" - and a watch-list check adds its
   rows without looking anything up until you open the queue tab. "Estimate download
   sizes" in Settings > General turns it off for slow connections or touchy accounts.
+- **Watch list details.** The Watch list tab now shows each show's Last new episode
+  (when an episode last turned up) and Next check (when its waited-for episode airs,
+  or when the daily check is next due), and each show can have its own quality, save
+  folder and file naming - select a row and press "Show options ..." (or double-click
+  it). Anything left on the main setting follows the Downloads tab, and the leaving-soon
+  badge stays on the Last checked column.
 
 ## New in 1.4.0
 

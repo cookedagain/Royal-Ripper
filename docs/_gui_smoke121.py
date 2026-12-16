@@ -93,6 +93,13 @@ check("the Watch tab carries the leaving-soon list", lambda: (
         [app.l_tree.heading(c, "text") for c in ("show", "episode", "service", "leaves")],
         app.l_get.state(), app.l_count.get())))
 
+check("the Watch tab lists last new episode and next check", lambda: (
+    app.w_tree.heading("found", "text") == "Last new episode" and
+    app.w_tree.heading("next", "text") == "Next check" and
+    tuple(app.w_tree["columns"]) == ("name", "url", "match", "last", "found", "next", "got") or
+    "the watch list's columns look wrong: %r %r" % (
+        [app.w_tree.heading(c, "text") for c in app.w_tree["columns"]], app.w_tree["columns"])))
+
 
 def open_and_close(name, fn):
     def run():
@@ -142,6 +149,21 @@ check("Per-site proxies dialog opens", open_and_close("proxies", app.proxies_dia
 check("Sign-in dialog opens", open_and_close("signin", app.signin_dialog))
 check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
 check("Settings dialog opens", open_and_close("settings", app.settings_dialog))
+
+
+def _watch_options_smoke():
+    # 1.4.1 task 11: the Show options dialog builds for a watch entry (in memory only -
+    # the real watch list is put straight back and nothing is saved)
+    saved = list(app.watch)
+    app.watch = saved + [{"url": "https://smoke.test/show", "name": "Smoke Show", "last": "never",
+                          "got": 0, "quality": "1080p", "outdir": "Z:\\smoke", "template": "Title"}]
+    try:
+        return open_and_close("watchopts", lambda: app.watch_options_dialog(len(saved)))()
+    finally:
+        app.watch = saved
+
+
+check("Show options dialog opens", _watch_options_smoke)
 check("Find missing episodes dialog opens", open_and_close("gaps", app.gaps_clicked))
 
 _WARN = "Your files and the site number episodes differently - check before adding"

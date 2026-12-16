@@ -5,16 +5,16 @@ import subprocess
 import time
 import tkinter as tk
 from royalripper import refresh_banked_keys
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 from ripper.checkup import show_in_folder
-from ripper.library import (archive_set, expiring_soon, in_archive, leave_badge, leave_text,
-                            save_watch, service_label, stamp_age, write_stamp)
+from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, in_archive, leave_badge, leave_text,
+                            save_watch, service_label, stamp_age, watch_next_text, write_stamp)
 from ripper.net import tls_args
-from ripper.nz import (_pretty_day, air_due, expect_air_note, hold_future_episodes,
+from ripper.nz import (air_due, expect_air_note, hold_future_episodes,
                        threenow_air_dates)
 from ripper.paths import (APP_NAME, ARCHIVE_FILE, BASE_DIR, HISTORY_FILE,
-                          LAST_WATCH_FILE, NO_WINDOW, split_extra)
+                          LAST_WATCH_FILE, NO_WINDOW, QUALITIES, TEMPLATES, split_extra)
 from ripper.plugins import plugin_args
 from ripper.sites import find_feed, is_audio_page, ten_show_seasons, ten_show_slug
 from ripper.tools import open_path, tool_path
@@ -110,7 +110,8 @@ class LibraryMixin:
         self.tabs.add(page, text="  Watch list  ")
         ttk.Label(page, wraplength=940, justify="left", text=(
             "Shows here are checked for new episodes, which are downloaded with the options on the "
-            "Downloads tab. Only episodes that aren't in archive.txt are fetched.")).pack(anchor="w", padx=8, pady=(8, 2))
+            "Downloads tab - or a show's own quality, save folder and file naming (Show options ...). "
+            "Only episodes that aren't in archive.txt are fetched.")).pack(anchor="w", padx=8, pady=(8, 2))
         add = ttk.LabelFrame(page, text="Add a show, season, channel or podcast")
         add.pack(fill="x", padx=8, pady=4)
         self.w_url, self.w_name, self.w_match = tk.StringVar(), tk.StringVar(), tk.StringVar()
@@ -128,12 +129,15 @@ class LibraryMixin:
                         variable=self.w_skip).pack(side="left", padx=12)
         ttk.Button(r, text="Add to watch list", command=self.watch_add).pack(side="right")
         f = ttk.Frame(page); f.pack(fill="both", expand=True, padx=8, pady=4)
-        self.w_tree = ttk.Treeview(f, columns=("name", "url", "match", "last", "got"), show="headings")
-        for cid, text, w in (("name", "Name", 200), ("url", "Link", 360), ("match", "Titles containing", 120),
-                             ("last", "Last checked", 120), ("got", "Episodes got", 90)):
+        self.w_tree = ttk.Treeview(f, columns=("name", "url", "match", "last", "found", "next", "got"),
+                                   show="headings")
+        for cid, text, w in (("name", "Name", 170), ("url", "Link", 290), ("match", "Titles containing", 105),
+                             ("last", "Last checked", 130), ("found", "Last new episode", 120),
+                             ("next", "Next check", 155), ("got", "Episodes got", 80)):
             self.w_tree.heading(cid, text=text)
             self.w_tree.column(cid, width=w, anchor="w", stretch=cid == "url")
         self.w_tree.pack(fill="both", expand=True)
+        self.w_tree.bind("<Double-1>", self._watch_dblclick)
         lv = ttk.LabelFrame(f, text="Leaving soon")
         lv.pack(fill="x", pady=(8, 0))
         self.l_tree = ttk.Treeview(lv, columns=("show", "episode", "service", "leaves"),
@@ -153,6 +157,7 @@ class LibraryMixin:
         ttk.Button(b, text="Check all now", command=lambda: self.watch_check()).pack(side="left")
         ttk.Button(b, text="Check selected", command=lambda: self.watch_check(self.w_tree.selection())).pack(side="left", padx=6)
         ttk.Button(b, text="Remove selected", command=self.watch_remove).pack(side="left")
+        ttk.Button(b, text="Show options ...", command=self.watch_options_dialog).pack(side="left", padx=6)
         ttk.Checkbutton(b, text="Check once a day by itself", variable=self.v["watch_daily"],
                         command=self.save_settings).pack(side="left", padx=12)
         self.w_status = tk.StringVar()
@@ -161,18 +166,18 @@ class LibraryMixin:
 
     def _fill_watch(self):
         days = self.v["expiring_days"].get()
+        daily = bool(self.v["watch_daily"].get()) if "watch_daily" in self.v else True
+        age = stamp_age(LAST_WATCH_FILE)  # inf when the daily check never ran
         got = archive_set()
         self.w_tree.delete(*self.w_tree.get_children())
         for n, w in enumerate(self.watch):
             last = w.get("last", "never")
-            ea = w.get("expect_air") or {}
-            if ea.get("date"):  # the premiere the watch list is waiting for
-                last += " - next airs %s" % _pretty_day(ea["date"])
             leaving = [r for r in expiring_soon(w.get("leaving") or [], days)
                        if r.get("aid") not in got]  # its episodes still to grab
             last += leave_badge(len(leaving))
-            self.w_tree.insert("", "end", iid=str(n), values=(w.get("name", ""), w["url"], w.get("match", ""),
-                                                              last, w.get("got", 0)))
+            self.w_tree.insert("", "end", iid=str(n), values=(
+                w.get("name", ""), w["url"], w.get("match", ""), last,
+                w.get("found") or "never", watch_next_text(w, daily, age), w.get("got", 0)))
         self._resort("watch")
         self._fill_leaving()
 
@@ -213,9 +218,9 @@ class LibraryMixin:
             if in_archive(r.get("aid")) or r["url"] in known:
                 continue  # already downloaded, or already waiting in the queue
             w = next((x for x in self.watch if (x.get("name") or x["url"]) == name), None)
-            self._enqueue(r["url"], dict(self.opts(), archive=True, playlist=True, watch=name,
-                                         match=(w or {}).get("match", "")),
-                          label="Watch: " + name[:30])
+            o = self._watch_opts(w) if w else dict(self.opts(), archive=True, playlist=True,
+                                                   watch=name, match="")
+            self._enqueue(r["url"], o, label="Watch: " + name[:30])
             queued += 1
         if queued:
             self.log("Get them now: queued %d episode(s) the site drops soon." % queued)
@@ -322,8 +327,7 @@ class LibraryMixin:
         for w in todo:
             if w["url"] in known:
                 continue
-            o = dict(self.opts(), archive=True, playlist=True, watch=w.get("name") or w["url"],
-                     match=w.get("match", ""))
+            o = self._watch_opts(w)
             self._enqueue(w["url"], o, label="Watch: " + (w.get("name") or "")[:30], probe=False)
             w["last"] = time.strftime("%Y-%m-%d %H:%M")
         save_watch(self.watch)
@@ -341,7 +345,7 @@ class LibraryMixin:
             # whose air day has arrived gets its catch-up check on next start
             if self.watch and tool_path("yt-dlp") and not self.busy_tools and (
                     air_due(self.watch) or (self.v["watch_daily"].get()
-                                            and stamp_age(LAST_WATCH_FILE) > 20 * 3600)):
+                                            and stamp_age(LAST_WATCH_FILE) > WATCH_DAILY_GAP)):
                 self.watch_check(auto=True)
         finally:
             self.root.after(3600 * 1000, self._auto_watch)
@@ -366,6 +370,8 @@ class LibraryMixin:
         for w in self.watch:
             if (w.get("name") or w["url"]) == name:
                 w["got"] = int(w.get("got", 0)) + n
+                if n:  # a new episode landed: remember when the last one was found (task 11)
+                    w["found"] = time.strftime("%Y-%m-%d %H:%M")
         save_watch(self.watch)
         self._fill_watch()
 
@@ -401,5 +407,111 @@ class LibraryMixin:
         note = expect_air_note(held)
         self.log("Watch list: %s" % note)
         return keep, note
+
+    # ---- per-show options (1.4.1 task 11)
+    def _watch_opts(self, w):
+        """The options a watch entry's downloads run with: the main options, with the
+        show's own quality, save folder and file naming filled in where set. A blank
+        or unrecognised override falls back to the main setting."""
+        o = dict(self.opts(), archive=True, playlist=True,
+                 watch=w.get("name") or w["url"], match=w.get("match", ""))
+        if w.get("quality") in QUALITIES:
+            o["quality"] = w["quality"]
+        if w.get("template") in TEMPLATES:
+            o["template"] = w["template"]
+        folder = (w.get("outdir") or "").strip()
+        if folder:
+            o["outdir"] = folder
+        return o
+
+    def _watch_save_options(self, row, quality, outdir, template):
+        """Store one watch entry's own options. Blank or unrecognised values mean the
+        main setting: the key is dropped. Saves the watch list and redraws the tab."""
+        if not (0 <= int(row) < len(self.watch)):
+            return
+        w = self.watch[int(row)]
+        for key, val, ok in (("quality", (quality or "").strip(), QUALITIES),
+                             ("template", (template or "").strip(), TEMPLATES)):
+            if val in ok:
+                w[key] = val
+            else:
+                w.pop(key, None)
+        folder = (outdir or "").strip()
+        if folder:
+            w["outdir"] = folder
+        else:
+            w.pop("outdir", None)
+        save_watch(self.watch)
+        self._fill_watch()
+        self.log("Watch list: saved options for %s." % (w.get("name") or w["url"]))
+
+    def _watch_dblclick(self, event):
+        """Double-clicking a watch row opens its show options."""
+        try:
+            row = self.w_tree.identify_row(event.y)
+        except Exception:
+            return
+        if row not in (None, ""):
+            self.watch_options_dialog(row)
+
+    def watch_options_dialog(self, row=None):
+        """Show options: one watched show's own quality, save folder and file naming
+        (blank = the main settings). Opened by the Watch list tab's Show options ...
+        button (the selected row) or by double-clicking a row."""
+        if row is None:
+            sel = self.w_tree.selection()
+            if not sel:
+                return messagebox.showinfo(APP_NAME, "Select a show in the watch list first.")
+            row = sel[0]
+        try:
+            row = int(row)
+        except (TypeError, ValueError):
+            return
+        if not (0 <= row < len(self.watch)):
+            return
+        w = self.watch[row]
+        name = w.get("name") or w["url"]
+        main = "Use the main setting"
+        win = tk.Toplevel(self.root)
+        win.title("Show options - %s" % name)
+        win.transient(self.root)
+        win.resizable(False, False)
+        ttk.Label(win, wraplength=520, justify="left", text=(
+            "These apply when %s's episodes are downloaded from the watch list. Anything left "
+            "blank or on the main setting uses the Downloads tab's options." % name)
+            ).grid(row=0, column=0, columnspan=3, padx=12, pady=(12, 8), sticky="w")
+        qual = tk.StringVar(value=w.get("quality") if w.get("quality") in QUALITIES else main)
+        templ = tk.StringVar(value=w.get("template") if w.get("template") in TEMPLATES else main)
+        folder = tk.StringVar(value=w.get("outdir") or "")
+        ttk.Label(win, text="Quality").grid(row=1, column=0, padx=(12, 6), pady=4, sticky="w")
+        ttk.Combobox(win, textvariable=qual, values=[main] + list(QUALITIES), state="readonly",
+                     width=30).grid(row=1, column=1, columnspan=2, padx=(0, 12), pady=4, sticky="w")
+        ttk.Label(win, text="File naming").grid(row=2, column=0, padx=(12, 6), pady=4, sticky="w")
+        ttk.Combobox(win, textvariable=templ, values=[main] + list(TEMPLATES), state="readonly",
+                     width=52).grid(row=2, column=1, columnspan=2, padx=(0, 12), pady=4, sticky="w")
+        ttk.Label(win, text="Save folder").grid(row=3, column=0, padx=(12, 6), pady=4, sticky="w")
+        ttk.Entry(win, textvariable=folder, width=44).grid(row=3, column=1, padx=(0, 6), pady=4, sticky="we")
+
+        def pick():
+            d = filedialog.askdirectory(parent=win,
+                                        initialdir=folder.get() or self.opts().get("outdir") or BASE_DIR)
+            if d:
+                folder.set(d)
+
+        ttk.Button(win, text="Browse ...", command=pick).grid(row=3, column=2, padx=(0, 12), pady=4)
+        ttk.Label(win, foreground="#888", text="Blank = the main save folder").grid(
+            row=4, column=1, sticky="w", padx=(2, 0))
+
+        def save():
+            self._watch_save_options(row, "" if qual.get() == main else qual.get(),
+                                     folder.get(), "" if templ.get() == main else templ.get())
+            win.destroy()
+
+        b = ttk.Frame(win)
+        b.grid(row=5, column=0, columnspan=3, pady=12)
+        ttk.Button(b, text="Save", command=save).pack(side="left", padx=4)
+        ttk.Button(b, text="Cancel", command=win.destroy).pack(side="left", padx=4)
+        win.bind("<Return>", lambda ev: save())
+        win.bind("<Escape>", lambda ev: win.destroy())
 
     # ---- settings window
