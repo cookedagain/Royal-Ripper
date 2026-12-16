@@ -9,6 +9,7 @@
 - Task 5 Start later / when done - DONE 50f5a4bc
 - Task 6 Option presets - DONE 1f776e37
 - Task 7 Keyboard shortcuts - DONE 94df9996
+- Task 8 Remember the layout - DONE f16341ce
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -35,7 +36,7 @@
 - Keep the existing Ctrl+Up/Ctrl+Down row moves from Task 4.
 - Help > Keyboard shortcuts lists them all. Tests for the bindings.
 
-## Task 8 - Remember the layout
+## Task 8 - Remember the layout (DONE f16341ce)
 - Save and restore window size/position (clamped back on-screen if a monitor is gone - the app
   runs on many PCs from a USB stick), column widths, sort column/direction per table, and the
   last open tab. Tests, including the off-screen clamp.
