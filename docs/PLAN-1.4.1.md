@@ -11,6 +11,7 @@
 - Task 7 Keyboard shortcuts - DONE 94df9996
 - Task 8 Remember the layout - DONE f16341ce
 - Task 9 Link on the clipboard (opt-in) - DONE b3260b65
+- Task 10 Size before downloading - DONE 4a147f73
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -48,7 +49,7 @@
   bar "Add this link? <short link> [Add] [Pick episodes] [x]". Never auto-add.
 - Never log or store clipboard contents - only act on them. Tests.
 
-## Task 10 - Size before downloading
+## Task 10 - Size before downloading (DONE 4a147f73)
 - After a row is added, work out its estimated size in the background (yt-dlp's
   filesize/filesize_approx for the chosen format; "?" if unknown) and show it in a Size column.
   Show the queue's total next to the free space on the save drive, and warn in the status line
