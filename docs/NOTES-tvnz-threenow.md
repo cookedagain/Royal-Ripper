@@ -3255,3 +3255,23 @@ settings chooser) and two SizeColumnTests (fake-clock spacing, restored title)),
 pyflakes clean on both Pythons for every touched file, kwarg sweep OK (65), GUI
 smoke == all good with zero TclError/Traceback lines and the new Pick episodes
 Leaves check passing.
+
+
+## 2026-12-17 - task 12 follow-up (owner): don't guess the Sleep label when powercfg can't be read
+
+hibernation_available() is now tri-state: True when powercfg /a's English headings
+("The following sleep states are available/not available on this system:") are both
+there and Hibernate is listed under available; False when the headings are there and
+Hibernate is listed under not available; None on anything else - non-English output,
+missing headings, Hibernate in neither list, a non-zero exit, an error, a timeout or
+not Windows. sleep_label() -> "Hibernate" (True), "Sleep" (False), else
+tools.UNCERTAIN_SLEEP_LABEL = "Sleep (or hibernate, if this PC uses it)". Settings >
+General's chooser shows that label (combobox width max(11, len(label) + 1) so the long
+one fits) and the helper line reads "sleep (or hibernate, if this PC uses it) or shut
+the PC down ..." while the stored setting stays "Sleep"; the countdown/power logs use
+the generic Sleeping (word != Hibernate). WhenDoneTests updated: the English
+available/not-available samples, a non-English sample ("Der folgende Standbymodus ..."
+with Ruhezustand) asserting the uncertain label, missing headings, Hibernate in
+neither list, non-zero exit, failed read and non-Windows all give None/uncertain; the
+settings source check's hint assert updated. README's Small fixes bullet notes the
+uncertain wording.

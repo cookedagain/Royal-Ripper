@@ -63,34 +63,58 @@ def open_path(path):
         return False
 
 
+_POWERCFG_AVAIL = "the following sleep states are available on this system:"
+_POWERCFG_NOT_AVAIL = "the following sleep states are not available on this system:"
+UNCERTAIN_SLEEP_LABEL = "Sleep (or hibernate, if this PC uses it)"
+
+
 def hibernation_available():
-    """True when `powercfg /a` lists Hibernate among the sleep states available on
-    this PC. SetSuspendState's sleep command hibernates when hibernation is on, so the
-    'when the queue is done' choice is labelled to say what will really happen
-    (1.4.1 task 12). False on anything else: not Windows, powercfg missing, a read
-    that fails, or a Windows language whose output doesn't say Hibernate."""
+    """True when `powercfg /a` confidently lists Hibernate among the sleep states
+    available on this PC, False when it confidently lists it as not available, None
+    when the output can't be read confidently (non-English, unexpected, an error,
+    a timeout, not Windows). SetSuspendState's sleep command hibernates when
+    hibernation is on, so the 'when the queue is done' choice is labelled to say
+    what will really happen - and says so honestly when that can't be told (1.4.1
+    task 12 and its follow-up)."""
     if not IS_WIN:
-        return False
+        return None
     try:
         r = subprocess.run(["powercfg", "/a"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WINDOW)
     except Exception:
-        return False
+        return None
     if r.returncode != 0:
+        return None
+    lines = [l.strip() for l in (r.stdout or "").splitlines()]
+    heads = {}
+    for n, line in enumerate(lines):
+        low = line.lower()
+        if low == _POWERCFG_AVAIL:
+            heads.setdefault("avail", n)
+        elif low == _POWERCFG_NOT_AVAIL:
+            heads.setdefault("not", n)
+    if "avail" not in heads or "not" not in heads:
+        return None  # not the English output we know how to read: don't guess
+    a, n = sorted((heads["avail"], heads["not"]))
+    has = lambda part: any(l.lower() == "hibernate" for l in part)
+    if has(lines[a + 1:n]):
+        return True
+    if has(lines[n + 1:]):
         return False
-    # the first paragraph lists the states that ARE available; the rest is what isn't
-    for line in (r.stdout or "").splitlines():
-        if not line.strip():
-            break
-        if line.strip().lower() == "hibernate":
-            return True
-    return False
+    return None
 
 
 def sleep_label():
     """What the 'Sleep' choice will really do on this PC: 'Hibernate' when Windows
-    can hibernate (what SetSuspendState does then), otherwise 'Sleep'."""
-    return "Hibernate" if hibernation_available() else "Sleep"
+    confidently says it can hibernate (what SetSuspendState does then), 'Sleep' when
+    it confidently says it can't, or the honest uncertain label when powercfg /a
+    couldn't be read confidently."""
+    state = hibernation_available()
+    if state is True:
+        return "Hibernate"
+    if state is False:
+        return "Sleep"
+    return UNCERTAIN_SLEEP_LABEL
 
 
 def open_url(url):

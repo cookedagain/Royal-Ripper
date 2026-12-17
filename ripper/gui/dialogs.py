@@ -526,9 +526,11 @@ class DialogsMixin:
         # 1.4.1 task 12: SetSuspendState hibernates when hibernation is on - the chooser
         # says Hibernate then, while the setting itself stays the stored word "Sleep"
         sleep_word = sleep_label()
+        doing = {"Hibernate": "hibernate", "Sleep": "sleep"}.get(
+            sleep_word, "sleep (or hibernate, if this PC uses it)")
         wd = tk.StringVar(value=sleep_word if self.v["when_done"].get() == "Sleep"
                           else self.v["when_done"].get())
-        cb = ttk.Combobox(r, textvariable=wd, state="readonly", width=11,
+        cb = ttk.Combobox(r, textvariable=wd, state="readonly", width=max(11, len(sleep_word) + 1),
                           values=["Nothing", sleep_word, "Shut down"])
         cb.pack(side="left", padx=4)
         cb.bind("<<ComboboxSelected>>", lambda ev: self.v["when_done"].set(
@@ -537,7 +539,7 @@ class DialogsMixin:
                   text=("%s or shut the PC down once everything finished. A 60-second "
                         "countdown with a Cancel button comes first, and it's skipped "
                         "when a recording is running or something failed")
-                 % ("hibernate" if sleep_word == "Hibernate" else "sleep")).pack(side="left")
+                 % doing).pack(side="left")
         ttk.Checkbutton(g, text="Write a receipt for each download",
                         variable=self.v["receipts"]).pack(anchor="w", **pad)
         ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(

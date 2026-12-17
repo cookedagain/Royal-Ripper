@@ -3552,17 +3552,33 @@ class WhenDoneTests(unittest.TestCase):
         self.assertFalse(tools.hibernation_available())
         self.assertEqual(tools.sleep_label(), "Sleep")
         tools.subprocess.run = lambda args, **kw: R("", code=1)
-        self.assertFalse(tools.hibernation_available())
+        self.assertIsNone(tools.hibernation_available())
+        self.assertEqual(tools.sleep_label(), "Sleep (or hibernate, if this PC uses it)")
 
         def boom(*a, **kw):
             raise OSError("no powercfg")
         tools.subprocess.run = boom
-        self.assertFalse(tools.hibernation_available())          # a failed read: Sleep
+        self.assertIsNone(tools.hibernation_available())         # a failed read: don't guess
+        self.assertEqual(tools.sleep_label(), ripper.tools.UNCERTAIN_SLEEP_LABEL)
+        # a non-English powercfg /a: not the headings we can read, so no guessing
         tools.subprocess.run = lambda args, **kw: R(
-            "Der folgende Standbymodus ist verf\u00fcgbar:\r\n    Ruhezustand\r\n")
-        self.assertFalse(tools.hibernation_available())          # unknown language: conservative
+            "Der folgende Standbymodus ist verf\u00fcgbar:\r\n    Standby (S3)\r\n\r\n"
+            "Der folgende Standbymodus ist nicht verf\u00fcgbar:\r\n    Ruhezustand\r\n")
+        self.assertIsNone(tools.hibernation_available())
+        self.assertEqual(tools.sleep_label(), "Sleep (or hibernate, if this PC uses it)")
+        # English-looking output missing the two headings is unexpected too
+        tools.subprocess.run = lambda args, **kw: R("    Standby (S3)\r\n    Hibernate\r\n")
+        self.assertIsNone(tools.hibernation_available())
+        # English headings, but Hibernate in neither list: unexpected, so no guess either
+        tools.subprocess.run = lambda args, **kw: R(
+            "The following sleep states are available on this system:\r\n"
+            "    Standby (S3)\r\n\r\n"
+            "The following sleep states are not available on this system:\r\n"
+            "    Hybrid Sleep\r\n")
+        self.assertIsNone(tools.hibernation_available())
         tools.IS_WIN = False
-        self.assertFalse(tools.hibernation_available())
+        self.assertIsNone(tools.hibernation_available())
+        self.assertEqual(tools.sleep_label(), ripper.tools.UNCERTAIN_SLEEP_LABEL)
 
     def test_the_countdown_says_hibernate_when_set_suspend_will_hibernate(self):
         app = self._app()
@@ -3592,7 +3608,8 @@ class WhenDoneTests(unittest.TestCase):
         self.assertIn("sleep_word = sleep_label()", src)
         self.assertIn('values=["Nothing", sleep_word, "Shut down"]', src)
         self.assertIn('"Sleep" if wd.get() == sleep_word else wd.get()', src)
-        self.assertIn('"hibernate" if sleep_word == "Hibernate" else "sleep"', src)
+        self.assertIn('"sleep (or hibernate, if this PC uses it)"', src)   # uncertain wording
+        self.assertIn("width=max(11, len(sleep_word) + 1)", src)            # fits the long label
 
 
 class _SizeTree:
