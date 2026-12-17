@@ -244,7 +244,9 @@ def video_height(path):
 
 
 def safe_name(text):
-    return re.sub(r"[^\w.-]+", "_", str(text))[:80] or "item"
+    t = re.sub(r"[^\w.-]+", "_", str(text))[:80] or "item"
+    # a bare device name (CON, NUL, COM1...) can't be a folder on older Windows 10
+    return "_" + t if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", t) else t
 
 
 def with_outdir(path, outdir):
