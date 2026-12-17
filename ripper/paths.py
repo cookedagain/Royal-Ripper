@@ -28,6 +28,12 @@ ARM = platform.machine().lower() in ("arm64", "aarch64", "armv8l")
 EXE = ".exe" if IS_WIN else ""
 NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: no console flashing up on Windows
 
+# The one sign-in message the wizard, the Sign in dialog, README's "Signing in" section and
+# the cookie-fallback error / checkup text all say (1.4.1 task 13 follow-up).
+SIGNIN_HINT = ("Sign in to the sites in your browser. Firefox works most reliably; Chrome and Edge "
+               "usually work too. If a sign-in isn't picked up, close the browser completely and try "
+               "again, or use Firefox.")
+
 
 def _base_dir():
     if os.environ.get("RR_BASE_DIR"):
@@ -49,6 +55,7 @@ BASE_DIR = _base_dir()
 BIN_DIR = os.path.join(BASE_DIR, "bin")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 ARCHIVE_FILE = os.path.join(BASE_DIR, "archive.txt")
+QUEUE_FILE = os.path.join(BASE_DIR, "queue.json")
 LOG_DIR = os.path.join(BASE_DIR, "logs")  # one file per day, emails/tokens/usernames removed
 # The standalone yt-dlp auto-loads <its folder>/yt-dlp-plugins/<package>/yt_dlp_plugins/...
 PLUGIN_DIR = os.path.join(BIN_DIR, "yt-dlp-plugins")
@@ -250,11 +257,14 @@ MIGRATION_NOTES = []  # plain-English lines about the one-time settings migratio
 
 
 def first_run_needed():
-    """True on a very first start: no settings.json yet. The setup wizard saves
-    settings.json as it closes, so it is shown once; an update brings settings.json
-    along, so it never shows after one. main() asks this - App's own construction
-    never starts the wizard, so tests and the smoke never see it (1.4.1 task 13)."""
-    return not os.path.exists(SETTINGS_FILE)
+    """True only on a very first start: no settings.json yet AND no sign the app was
+    ever used - no archive.txt, history.jsonl, watchlist.json or queue.json either. An
+    existing user who never saved settings must not get the setup wizard after an
+    update (1.4.1 task 13 follow-up). The wizard saves settings.json as it closes, so
+    it is shown once; main() asks this - App's own construction never starts it, so
+    tests and the smoke never see it."""
+    return not any(os.path.exists(p) for p in (
+        SETTINGS_FILE, ARCHIVE_FILE, HISTORY_FILE, WATCH_FILE, QUEUE_FILE))
 
 
 def load_settings():

@@ -99,10 +99,11 @@ Every release tells its own story in a "New in ..." section below, newest first 
   updated. Now a Firefox download that hits that error gets one retry from a private copy of
   the cookie database - main file plus the -wal and -shm side files, so a sign-in made while
   Firefox is still open counts - and the copy is deleted the moment the download ends (its
-  temp path never shows in the log). Chrome and Edge keep their cookies locked and
-  app-bound encrypted, so there the app says plainly what to do: close the browser completely,
-  or sign in with Firefox, which Royal Ripper reads reliably - and the checkup's sign-in lines
-  say the same instead of a plain green.
+  temp path never shows in the log). For other browsers, and whenever a sign-in isn't
+  picked up, the app, the checkup and the Sign in dialog say the same thing: sign in to the
+  sites in your browser, Firefox works most reliably, and if a sign-in isn't picked up
+  close the browser completely and try again, or use Firefox - and the checkup's sign-in
+  lines say the same instead of a plain green.
 - **Start the queue later, and let the PC sleep when it's done.** "Start later" on the
   queue bar opens a time picker (hour and minute on a 5-minute grid, today or tomorrow):
   the queue then starts by itself at that time. The status line shows what's planned and
@@ -806,23 +807,26 @@ this instead of Add to queue: tick just the episodes (or shows) you want.
 
 ## Signing in (SBS and 10 need it)
 
+Sign in to the sites in your browser. Firefox works most reliably; Chrome and Edge usually
+work too. If a sign-in isn't picked up, close the browser completely and try again, or use
+Firefox.
+
 Press "Sign in to a site" and pick the site.
 
 - **10:** 10 can't use a browser sign-in. Type your 10 email and password and press "Sign in to
   10" - it checks them with 10 straight away. Tick "Remember on this PC" so you only do
   it once (the password is encrypted so only your Windows account can read it, and it's
   never put in problem reports). "Forget" removes it.
-- **Others:** follow the three steps (open the site in Firefox, sign in and close Firefox, Check
-  my sign-in). Royal Ripper only reads Firefox's sign-in; it never sees that password.
-  Once Firefox is signed in to 7plus, SBS, 9Now, iView or TVNZ+, Royal Ripper uses that sign-in for
-  those sites automatically (unless you picked another browser under Browser cookies).
-  TVNZ+ signs you in with a code it emails you; Royal Ripper reads that sign-in out of Firefox
-  and never sees the password. TVNZ+ also needs your own NZ connection (Tools > 'Per-site
-  proxies ...').
+- **Others:** follow the three steps (open the site in your browser, sign in and close the
+  browser, Check my sign-in). Royal Ripper only reads the browser's sign-in; it never sees that
+  password. Once you're signed in to 7plus, SBS, 9Now, iView or TVNZ+, Royal Ripper uses that
+  sign-in for those sites automatically (unless you picked another browser under Browser
+  cookies). TVNZ+ signs you in with a code it emails you; Royal Ripper reads that sign-in out
+  of the browser and never sees the password. TVNZ+ also needs your own NZ connection
+  (Tools > 'Per-site proxies ...').
   7plus only gives 720p to signed-in accounts (otherwise 504p/540p). It needs 7plus's
-  own login cookie in Firefox - "Check my sign-in" checks for exactly that one. If it
-  says the cookie is missing, sign out of 7plus in Firefox, sign in again, close Firefox.
-  Chrome / Edge / Brave mostly refuse to share their sign-in now - use Firefox.
+  own login cookie - "Check my sign-in" checks for exactly that one. If it says the cookie is
+  missing, sign out of 7plus, sign in again, close the browser.
 
 ## The NZ connection, step by step (TVNZ+)
 

@@ -3333,3 +3333,45 @@ FirstRunWizardTests included), pyflakes clean on both Pythons for every touched
 file, kwarg sweep OK (65), GUI smoke == all good with zero TclError/Traceback
 lines and the new first-run wizard check passing (dev tree still has no
 settings.json after the smoke).
+
+
+## 2026-12-17 - task 13 follow-up (owner): one sign-in message, and a stricter first-run gate
+
+- One consistent sign-in message: ripper/paths.SIGNIN_HINT = "Sign in to the sites in
+  your browser. Firefox works most reliably; Chrome and Edge usually work too. If a
+  sign-in isn't picked up, close the browser completely and try again, or use Firefox."
+  It is the text of the wizard's screen 2 (DialogsMixin._wizard_screen_signin) and the
+  Sign in dialog's intro (signin_dialog), both now also carrying the separate line
+  "Royal Ripper never sees your password. TVNZ+ signs you in with a code it emails you,
+  and 10 needs your email and password instead." README's "Signing in (SBS and 10 need
+  it)" section opens with the same message (wrapped); the "Chrome / Edge / Brave mostly
+  refuse to share their sign-in now - use Firefox." line is gone, and the 1.4.1
+  ABC/SBS sign-ins bullet no longer says "app-bound encrypted / reads Firefox
+  reliably" either - it says the app, checkup and Sign in dialog give the same advice.
+  The TVNZ+ code and 10 email+password lines stay in both the README and the dialogs.
+  Cookie-fallback error/checkup text uses SIGNIN_HINT verbatim: logs.FRIENDLY_ERRORS'
+  two cookie/dpapi/sign-in entries (moved ahead of the generic "sign in to" entry so
+  the advice itself, echoed into item_lines, isn't misread as a site error),
+  checkup.checkup_signins' Chromium line and its Firefox copy-failed line,
+  checkup.needs_account_hint (SBS and TVNZ+, keeping the TVNZ+ code sentence), and the
+  queue's _run_ytdlp logs ("It couldn't read <browser>'s cookies. " + SIGNIN_HINT and
+  "It couldn't read Firefox's cookies, and no private copy could be made. " +
+  SIGNIN_HINT). Tests: suite_sites' cookie-error test now asserts all three cookie
+  errors give SIGNIN_HINT; CookieFallbackTests and CheckupSigninCookieTests assert the
+  hint text; new SigninWordingTests in suite_gui.py pins the exact message, that the
+  wizard and Sign in dialog both use it and keep the TVNZ+/10 lines, that the logs /
+  checkup (Chromium, Firefox copy-fail, SBS and TVNZ+ hints) and queue log carry it,
+  and that README has the message with no "mostly refuse" / "Brave mostly" / "reads
+  Firefox reliably" left.
+- First run = no settings.json AND no archive.txt, history.jsonl, watchlist.json or
+  queue.json. ripper/paths.first_run_needed() checks all five; QUEUE_FILE moved to
+  ripper/paths.py beside the others and jobs.py imports it (ripper.jobs.QUEUE_FILE
+  stays the same name tests patch). An existing user who never saved settings (say a
+  watch list or archive but no settings.json) is not a first run and never gets the
+  wizard after updating. FirstRunWizardTests covers it: nothing there -> True; each of
+  the five files on its own -> False; a watch list (or archive) without settings.json
+  -> False.
+
+Gates: 722 tests OK on 3.14.6 and 3.12.10 (~214 s each; run's own count - the 4 new
+SigninWordingTests included), pyflakes clean on both Pythons for every touched file,
+kwarg sweep OK (65), GUI smoke == all good with zero TclError/Traceback lines.

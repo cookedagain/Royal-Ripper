@@ -14,7 +14,7 @@ import urllib.parse
 
 import ripper.update
 from ripper.paths import (APP_NAME, BASE_DIR, IS_WIN, LOG_DIR, NO_WINDOW,
-                          SETTINGS_FILE, VERSION, load_settings)
+                          SETTINGS_FILE, SIGNIN_HINT, VERSION, load_settings)
 from ripper.logs import scrub
 from ripper.tools import (TOOL_UPDATE_FILE, engine_for, load_engines,
                           open_path, popen, tool_path, tool_version)
@@ -112,10 +112,9 @@ def checkup_signins():
                     if copy:
                         shutil.rmtree(copy, ignore_errors=True)  # the copy's temp path never shows anywhere
                     else:
-                        words += ", but the cookies couldn't be copied just now - close Firefox and re-check"
+                        words += ", but the cookies couldn't be copied just now. " + SIGNIN_HINT
                 else:
-                    words += (" - if a download says it couldn't read %s's cookies: close %s completely, "
-                              "or sign in with Firefox (Royal Ripper reads Firefox reliably)" % (label, label))
+                    words += " - if a download says it couldn't read %s's cookies: %s" % (label, SIGNIN_HINT)
             states.append("%s: signed in (%s)" % (name, words))
         elif name == "9Now" and state in ("visited", "no", "noprofile"):
             good += 1
@@ -308,13 +307,13 @@ def diagnose(ytdlp, url, o, login, log):
 def needs_account_hint(url, o, login):
     """A hint for sites that only work signed in, when no sign-in method is selected."""
     if "sbs.com.au" in url.lower() and o["cookies"] == "None" and not (login and login[0]):
-        return ("Note: SBS On Demand needs a signed-in account. Sign in to SBS in your browser and pick "
-                "that browser under 'Browser cookies' (Firefox is the most reliable), or use "
-                "Tools > Site login. After one successful run the session is remembered on this PC.")
+        return ("Note: SBS On Demand needs a signed-in account. " + SIGNIN_HINT +
+                " Then pick that browser under 'Browser cookies', or use Tools > Site login. "
+                "After one successful run the session is remembered on this PC.")
     if "tvnz.co.nz" in url.lower() and tvnz_signin_state() != "ready":
-        return ("Note: TVNZ+ needs a one-time sign-in. Use 'Sign in to a site' > TVNZ+: open the site "
-                "in Firefox, Edge or Chrome, sign in with the code TVNZ emails you, close the browser, "
-                "press Check. It also needs your own NZ connection (Tools > 'Per-site proxies ...').")
+        return ("Note: TVNZ+ needs a one-time sign-in with the code TVNZ emails you: use 'Sign in to "
+                "a site' > TVNZ+. " + SIGNIN_HINT + " It also needs your own NZ connection "
+                "(Tools > 'Per-site proxies ...').")
     return None
 
 from ripper.sites import (BROWSER_LABEL, SIGNIN_SITES, firefox_cookie_copy, login_args,

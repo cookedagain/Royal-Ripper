@@ -15,7 +15,7 @@ from ripper.checkup import app_checkup, checkup_report_text, make_problem_report
 from ripper.jobs import STATUS_TARGETS, VIDEO_EXTS, detect_hardware, media_duration, notify, recommend_encoder, record_live, site_status, sub_info, subtitle_problems
 from ripper.net import set_proxies, url_host
 from ripper.nz import nz_connection_test, set_nz_proxy, tvnz_signin_expires_text
-from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, NO_WINDOW, SHOW_SEASON, VERSION, nice_name
+from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, NO_WINDOW, SHOW_SEASON, SIGNIN_HINT, VERSION, nice_name
 from ripper.sites import BROWSER_LABEL, RECIPES, SIGNIN_BROWSER_CHOICES, SIGNIN_SITES, check_ten_login, chromium_exe, firefox_exe, forget_login, login_site, save_login, saved_login_usable, signin_order, signin_state
 from ripper.tools import EXTRA_TOOLS, auto_assign_engines, kill_tree, load_engines, make_executable, open_path, open_url, save_engines, sleep_label, suggest_site, tool_path, tool_version
 class DialogsMixin:
@@ -186,12 +186,10 @@ class DialogsMixin:
     def _wizard_screen_signin(self, body):
         """Screen 2: what signing in needs (Firefox) and the sign-in check button."""
         ttk.Label(body, text="Step 2 of 3 - signing in to the sites", font=("", 12, "bold")).pack(anchor="w")
+        ttk.Label(body, wraplength=580, justify="left", text=SIGNIN_HINT).pack(anchor="w", pady=(8, 4))
         ttk.Label(body, wraplength=580, justify="left", text=(
-            "Some services only give their full range (or let you download at all) when you're signed in. "
-            "Royal Ripper uses your sign-in from Firefox - it never sees your password. Firefox works "
-            "best, and keeps working while the browser is open; Edge and Chrome work too. TVNZ+ signs "
-            "you in with a code it emails you, and 10 needs your email and password instead.")).pack(
-                anchor="w", pady=(8, 4))
+            "Royal Ripper never sees your password. TVNZ+ signs you in with a code it emails you, "
+            "and 10 needs your email and password instead.")).pack(anchor="w", pady=(0, 4))
         ttk.Label(body, wraplength=580, justify="left", foreground="#888", text=(
             "Signing in is optional: the services that work without an account carry on as they are. "
             "You can sign in now, or any time later from Tools > Sign in to a site ...")).pack(
@@ -920,11 +918,11 @@ class DialogsMixin:
         win.title("Sign in to a site")
         win.transient(self.root)
         win.resizable(False, False)
+        ttk.Label(win, wraplength=460, justify="left", text=SIGNIN_HINT).pack(anchor="w", padx=14, pady=(14, 4))
         ttk.Label(win, wraplength=460, justify="left", text=(
-            "Some sites only let signed-in accounts download. For SBS, 9Now, 7plus, iView and TVNZ+ "
-            "Royal Ripper uses your sign-in from Firefox, Edge or Chrome (it never sees that password; "
-            "TVNZ+ signs you in with a code it emails you). 10 needs your email and password instead.")
-            ).pack(anchor="w", padx=14, pady=(14, 8))
+            "Some sites only let signed-in accounts download. Royal Ripper never sees your password. "
+            "TVNZ+ signs you in with a code it emails you; 10 needs your email and password instead.")
+            ).pack(anchor="w", padx=14, pady=(0, 8))
         names = [n for n, _, _ in SIGNIN_SITES]
         site = tk.StringVar(value=preset if preset in names else names[0])
         r = ttk.Frame(win)

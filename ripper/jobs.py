@@ -25,7 +25,7 @@ from ripper.paths import (ARCHIVE_FILE, BASE_DIR, BIN_DIR, ENC_CODECS,
                           PROG_TAG,
                           FRAGMENTS, IS_WIN,
                           LANG3, LANG_NAMES, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE,
-                          TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
+                          QUEUE_FILE, TEMPLATES, WEATHER_CAP, WEATHER_STEADY)
 from ripper.net import host_matches, open_site, proxy_for, tls_args, url_host
 from ripper.tools import kill_tree, popen, tool_path
 from ripper.sites import BROWSER_UA, login_args
@@ -1248,7 +1248,8 @@ def convert_subs_subtitleedit(folder, log=lambda t: None):
 
 
 # ------------------------------------------------------------ 1.0.8: remembered queue
-QUEUE_FILE = os.path.join(BASE_DIR, "queue.json")
+# QUEUE_FILE now lives in ripper.paths (defined once there; imported here so
+# ripper.jobs.QUEUE_FILE stays the same name the tests and callers patch).
 
 
 def save_queue(items):

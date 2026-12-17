@@ -1370,10 +1370,12 @@ class FirefoxCookieCopyTests(unittest.TestCase):
             self.assertIsNone(ripper.sites.firefox_cookie_copy("https://iview.abc.net.au/", root=root))
 
     def test_the_cookie_error_messages(self):
-        chrome = ripper.logs.friendly_error(["ERROR: could not copy chrome cookie database - it may be in use"])
-        self.assertIn("close the browser completely", chrome)
-        self.assertIn("sign in with Firefox", chrome)
-        self.assertIn("sign in with Firefox", ripper.logs.friendly_error(["ERROR: failed to decrypt with dpapi"]))
-        generic = ripper.logs.friendly_error(["ERROR: Unable to open the cookies database"])
-        self.assertEqual(generic,
-                         "Couldn't read the browser sign-in - close the browser, or use 'Sign in to a site'")
+        hint = ripper.paths.SIGNIN_HINT
+        self.assertEqual(hint,
+                         "Sign in to the sites in your browser. Firefox works most reliably; Chrome and "
+                         "Edge usually work too. If a sign-in isn't picked up, close the browser "
+                         "completely and try again, or use Firefox.")
+        self.assertEqual(ripper.logs.friendly_error(
+            ["ERROR: could not copy chrome cookie database - it may be in use"]), hint)
+        self.assertEqual(ripper.logs.friendly_error(["ERROR: failed to decrypt with dpapi"]), hint)
+        self.assertEqual(ripper.logs.friendly_error(["ERROR: Unable to open the cookies database"]), hint)

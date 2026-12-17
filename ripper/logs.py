@@ -4,6 +4,8 @@ import sys
 import threading
 import traceback
 
+from ripper.paths import SIGNIN_HINT
+
 # ------------------------------------------------------------- noisy warnings
 # yt-dlp warnings that print on every run of a site and only worry people - App.log drops
 # them from the window and the per-item report. (The protected route's UNPLAYABLE notice
@@ -22,6 +24,10 @@ FRIENDLY_ERRORS = (
     (r"invalid username/password", "10 didn't accept that email/password - check it in 'Sign in to a site' > 10"),
     (r"\[10play\].*(?:login required|log in)|login required to access this video",
      "10 needs your 10 email and password - press 'Sign in to a site' and choose 10"),
+    # the cookie-fallback advice comes before the generic signed-in line: the advice itself
+    # says "Sign in to the sites in your browser", which must not be read as a site error
+    (r"could not copy .* cookie|failed to decrypt with dpapi", SIGNIN_HINT),
+    (r"could not find .*cookies|cookies database|failed to load cookies", SIGNIN_HINT),
     (r"only available for registered users|login required|account credentials|needs a signed-in|"
      r"you need to log in|please log in|sign in to",
      "Needs you to be signed in - use 'Sign in to a site', then Retry"),
@@ -42,11 +48,6 @@ FRIENDLY_ERRORS = (
     (r"requested format is not available", "That quality isn't available - try Quality: Best"),
     (r"ffmpeg not found|ffprobe and ffmpeg not found|ffmpeg is not installed|ffmpeg is needed",
      "ffmpeg is missing - Settings > Tools & engines > Reinstall"),
-    (r"could not copy .* cookie|failed to decrypt with dpapi",
-     "Couldn't read the browser's cookies - close the browser completely, or sign in with "
-     "Firefox (Royal Ripper reads Firefox reliably)"),
-    (r"could not find .*cookies|cookies database|failed to load cookies",
-     "Couldn't read the browser sign-in - close the browser, or use 'Sign in to a site'"),
     (r"certificate_verify_failed|certificate verify failed",
      "A security check was blocked (antivirus?) - see the log"),
     (r"no space left|errno 28|disk full|not enough space|low on space", "The save drive is full"),

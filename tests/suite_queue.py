@@ -3247,11 +3247,10 @@ class CookieFallbackTests(unittest.TestCase):
         self._fake_copy("never", asked)
         code, _errors = app._run_ytdlp(list(self.ARGS), "a", {"cookies": "chrome", "mode": "Video"})
         self.assertEqual(code, 1)
-        self.assertEqual(len(made), 1)           # no second run for app-bound encrypted browsers
+        self.assertEqual(len(made), 1)           # no second run for other browsers
         self.assertEqual(asked, [])              # and no private copy either
-        self.assertTrue(any("close Chrome completely" in l for l in app.logs))
-        self.assertTrue(any("sign in with Firefox" in l for l in app.logs))
-        self.assertIn("sign in with Firefox", ripper.logs.friendly_error(app.item_lines))
+        self.assertIn("It couldn't read Chrome's cookies. " + ripper.paths.SIGNIN_HINT, app.logs)
+        self.assertEqual(ripper.logs.friendly_error(app.item_lines), ripper.paths.SIGNIN_HINT)
 
     def test_no_retry_without_a_cookie_error_without_cookies_or_when_stopped(self):
         app = self._app()
@@ -3281,7 +3280,8 @@ class CookieFallbackTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(len(made), 1)
         self.assertEqual(asked, ["https://iview.abc.net.au/ep1"])
-        self.assertTrue(any("close Firefox completely and Retry" in l for l in app.logs))
+        self.assertIn("It couldn't read Firefox's cookies, and no private copy could be made. "
+                      + ripper.paths.SIGNIN_HINT, app.logs)
 
 
 class _FakeRoot:

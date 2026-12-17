@@ -1159,7 +1159,7 @@ class CheckupSigninCookieTests(unittest.TestCase):
 
     def test_a_chromium_signin_carries_the_cookie_advice(self):
         states = self._run("chrome", "chrome")
-        self.assertTrue(any("close Chrome completely" in s and "sign in with Firefox" in s
+        self.assertTrue(any("couldn't read Chrome's cookies" in s and ripper.paths.SIGNIN_HINT in s
                             for s in states), states)
 
     def test_firefox_is_copy_tested_and_the_copy_is_deleted_at_once(self):
@@ -1173,7 +1173,7 @@ class CheckupSigninCookieTests(unittest.TestCase):
 
     def test_a_firefox_signin_whose_cookies_cant_be_copied_says_so(self):
         states = self._run("firefox", "firefox", copy_result=None, made=[])
-        self.assertTrue(any("couldn't be copied just now" in s and "close Firefox and re-check" in s
+        self.assertTrue(any("couldn't be copied just now" in s and ripper.paths.SIGNIN_HINT in s
                             for s in states), states)
 
     def test_plain_green_when_the_cookies_setting_points_elsewhere(self):
@@ -1838,16 +1838,31 @@ class FirstRunWizardTests(unittest.TestCase):
     startup. An update keeps settings.json, so it never appears after one. Tools >
     Run setup again reopens it. The wizard window itself is built by the GUI smoke."""
 
-    def test_first_run_needed_is_only_when_settings_json_is_missing(self):
-        p = os.path.join(tempfile.mkdtemp(prefix="wizard-"), "settings.json")
-        self.addCleanup(shutil.rmtree, os.path.dirname(p), ignore_errors=True)
-        saved = ripper.paths.SETTINGS_FILE
-        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
-        ripper.paths.SETTINGS_FILE = p
-        self.assertTrue(ripper.paths.first_run_needed())        # a first start: no file
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump({"mode": "Video", "cfg_ver": "2"}, f)
-        self.assertFalse(ripper.paths.first_run_needed())       # an update or next start
+    def test_first_run_needed_needs_no_settings_and_no_other_sign_of_use(self):
+        d = tempfile.mkdtemp(prefix="wizard-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        names = ("SETTINGS_FILE", "ARCHIVE_FILE", "HISTORY_FILE", "WATCH_FILE", "QUEUE_FILE")
+        saved = {k: getattr(ripper.paths, k) for k in names}
+        for k in names:
+            self.addCleanup(setattr, ripper.paths, k, saved[k])
+            setattr(ripper.paths, k, os.path.join(d, k.lower() + ".dat"))
+        self.assertTrue(ripper.paths.first_run_needed())        # nothing there: a first start
+        for k in names:                                         # any one of them: an existing user
+            p = getattr(ripper.paths, k)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("x")
+            self.assertFalse(ripper.paths.first_run_needed(), k)
+            os.remove(p)
+        # an existing user who never saved settings (an archive or a watch list but no
+        # settings.json) must not get the wizard after updating
+        with open(ripper.paths.WATCH_FILE, "w", encoding="utf-8") as f:
+            json.dump([{"url": "https://iview.abc.net.au/show/x", "name": "X"}], f)
+        self.assertFalse(os.path.exists(ripper.paths.SETTINGS_FILE))
+        self.assertFalse(ripper.paths.first_run_needed())
+        with open(ripper.paths.ARCHIVE_FILE, "w", encoding="utf-8") as f:
+            f.write("abc 123\n")
+        os.remove(ripper.paths.WATCH_FILE)
+        self.assertFalse(ripper.paths.first_run_needed())       # no settings, but an archive: existing
 
     def test_main_starts_the_wizard_only_on_a_first_run_and_never_from_app_init(self):
         import inspect
@@ -1888,9 +1903,11 @@ class FirstRunWizardTests(unittest.TestCase):
         self.assertIn('textvariable=self.v["outdir"]', s1)
         self.assertIn('text="Browse ..."', s1)
         s2 = inspect.getsource(d._wizard_screen_signin)
-        self.assertIn("Firefox", s2)
+        self.assertIn("SIGNIN_HINT", s2)                        # the one consistent sign-in message
         self.assertIn('text="Check my sign-ins"', s2)
         self.assertIn("signin_status_dialog", s2)
+        self.assertIn("TVNZ+ signs you in with a code it emails you", s2)
+        self.assertIn("10 needs your email and password instead", s2)
         s3 = inspect.getsource(d._wizard_screen_test)
         self.assertIn("Test channels now", show)               # the screen's action lives in the nav bar
         self.assertIn("testing the channels", s3 + close)
@@ -1922,3 +1939,71 @@ class FirstRunWizardTests(unittest.TestCase):
         app.wizard_win = W()
         app._wizard_close("closed")
         self.assertIn("Setup closed", logs[-1])
+
+
+class SigninWordingTests(unittest.TestCase):
+    """1.4.1 task 13 follow-up: one consistent sign-in message - the wizard's screen 2,
+    the Sign in dialog, README's Signing in section and the cookie-fallback error /
+    checkup text all say the same words, the old Chrome/Edge/Brave refusal claim is
+    gone, and the TVNZ+ code and 10 email/password lines stay."""
+
+    def test_the_message_text_is_the_agreed_one(self):
+        self.assertEqual(ripper.paths.SIGNIN_HINT, (
+            "Sign in to the sites in your browser. Firefox works most reliably; Chrome and Edge "
+            "usually work too. If a sign-in isn't picked up, close the browser completely and try "
+            "again, or use Firefox."))
+
+    def test_wizard_and_signin_dialog_show_the_same_message(self):
+        import inspect
+        d = ripper.gui.dialogs.DialogsMixin
+        for fn in (d._wizard_screen_signin, d.signin_dialog):
+            src = inspect.getsource(fn)
+            self.assertIn("SIGNIN_HINT", src)
+            self.assertIn("TVNZ+ signs you in with a code it emails you", src)
+            self.assertIn("10 needs your email and password", src)
+
+    def test_error_checkup_and_queue_advice_use_the_same_message(self):
+        h = ripper.paths.SIGNIN_HINT
+        for err in ("ERROR: could not copy chrome cookie database",
+                    "ERROR: failed to decrypt with dpapi",
+                    "ERROR: Unable to open the cookies database",
+                    "ERROR: failed to load cookies"):
+            self.assertEqual(ripper.logs.friendly_error([err]), h)
+        ck = ripper.checkup
+        saved = (ck.SIGNIN_SITES, ck.signin_state, ck.load_settings,
+                 ck.firefox_cookie_copy, ck.tvnz_signin_state)
+        self.addCleanup(lambda: (setattr(ck, "SIGNIN_SITES", saved[0]), setattr(ck, "signin_state", saved[1]),
+                                 setattr(ck, "load_settings", saved[2]),
+                                 setattr(ck, "firefox_cookie_copy", saved[3]),
+                                 setattr(ck, "tvnz_signin_state", saved[4])))
+        ck.load_settings = lambda: {"cookies": "chrome"}
+        ck.SIGNIN_SITES = (("ABC iView", "https://iview.abc.net.au", "abc.net.au"),)
+        ck.signin_state = lambda domain, pref, *a, **k: ("chrome", "ready")
+        _verdict, detail = ck.checkup_signins()
+        self.assertIn(h, detail)
+        ck.load_settings = lambda: {"cookies": "firefox"}
+        ck.signin_state = lambda domain, pref, *a, **k: ("firefox", "ready")
+        ck.firefox_cookie_copy = lambda url: None
+        _verdict, detail = ck.checkup_signins()
+        self.assertIn("couldn't be copied just now", detail)
+        self.assertIn(h, detail)
+        o = {"cookies": "None"}
+        self.assertIn(h, ck.needs_account_hint("https://www.sbs.com.au/ondemand/video/1", o, None))
+        ck.tvnz_signin_state = lambda: "no"
+        tvnz = ck.needs_account_hint("https://www.tvnz.co.nz/player/tvepisode/x", o, None)
+        self.assertIn(h, tvnz)
+        self.assertIn("code TVNZ emails you", tvnz)
+        # the queue's cookie-failure log carries the same message
+        import inspect
+        self.assertIn("SIGNIN_HINT", inspect.getsource(rr.App._run_ytdlp))
+
+    def test_readme_signing_in_section_says_the_same_and_drops_the_old_claim(self):
+        with open(os.path.join(BASE, "README.md"), encoding="utf-8") as f:
+            text = f.read()
+        flat = " ".join(text.split())
+        self.assertIn(ripper.paths.SIGNIN_HINT, flat)
+        self.assertNotIn("mostly refuse", flat)
+        self.assertNotIn("Brave mostly", flat)
+        self.assertNotIn("reads Firefox reliably", flat)
+        self.assertIn("TVNZ+ signs you in with a code", flat)
+        self.assertIn("10 can't use a browser sign-in", flat)

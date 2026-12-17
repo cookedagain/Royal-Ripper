@@ -36,7 +36,7 @@ from ripper.library import (add_history, archive_id, days_setting, expiry_of, in
 from ripper.logs import friendly_error, mask_args, scrub
 from ripper.net import canonical_site, cert_hint, host_matches, proxy_for, tls_args, url_host
 from ripper.nz import NZError, THREENOW_SHOW, TVNZ_SHOW, threenow_show_episodes, tvnz_show_episodes
-from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE, SHOW_SEASON, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
+from ripper.paths import APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, AUTO_RETRY_WAIT, BIN_DIR, EXE, FRAGMENTS, IS_WIN, LOG_DIR, MEDIA_EXTS, NO_WINDOW, PROG_TEMPLATE, SHOW_SEASON, SIGNIN_HINT, SYSTEM_INSTALL, TEMPLATES, VERSION, WEATHER_CAP, WEATHER_SPIN_CAP, _save_json, split_extra
 from ripper.plugins import plugin_args
 from ripper.sites import (BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SITES, RecipeFallback,
                           SBS_SHOW, WORK_DIR, drop_login_configs, find_feed, firefox_cookie_copy,
@@ -1584,8 +1584,8 @@ class QueueMixin:
     def _run_ytdlp(self, args, iid, o, title=None):
         """Run a yt-dlp download, feeding progress and stages to the queue row. When the
         browser's cookies couldn't be read, Firefox gets one more go from a private copy of
-        its cookie database (Chrome and Edge keep theirs locked and app-bound encrypted, so
-        they get plain advice instead). -> (code, errors)"""
+        its cookie database; other browsers get the plain sign-in advice instead.
+        -> (code, errors)"""
         code, errors = self._run_ytdlp_once(args, iid, o, title=title)
         if code == 0 or self.stop_flag or o.get("cookies", "None") == "None" \
                 or "--cookies-from-browser" not in args \
@@ -1593,14 +1593,11 @@ class QueueMixin:
             return code, errors
         if o["cookies"] != "firefox":
             label = BROWSER_LABEL.get(o["cookies"], o["cookies"])
-            self.log("It couldn't read %s's cookies (%s may be open, or has just updated and "
-                     "locked them) - close %s completely and Retry, or sign in with Firefox, "
-                     "which Royal Ripper reads reliably." % (label, label, label))
+            self.log("It couldn't read %s's cookies. %s" % (label, SIGNIN_HINT))
             return code, errors
         copy = firefox_cookie_copy(args[-1])
         if not copy:
-            self.log("It couldn't read Firefox's cookies, and no private copy could be made - "
-                     "close Firefox completely and Retry, or use 'Sign in to a site' again.")
+            self.log("It couldn't read Firefox's cookies, and no private copy could be made. " + SIGNIN_HINT)
             return code, errors
         self.log("It couldn't read Firefox's cookies (Firefox may be open, or has just updated "
                  "and locked them) - trying once more from a private copy of them.")
