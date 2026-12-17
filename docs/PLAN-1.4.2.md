@@ -38,7 +38,7 @@
   threads touching tkinter widgets directly, shared state changed from two threads without a lock,
   paths built with string joins instead of os.path/pathlib.
 
-## Phase 2 - Data safety
+## Phase 2 - Data safety - DONE c1a7993cd
 - Every file the app writes (settings, queue, history, watch list, archive, caches, logins.dat,
   stamps) must be written atomically: temp file in the same folder, flush + fsync, then
   os.replace. Simulate the app being killed halfway through each write and prove the old file
