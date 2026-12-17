@@ -10,7 +10,7 @@ import urllib.parse
 import zipfile
 
 from ripper.paths import (BUNDLED_PLUGIN_SOURCE, ENGINE_DIR, GITHUB_API, PLUGIN_CACHE,
-                          PLUGIN_DIR, PLUGIN_QUERIES, PLUGIN_SKIP)
+                          PLUGIN_DIR, PLUGIN_QUERIES, PLUGIN_SKIP, _load_json, write_atomic)
 from ripper.net import fetch, fetch_text
 from ripper.tools import sha256_of, zip_member_parts
 
@@ -58,8 +58,7 @@ def fetch_catalog(log=lambda t: None):
                 break
     out = sorted(rows.values(), key=lambda r: -r["stars"])
     try:
-        with open(PLUGIN_CACHE, "w", encoding="utf-8") as f:
-            json.dump({"fetched": time.time(), "rows": out}, f)
+        write_atomic(PLUGIN_CACHE, json.dumps({"fetched": time.time(), "rows": out}))
     except OSError:
         pass
     return out
@@ -67,12 +66,11 @@ def fetch_catalog(log=lambda t: None):
 
 def load_catalog_cache():
     """Returns (rows, age_seconds) from the last scan, or ([], None)."""
-    try:
-        with open(PLUGIN_CACHE, encoding="utf-8") as f:
-            d = json.load(f)
-        return d["rows"], time.time() - d["fetched"]
-    except (OSError, ValueError, KeyError):
+    d = _load_json(PLUGIN_CACHE, None, shape=dict)  # corrupt -> .broken + a plain line
+    if not (isinstance(d, dict) and isinstance(d.get("rows"), list)
+            and isinstance(d.get("fetched"), (int, float))):
         return [], None
+    return d["rows"], time.time() - d["fetched"]
 
 
 def parse_repo(text):
@@ -159,10 +157,10 @@ def install_plugin(full_name, branch, log):
     finally:
         if os.path.exists(zpath):
             os.remove(zpath)
-    with open(os.path.join(dest, "source.json"), "w", encoding="utf-8") as f:
-        json.dump({"repo": full_name, "branch": branch, "commit": commit, "zip_sha256": zip_sha,
-                   "url": "https://github.com/" + full_name,
-                   "installed": time.strftime("%Y-%m-%d")}, f, indent=2)
+    write_atomic(os.path.join(dest, "source.json"),
+                 json.dumps({"repo": full_name, "branch": branch, "commit": commit, "zip_sha256": zip_sha,
+                             "url": "https://github.com/" + full_name,
+                             "installed": time.strftime("%Y-%m-%d")}, indent=2))
     log("Installed %s (%d files) -> %s" % (full_name, count, dest))
 
 

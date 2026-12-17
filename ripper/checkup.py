@@ -172,7 +172,7 @@ def checkup_writable():
         return "FIX", "%s doesn't exist (Settings > General)" % outdir
     probe = os.path.join(outdir or ".", ".rr-checkup-%d.tmp" % os.getpid())
     try:
-        with open(probe, "w") as f:
+        with open(probe, "w", encoding="utf-8") as f:
             f.write("x")
         os.remove(probe)
     except OSError as e:

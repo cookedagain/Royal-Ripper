@@ -227,11 +227,7 @@ class UpdatesMixin:
                     for l in shown:
                         self.log(l)
                 if code == 0:
-                    try:
-                        with open(LAST_UPDATE_FILE, "w") as f:
-                            f.write(str(time.time()))
-                    except OSError:
-                        pass
+                    write_stamp(LAST_UPDATE_FILE)  # atomic, like the other stamps
             except OSError as e:
                 self.log("Update failed: %s" % e)
             self.q.put(("tools_done", False))
@@ -240,7 +236,7 @@ class UpdatesMixin:
     def _auto_update(self):
         """Sites change often, so check for a newer yt-dlp once a day, in the background."""
         try:
-            last = float(open(LAST_UPDATE_FILE).read().strip())
+            last = float(open(LAST_UPDATE_FILE, encoding="utf-8").read().strip())
         except (OSError, ValueError):
             last = 0
         if not self.v["autoupdate"].get():

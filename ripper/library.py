@@ -13,7 +13,7 @@ import urllib.request
 
 from ripper.paths import (APP_ID, APP_NAME, ARCHIVE_FILE, AUDIO_EXTS, HISTORY_FILE,
                           LANG3, LANG_NAMES, NO_WINDOW, VERSION, WATCH_FILE,
-                          nice_name, split_extra)
+                          _load_json, nice_name, read_saved_text, split_extra, write_atomic)
 from ripper.net import canonical_site, host_matches, open_site, tls_args, url_host
 from ripper.tools import tool_path
 from ripper.sites import (BROWSER_UA, IVIEW_LIST, IVIEW_SHOW, NINENOW_SHOW,
@@ -577,18 +577,13 @@ def unseen_episodes(urls, history=None):
 
 
 def load_watch():
-    try:
-        with open(WATCH_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return [w for w in d if isinstance(w, dict) and w.get("url")] if isinstance(d, list) else []
-    except (OSError, ValueError):
-        return []
+    d = _load_json(WATCH_FILE, None, shape=list)  # corrupt -> .broken + a plain line
+    return [w for w in d if isinstance(w, dict) and w.get("url")] if isinstance(d, list) else []
 
 
 def save_watch(items):
     try:
-        with open(WATCH_FILE, "w", encoding="utf-8") as f:
-            json.dump(items, f, indent=2, ensure_ascii=False)
+        write_atomic(WATCH_FILE, json.dumps(items, indent=2, ensure_ascii=False))
     except OSError:
         pass
 
@@ -718,16 +713,15 @@ def _url_keys(url):
 
 def stamp_age(path):
     try:
-        return time.time() - float(open(path).read().strip())
+        with open(path, encoding="utf-8") as f:
+            return time.time() - float(f.read().strip())
     except (OSError, ValueError):
         return float("inf")
 
 
 def write_stamp(path):
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(str(time.time()))
+        write_atomic(path, str(time.time()))
     except OSError:
         pass
 
@@ -745,16 +739,23 @@ def load_history():
         return list(_HIST_CACHE["out"])
     out = []
     try:
-        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                    if isinstance(e, dict):
-                        out.append(e)
-                except ValueError:
-                    pass
+        with open(HISTORY_FILE, "rb") as f:
+            raw = f.read()
     except OSError:
-        pass
+        raw = None
+    if raw is not None:
+        # UTF-8 first; a file an older version wrote in the locale encoding is
+        # decoded and rewritten as UTF-8 once (read_saved_text logs that line)
+        text = read_saved_text(HISTORY_FILE, raw)
+        if text is None:  # neither UTF-8 nor the locale's: keep the line-tolerant read
+            text = raw.decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            try:
+                e = json.loads(line)
+                if isinstance(e, dict):
+                    out.append(e)
+            except ValueError:
+                pass
     _HIST_CACHE["key"] = key
     _HIST_CACHE["out"] = out
     return list(out)

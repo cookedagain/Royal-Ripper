@@ -14,7 +14,7 @@ from ripper.library import load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
-from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings, write_atomic
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, supported_link
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
@@ -1134,8 +1134,7 @@ class WindowMixin:
         except Exception:
             pass
         try:
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.opts(), f, indent=2)
+            write_atomic(SETTINGS_FILE, json.dumps(self.opts(), indent=2))
         except OSError:
             pass
 

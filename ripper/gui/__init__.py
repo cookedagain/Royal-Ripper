@@ -27,8 +27,13 @@ def hard_exit():
     route leaves the browser's Widevine threads running, and letting Python wind
     down normally over them can wedge the exit - the window is gone but the
     process hangs around, keeps the work files locked, and the next run's queue
-    freezes on those locks. So don't wind down: flush what's pending and end
-    the process outright."""
+    freezes on those locks. So don't wind down: flush what's pending, release the
+    one-copy-per-folder lock, and end the process outright."""
+    try:
+        from ripper.lock import release  # the per-folder lock dies with the process
+        release()
+    except Exception:
+        pass
     try:
         sys.stdout.flush()
     except Exception:

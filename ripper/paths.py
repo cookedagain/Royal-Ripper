@@ -12,6 +12,7 @@ USE_NIGHTLY is reassigned at runtime, so it lives here with its setter and
 everyone outside this module reads it as ripper.paths.USE_NIGHTLY.
 """
 import json
+import locale
 import os
 import platform
 import re
@@ -270,19 +271,18 @@ def first_run_needed():
 def load_settings():
     s = dict(DEFAULTS)
     s["cfg_ver"] = ""  # unknown until read from the file
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            saved = json.load(f)
-        for k, v in (saved.items() if isinstance(saved, dict) else ()):
-            if k not in DEFAULTS:
-                continue
-            if isinstance(DEFAULTS[k], bool):
-                if isinstance(v, bool):
-                    s[k] = v
-            elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
-                s[k] = str(v)
-    except (OSError, ValueError):
-        pass
+    # _load_json reads UTF-8 (BOM allowed), keeps a corrupt file as .broken with a
+    # plain line in the log and hands back None - the app then starts with defaults
+    # instead of crashing or silently overwriting the user's real settings.
+    saved = _load_json(SETTINGS_FILE, None, shape=dict)
+    for k, v in (saved or {}).items():
+        if k not in DEFAULTS:
+            continue
+        if isinstance(DEFAULTS[k], bool):
+            if isinstance(v, bool):
+                s[k] = v
+        elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            s[k] = str(v)
     # 1.4.1 renamed the media-server-flavoured choices to plain ones. The saved
     # file keeps the old strings until it's rewritten here, so this runs before
     # the choice checks below would quietly reset them to the defaults.
@@ -343,23 +343,96 @@ def load_settings():
 # ---- state-file and stamp helpers (moved from royalripper.py in the split;
 #     every ripper module imports them from here, never lazily from main)
 
-def _load_json(path, default):
-    try:
-        # utf-8-sig: a settings.json saved by something else (PowerShell, an editor)
-        # may carry a BOM - plain utf-8 throws on it and the app would silently
-        # start with default settings and then overwrite the real ones.
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
+MAX_STATE_BYTES = 64 * 1024 * 1024  # a state file bigger than this is a broken save, not data
 
+
+def write_atomic(path, text):
+    """The one way state files are written: a temp file in the same folder, flush +
+    fsync, then os.replace - a kill or power cut at any moment leaves the old file
+    intact. The .new temp is deterministically named, so the next save overwrites
+    the one a kill left behind instead of littering."""
+    tmp = path + ".new"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        try:  # a handled failure leaves no temp behind - the old file is untouched
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_saved_text(path, raw):
+    """A saved file's bytes as text: UTF-8 first (a BOM allowed - an editor or
+    PowerShell may have saved it), and a file an older version wrote in the
+    locale encoding falls back to that encoding once and is rewritten as UTF-8,
+    so the fallback can't repeat on every start. None when it's neither."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        enc = locale.getpreferredencoding(False) or "utf-8"
+        try:
+            text = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            return None
+        try:
+            write_atomic(path, text)  # the one-time conversion to UTF-8
+            MIGRATION_NOTES.append("%s was written in the old Windows text encoding - "
+                                   "converted it to UTF-8." % os.path.basename(path))
+        except OSError:
+            pass  # the text is still good; the file just stays as it was
+        return text
+
+
+def _quarantine_broken(path, note):
+    """Keep a corrupt state file as <name>.broken (the install self-check's
+    convention) and log one plain line, then the caller starts fresh."""
+    try:
+        os.replace(path, path + ".broken")
+        MIGRATION_NOTES.append("%s - kept it as %s and starting a fresh one."
+                               % (note, os.path.basename(path) + ".broken"))
+    except OSError:
+        MIGRATION_NOTES.append("%s, but the file couldn't be moved aside." % note)
+
+
+def _load_json(path, default, shape=None):
+    """The saved-JSON reader every loader uses: UTF-8 (BOM allowed) with the one-time
+    locale fallback for files older versions wrote, a size sanity cap, and a corrupt
+    or wrong-shaped file kept as <name>.broken with one plain line in the log - never
+    a silent reset."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return default
+    fname = os.path.basename(path)
+    if len(raw) > MAX_STATE_BYTES:
+        _quarantine_broken(path, "%s is unusually large (%d MB)" % (fname, len(raw) >> 20))
+        return default
+    text = read_saved_text(path, raw)
+    if text is None:
+        _quarantine_broken(path, "%s isn't readable text" % fname)
+        return default
+    try:
+        data = json.loads(text)
+    except ValueError:
+        _quarantine_broken(path, "%s didn't parse any more" % fname)
+        return default
+    if shape is not None and not isinstance(data, shape):
+        _quarantine_broken(path, "%s isn't the expected shape" % fname)
+        return default
+    return data
 
 
 def _save_json(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False))
     except OSError:
         pass
 

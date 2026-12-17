@@ -1111,7 +1111,7 @@ def detect_hardware():
             pass
     else:
         try:
-            with open("/proc/cpuinfo") as f:
+            with open("/proc/cpuinfo", encoding="utf-8") as f:
                 hw["cpu"] = next((l.split(":", 1)[1].strip() for l in f if l.startswith("model name")), "")
         except OSError:
             pass
@@ -1273,7 +1273,7 @@ def save_queue(items):
 
 def load_queue():
     from ripper.paths import _load_json
-    d = _load_json(QUEUE_FILE, [])
+    d = _load_json(QUEUE_FILE, [], shape=list)  # corrupt -> .broken + a plain line
     return [x for x in d if isinstance(x, dict) and x.get("url") and isinstance(x.get("opts"), dict)] \
         if isinstance(d, list) else []
 # ------------------------------------------------------------ 1.0.8: subtitle check

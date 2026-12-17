@@ -16,7 +16,7 @@ import ripper.net
 import ripper.paths
 from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, EXE, GITHUB_API, IS_WIN,
                           LAST_UPDATE_FILE, MIGRATION_NOTES, NO_WINDOW, SETTINGS_FILE, VERSION,
-                          _load_json, _save_json, load_settings)
+                          _load_json, _save_json, load_settings, write_atomic)
 from ripper.net import fetch, tls_args
 from ripper.plugins import gh_json
 from ripper.library import write_stamp
@@ -157,7 +157,7 @@ def prepare_app_update(info, log=print):
     wait = "".join(':wait%d\r\ntasklist /fi "PID eq %d" 2>nul | find " %d " >nul\r\n'
                    'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait%d)\r\n' % (p, p, p, p) for p in pids)
     script = os.path.join(APP_UPDATE_DIR, "install-update.bat")
-    with open(script, "w", newline="") as f:
+    with open(script, "w", encoding="utf-8", newline="") as f:
         f.write("@echo off\r\ntitle %s update to v%s\r\necho Installing %s v%s - waiting for %s to close ...\r\n"
                 % (APP_NAME, info["version"], APP_NAME, info["version"], APP_NAME) + wait +
                 'robocopy "%s" "%s" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul\r\n'
@@ -506,8 +506,8 @@ def install_selfcheck(log=lambda t: None, base=None):
     # (a later download or a hand-supplied exe then gets picked up).
     if not os.path.isfile(os.path.join(base, "engines.json")):
         try:
-            with open(os.path.join(base, "engines.json"), "w", encoding="utf-8") as f:
-                json.dump(DEFAULT_ENGINES, f, indent=2, sort_keys=True)
+            write_atomic(os.path.join(base, "engines.json"),
+                         json.dumps(DEFAULT_ENGINES, indent=2, sort_keys=True))
             if DEFAULT_ENGINES:
                 log("Restored the default engine list (%s)." % ", ".join(sorted(DEFAULT_ENGINES.values())))
         except OSError:

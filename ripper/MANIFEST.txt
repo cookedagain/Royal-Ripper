@@ -19,6 +19,7 @@ gui/updates.py
 gui/window.py
 jobs.py
 library.py
+lock.py
 logs.py
 net.py
 nz.py

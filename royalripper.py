@@ -36,6 +36,7 @@ except ImportError:  # lets the core logic be imported/tested without a display
 
 import ripper
 import ripper.paths
+import ripper.lock
 import ripper.logs
 import ripper.net
 import ripper.tools
@@ -47,6 +48,7 @@ import ripper.update
 import ripper.checkup
 import ripper.plugins
 ripper.MODULES.append(ripper.paths)
+ripper.MODULES.append(ripper.lock)
 ripper.MODULES.append(ripper.logs)
 ripper.MODULES.append(ripper.net)
 ripper.MODULES.append(ripper.tools)
@@ -57,7 +59,7 @@ ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
 ripper.MODULES.append(ripper.update)
 ripper.MODULES.append(ripper.checkup)
-from ripper.paths import BASE_DIR, BIN_DIR, IS_WIN, NO_WINDOW, WEATHER_SPIN_CAP, _load_json, _save_json, first_run_needed, nice_name
+from ripper.paths import APP_NAME, BASE_DIR, BIN_DIR, IS_WIN, NO_WINDOW, WEATHER_SPIN_CAP, _load_json, _save_json, first_run_needed, nice_name
 from ripper.net import open_site, proxy_for, url_host
 from ripper.tools import (TK_HINT, build_exe, clean_mac_junk, remove_retired_tools, tool_path)
 from ripper.sites import BROWSER_UA, _api_json
@@ -3006,7 +3008,7 @@ def main():
                   and not sys.argv[i + 1].startswith("-") else None)
         if target:
             try:
-                with open(target, "w") as f:
+                with open(target, "w", encoding="utf-8") as f:
                     f.write(VERSION)
             except OSError:
                 pass
@@ -3015,6 +3017,16 @@ def main():
         return
     if tk is None:
         sys.exit("Tkinter is missing, so the window can't open. " + TK_HINT)
+    if not ripper.lock.acquire(BASE_DIR):
+        # A second copy on the same folder (it runs from USB sticks) must say so and
+        # refuse, not race the first one for queue.json and history.jsonl.
+        try:
+            import tkinter.messagebox as _mb
+            _mb.showinfo(APP_NAME, "Royal Ripper is already running in this folder - close "
+                                   "that copy first if you want to start another one.")
+        except Exception:
+            print("Royal Ripper is already running in this folder.")
+        return
     os.makedirs(BIN_DIR, exist_ok=True)
     try:
         migrate_old_install(lambda t: None)

@@ -24,7 +24,7 @@ import ripper.paths
 from ripper.paths import (APP_ID, ARIA2_WIN_FALLBACK, BASE_DIR, BIN_DIR, ENGINE_DIR,
                           ENGINES_FILE, ENGINE_HINTS, EXE, FFMPEG_SOURCES, GITHUB_API,
                           IS_MAC, IS_WIN, NM3U8_ASSET, NO_WINDOW, OS_NAME, STREAMLINK_DIR,
-                          SYSTEM_INSTALL, VERSION, ytdlp_url)
+                          SYSTEM_INSTALL, VERSION, _load_json, write_atomic, ytdlp_url)
 from ripper.logs import scrub
 from ripper.net import fetch, fetch_text, host_matches, url_host
 
@@ -178,21 +178,15 @@ def load_engines():
         key = (ENGINES_FILE, None)
     if _ENGINES_CACHE["key"] == key:
         return dict(_ENGINES_CACHE["val"])
-    out = {}
-    try:
-        with open(ENGINES_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        out = {str(k).lower(): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        out = {}
+    d = _load_json(ENGINES_FILE, None, shape=dict)  # corrupt -> .broken + a plain line
+    out = {str(k).lower(): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
     _ENGINES_CACHE["key"] = key
     _ENGINES_CACHE["val"] = out
     return dict(out)
 
 
 def save_engines(engines):
-    with open(ENGINES_FILE, "w", encoding="utf-8") as f:
-        json.dump(engines, f, indent=2, sort_keys=True)
+    write_atomic(ENGINES_FILE, json.dumps(engines, indent=2, sort_keys=True))
     _ENGINES_CACHE["key"] = None  # next load re-reads what was written
 
 
@@ -1162,8 +1156,7 @@ def build_exe(log):
         shutil.rmtree(work, ignore_errors=True)
     try:
         os.makedirs(BIN_DIR, exist_ok=True)
-        with open(os.path.join(BIN_DIR, ".exe-version"), "w") as f:
-            f.write(VERSION)
+        write_atomic(os.path.join(BIN_DIR, ".exe-version"), VERSION)
     except OSError:
         pass
     log("Built %s. It runs without Python - keep it in this folder next to bin." % out)

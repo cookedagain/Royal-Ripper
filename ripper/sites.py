@@ -16,7 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from ripper.paths import BASE_DIR, IS_MAC, IS_WIN, SIGNIN_BROWSER_CHOICES
+from ripper.paths import BASE_DIR, IS_MAC, IS_WIN, SIGNIN_BROWSER_CHOICES, _load_json, write_atomic
 from ripper.net import canonical_site, fetch_text, open_site, url_host, host_matches
 
 # ------------------------------------------------------------- site recipes
@@ -777,12 +777,8 @@ def _dpapi(data, protect):
 
 
 def load_logins():
-    try:
-        with open(LOGINS_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    d = _load_json(LOGINS_FILE, None, shape=dict)  # corrupt -> .broken + a plain line
+    return d if isinstance(d, dict) else {}
 
 
 def saved_login(site):
@@ -819,15 +815,13 @@ def save_login(site, user, password):
     d = load_logins()
     d[site] = {"user": user, "pw": base64.b64encode(_dpapi(password.encode("utf-8"), True)).decode("ascii"),
                "pc": platform.node(), "saved": time.strftime("%Y-%m-%d")}
-    with open(LOGINS_FILE, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
+    write_atomic(LOGINS_FILE, json.dumps(d, indent=2))
 
 
 def forget_login(site):
     d = load_logins()
     if d.pop(site, None) is not None:
-        with open(LOGINS_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=2)
+        write_atomic(LOGINS_FILE, json.dumps(d, indent=2))
 
 
 def login_site(url):
