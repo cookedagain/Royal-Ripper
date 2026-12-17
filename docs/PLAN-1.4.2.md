@@ -59,7 +59,7 @@
 - Expected: no crash, a plain-English row status, partial files cleaned or resumable, nothing
   else in the queue affected.
 
-## Phase 4 - Network simulations (local fake server only)
+## Phase 4 - Network simulations (local fake server only) - DONE 0d3a1cb61
 - Timeouts, connection resets, DNS failure, HTTP 403/404/429/500/503, 429 with Retry-After,
   responses that stop halfway, empty bodies, HTML block pages where JSON or video was expected,
   very slow trickle responses, TLS errors, proxy refusing, and going offline mid-queue then back.
