@@ -1,0 +1,8 @@
+# Dev-only tools for the 1.4.2 sweep (docs/PLAN-1.4.2.md Phase 1).
+# Never shipped in the release zip and never imported by the app.
+# Install into a dev venv, e.g.:
+#   python -m venv %TEMP%\rr-dev-venv
+#   %TEMP%\rr-dev-venv\Scripts\python -m pip install -r requirements-dev.txt
+ruff==0.17.7
+bandit==1.9.4
+vulture==2.16

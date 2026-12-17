@@ -629,6 +629,42 @@ class ScaleMathTests(unittest.TestCase):
             self.skipTest("no AppliedDPI value in the registry")
         self.assertAlmostEqual(ripper.gui.window._registry_dpi_scale(), applied / 96.0)
 
+
+class ScalingDebugTests(unittest.TestCase):
+    """The scaling diagnostic (F0-3, 1.4.2 sweep): a dev diagnostic that used to be
+    written on every start - now only when the RR_SCALING_DEBUG env var is on."""
+
+    def test_scaling_debug_only_when_the_env_var_is_on(self):
+        w = SimpleNamespace(winfo_screenwidth=lambda: 1920, winfo_screenheight=lambda: 1080)
+        d = tempfile.mkdtemp(prefix="scaling-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        self.addCleanup(os.environ.pop, "RR_SCALING_DEBUG", None)
+        os.environ.pop("RR_SCALING_DEBUG", None)   # a normal start: no file at all
+        ripper.gui.window.write_scaling_debug(d, w, 1920, 1080, 1.5, 2.0, 1100, 820)
+        self.assertFalse(os.path.exists(os.path.join(d, "scaling_debug.txt")))
+        os.environ["RR_SCALING_DEBUG"] = "1"       # debugging: the same lines as before
+        ripper.gui.window.write_scaling_debug(d, w, 1920, 1080, 1.5, 2.0, 1100, 820)
+        with open(os.path.join(d, "scaling_debug.txt"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("Royal Ripper scaling diagnostic", text)
+        self.assertIn("python: %s" % sys.version.split()[0], text)
+        self.assertIn("primary screen (winfo): 1920x1080", text)
+        self.assertIn("window's monitor: 1920x1080", text)
+        self.assertIn("window's monitor dpi scale: 1.500", text)
+        self.assertIn("ui scale: 2.000", text)
+        self.assertIn("window: 1100x820", text)
+
+    def test_the_start_write_is_gated_not_unconditional(self):
+        # the window's __init__ asks for the diagnostic only behind the env var; the
+        # file name and the writing live in write_scaling_debug, not in the init path
+        import inspect
+        init = inspect.getsource(rr.App.__init__)
+        self.assertIn('os.environ.get("RR_SCALING_DEBUG")', init)
+        self.assertIn("write_scaling_debug(", init)
+        self.assertLess(init.index('os.environ.get("RR_SCALING_DEBUG")'),
+                        init.index("write_scaling_debug("))
+        self.assertIn("scaling_debug.txt", inspect.getsource(ripper.gui.window.write_scaling_debug))
+
 class LogNoiseTests(unittest.TestCase):
     def test_iview_hls_subtitle_warning_is_dropped(self):
         warning = ("WARNING: [abc.net.au:iview] Ignoring subtitle tracks found in the HLS manifest; "

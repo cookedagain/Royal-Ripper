@@ -99,17 +99,10 @@ class WindowMixin:
         root.geometry("%dx%d" % (w, h))
         root.minsize(min(int(820 * self.ui_scale), w), min(int(600 * self.ui_scale), h))
         # one-line scaling diagnostic (overwritten each start) so display sizing can be checked
-        try:
-            with open(os.path.join(BASE_DIR, "scaling_debug.txt"), "w", encoding="utf-8") as _d:
-                _d.write("Royal Ripper scaling diagnostic\n")
-                _d.write("  python: %s\n" % sys.version.split()[0])
-                _d.write("  primary screen (winfo): %dx%d\n" % (root.winfo_screenwidth(), root.winfo_screenheight()))
-                _d.write("  window's monitor: %dx%d\n" % (sw, sh))
-                _d.write("  window's monitor dpi scale: %.3f\n" % dpi)
-                _d.write("  ui scale: %.3f\n" % self.ui_scale)
-                _d.write("  window: %dx%d\n" % (w, h))
-        except Exception:
-            pass
+        # - only when the RR_SCALING_DEBUG env var is on (F0-3: every start used to drop
+        # this dev file in the app folder)
+        if os.environ.get("RR_SCALING_DEBUG"):
+            write_scaling_debug(BASE_DIR, root, sw, sh, dpi, self.ui_scale, w, h)
         # follow the window to another monitor with different scaling (laptop <-> desktop),
         # and Windows scaling changes made while running
         root.bind("<Configure>", self._on_root_configure, add="+")
@@ -1145,6 +1138,25 @@ class WindowMixin:
                 json.dump(self.opts(), f, indent=2)
         except OSError:
             pass
+
+
+def write_scaling_debug(base, root, sw, sh, dpi, scale, w, h):
+    """One-line scaling diagnostic (overwritten each start) so display sizing can be
+    checked from a run someone else had - only written when RR_SCALING_DEBUG is set
+    (F0-3: the app used to drop this dev file in the app folder on every start)."""
+    if not os.environ.get("RR_SCALING_DEBUG"):
+        return
+    try:
+        with open(os.path.join(base, "scaling_debug.txt"), "w", encoding="utf-8") as _d:
+            _d.write("Royal Ripper scaling diagnostic\n")
+            _d.write("  python: %s\n" % sys.version.split()[0])
+            _d.write("  primary screen (winfo): %dx%d\n" % (root.winfo_screenwidth(), root.winfo_screenheight()))
+            _d.write("  window's monitor: %dx%d\n" % (sw, sh))
+            _d.write("  window's monitor dpi scale: %.3f\n" % dpi)
+            _d.write("  ui scale: %.3f\n" % scale)
+            _d.write("  window: %dx%d\n" % (w, h))
+    except Exception:
+        pass
 
 
 def _monitor_dpi_scale(mon):
