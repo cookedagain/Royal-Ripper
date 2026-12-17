@@ -12,7 +12,7 @@ looks the same to a released install. This page describes what stands now.
    `sys.modules.setdefault("royalripper", sys.modules[__name__])`, so any module that
    does `from royalripper import ...` reuses the *running* module instead of loading
    the file a second time (a second copy would mean second locks and caches).
-2. **The literal `VERSION = "1.4.0"` line.** Released 1.3.2 installs read it from the
+2. **The literal `VERSION = "1.4.1"` line.** Released 1.3.2 installs read it from the
    zip's `royalripper.py` with a `^VERSION = "` regex, and `RoyalRipper.bat` findstr's
    it. `ripper/paths.py` carries the same value; a test (`SplitGuards`) fails if the
    two ever drift apart.
@@ -120,8 +120,8 @@ place only. `SplitGuards` fails a test that patches a name through the wrong hom
 
 ## Tests
 
-`tests/test_royalripper.py` is the loader; the suites are `tests/suite_*.py` (gui, net,
-logins, tools, jobs, updates, release, ...), discovered through its `load_tests`.
+`tests/test_royalripper.py` is the loader; the suites are `tests/suite_*.py` (gui, queue,
+net, logins, tools, sites, updates, release, gaps, presets, protected, ...), discovered through its `load_tests`.
 `tests/_common.py` sets the path, loads `royalripper.py` as a module named `royalripper`
 (the same trick the loader's `sys.modules.setdefault` protects), and exports the names
 the suites use. The ffmpeg-dependent tests need `RR_TEST_BIN` pointed at a folder with
