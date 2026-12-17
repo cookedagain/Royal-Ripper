@@ -3488,3 +3488,54 @@ Final checklist (numbers):
 - No merge, no tag, no push performed. Branch qol-1.4.1 carries the commits; VERSION
   is 1.4.1. The owner scans the zip (and re-points README's VirusTotal line at
   72f95766...), publishes 1.4.1 as a pre-release, then merges/tags.
+
+
+## 2026-12-17 - 1.4.1 published as a pre-release
+
+- Merge/push: qol-1.4.1 fast-forwarded into main (086c50534, 40 commits ahead of the
+  old main 92d65eab4; the branch had never been pushed), pushed to origin main;
+  lightweight tag v1.4.1 created on that commit and pushed (same style as v1.4.0:
+  git cat-file -t v1.4.1 = commit). origin at tag time: main = v1.4.1 = 086c50534.
+- Zip rebuild from the tag (clean git worktree of v1.4.1, tools/make_release.py):
+  the first rebuild hashed 63a3c8fc..., NOT the rehearsal zip's 72f95766.... Stopped
+  before uploading and checked: main and the tag are the same commit (empty diff);
+  the mismatch came from (1) make_release.py putting the build time into every
+  ZipInfo (a second rebuild from the same tag gave 0aafcc7a..., identical member
+  bytes), and (2) the rehearsal zip was built in the dev working tree where 7
+  members (SECURITY.md, ripper/gui/gaps.py, the two plugin source.json files and
+  three tackons extractors) had LF endings - a clean checkout (core.autocrlf=true)
+  writes them CRLF (+73 bytes), matching how the 1.4.0 zip was built. Asked the
+  owner, who chose to ship the clean tag build.
+- Shipped zip: built from the clean tag worktree - 37 files / 49 entries / 319,757
+  bytes, SHA-256 63a3c8fca3845e29e9d3a5fed4fcc3867db08b839386d0d950cdbc304af4b2fe,
+  with its matching SHA256SUMS.txt. Secret/personal sweep of every member, the
+  AV-fix bat and the release notes: no emails, user paths, private names or tokens
+  (only the public TVNZ API constant and API field names that shipped in 1.4.0, and
+  the documentation IP examples).
+- VirusTotal scan (no API key: uploaded the exact zip through the in-app browser -
+  made VT's shadow-root #fileSelector input visible, browser.files.upload on its
+  ref, Confirm upload): "The file has been analyzed. 0 of 64 security vendors
+  flagged this file." / "No security vendors flagged this file as malicious".
+  Permalink:
+  https://www.virustotal.com/gui/file/63a3c8fca3845e29e9d3a5fed4fcc3867db08b839386d0d950cdbc304af4b2fe
+- GitHub release created as a PRE-RELEASE:
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.1 - title "Royal
+  Ripper 1.4.1", body = README "New in 1.4.1" verbatim, draft=false,
+  prerelease=true; assets RoyalRipper-v1.4.1.zip (319,757 B, digest
+  sha256:63a3c8fc...), SHA256SUMS.txt (89 B) and RoyalRipper-AV-fix.bat (4,960 B,
+  sha256 f29a9949b89fcf68d2dd70a03450418c6ec870fae85593495953094256ab3b82).
+- README line 3 pointed at the new scan in its own commit 4278309cc ("README line
+  3: VirusTotal permalink to the 1.4.1 zip - 0/64 engines (clean)."), pushed to
+  main; the tag stays on 086c50534 (the shipped zip's README cites the previous
+  scan - a zip can't carry its own scan's link).
+- Spare copy updated through the real pre-release: a fresh copy of the v1.4.0
+  install in temp with "Get beta updates" ticked - its own v1.4.0
+  check_app_update (beta channel, real api.github.com) offered v1.4.1 with
+  prerelease=True; prepare_app_update downloaded RoyalRipper-v1.4.1.zip from the
+  release asset URL and logged "The update zip is SHA-256 verified against the
+  release's checksum file."; install-update.bat -> Update RoyalRipper.bat -> the
+  app window "Royal Ripper v1.4.1" after 15.4 s, log "Royal Ripper v1.4.1 started"
+  + "Ready. yt-dlp: ...". 37/37 release files match the zip byte-for-byte, the user
+  files are unchanged, settings kept (beta_updates True, 64 keys).
+- Still to do after a few quiet days (owner / next session): un-tick the pre-release
+  box on the GitHub release so it becomes the latest stable.
