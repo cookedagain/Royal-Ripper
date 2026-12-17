@@ -3539,3 +3539,5 @@ Final checklist (numbers):
   files are unchanged, settings kept (beta_updates True, 64 keys).
 - Still to do after a few quiet days (owner / next session): un-tick the pre-release
   box on the GitHub release so it becomes the latest stable.
+
+- Update (owner, same day): the pre-release tick was cleared on the v1.4.1 release (gh release edit v1.4.1 --prerelease=false --latest). Release now: draft=false, prerelease=false; /releases/latest resolves to v1.4.1.
