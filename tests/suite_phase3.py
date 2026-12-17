@@ -160,6 +160,7 @@ class UpdateDownloadFullDisk(unittest.TestCase):
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
         real_open = builtins.open
 
         class Full:
