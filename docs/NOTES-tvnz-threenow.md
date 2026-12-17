@@ -3748,3 +3748,59 @@ Owner approved Phase 3 with two checks, both done failing-first, then Phase 4 ne
 - Suite 790 -> 808 (18 new). Gates: 808 OK both Pythons, pyflakes clean both, kwarg sweep
   OK: 66, GUI smoke == all good (the smoke constructs the real App, so the new init/opts
   paths ran there too). Commit 146195980 (code+tests); docs in the next commit.
+
+## 2026-12-17 (latest) - sweep-1.4.2: Phase 4 network simulations, commit 0d3a1cb61
+
+One session, one phase: the local-fake-server network sweep. Probe first
+(opencode\p4\probe_phase4.py), then failing-first tests, then three small fixes.
+
+- **Fixes (all wording/integrity, no behaviour risk):**
+  1. HTTP 500 had no friendly row (only 50[23]/"bad gateway" did) - added a generic
+     5xx row AFTER the 50[23] row so the pinned "(bad gateway)" string for 502/503
+     is untouched (first match wins).
+  2. net.fetch saved a truncated body as a complete file (Content-Length promised
+     1000, server sent 300 and hung up - dest got 300 bytes silently). fetch now
+     raises "the download stopped partway (300 of 1000 bytes) - try again" when the
+     byte count disagrees with Content-Length; the temp is cleaned, the destination
+     is untouched. Only `fetch` got the check (tool/update zips); fetch_text bodies
+     stay unchecked (their JSON parse is the safety net - and that parse now speaks
+     plainly, fix 3).
+  3. A block page where a site's JSON API lives raised "Expecting value: line 1
+     column 1". sites._api_json now wraps json.loads and raises plain words; a new
+     FRIENDLY row ("web page instead of data") carries them to the row status.
+  4. The network FRIENDLY row's pattern now also matches "no connection could be
+     made"/WinError 10061 (refused proxy) and WinError 10054/"forcibly closed" (real
+     RST) - the texts NET_RETRY_TEXT already matched, so words and retry behaviour
+     are now consistent. No wording changed, only the pattern grew.
+- **The outage arithmetic is sound and now pinned:** initial attempt -> full 24x0.5s
+  backoff (checked against stop_flag every step) -> one quick retry -> Failed with
+  plain words -> ONE auto-retry armed ~10 min later (weather-gated, capped) -> that
+  auto-retry brings its own quick retry -> 4 attempts total -> give up. Three rows
+  in an outage each get their own 2 attempts and the queue never stalls. The sleeps
+  are counted via a patched time.sleep, the auto-retry timer via a recorded FakeTimer
+  fired explicitly between runs - the tests run in ~7 s and stay deterministic.
+- **Harness lessons (Windows loopback, the hard way):**
+  - Windows bypasses proxies for LOOPBACK URL hosts (proxy_bypass registry default:
+    127.* is "local"), so a proxy-table test with host "127.0.0.1" silently goes
+    direct - the request landed on my own fake server and "didn't raise". The
+    per-site proxy feature always uses real site hosts, so the test does too
+    ("proxytest.local"); with a proxy in play the origin host is never resolved,
+    so no DNS is needed.
+  - Port 9, which the probe had used for "refused", started TIMES-OUT-ing mid
+    session (firewall filtering) - a hardcoded dead port is a trap. The
+    deterministic refusal: fill a listener's backlog with one connect, close the
+    listener - the accepted connection keeps the port held and every new connect
+    is refused instantly. No probing, no firewall surprises.
+  - A fetch_text(timeout=5) probe of the DoH rescue timed out before DoH ever ran:
+    the SYSTEM resolver's slow failure ate the budget. The machinery was fine all
+    along (suite_net already unit-covers it); the end-to-end test uses a .invalid
+    name plus a fake doh_resolve so it stays local and fast.
+  - PowerShell buffering: a pipeline ending in Select-Object -Last N shows nothing
+    until the whole unittest run finishes - fine for gates, hopeless for debugging
+    hangs. (There was a hang: the probing dead-port loop above.)
+- Suite 808 -> 831 (23 new: StatusWords 5, FetchIntegrity 3, BlockPageJson 2,
+  Refusals 4, CertAndDoh 3, TimeoutEverywhere 2, OutagePacing 4). Gates: 831 OK on
+  3.14.6 and 3.12.10, pyflakes clean both, kwarg sweep OK: 66, GUI smoke == all
+  good. Commit 0d3a1cb61 (code+tests); SWEEP section and this note in the next
+  commit; then the plan DONE marker. Phase 5 (tools and processes) is next per the
+  plan - one phase per session, so it starts in the NEXT session.

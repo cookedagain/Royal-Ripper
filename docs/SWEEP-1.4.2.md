@@ -432,3 +432,55 @@ serials; a missing letter reports None; a subfolder reports its root's serial.
 
 Gate results (commit 146195980): 808 tests OK on 3.14.6 (220.1 s) and 3.12.10 (219.9 s);
 pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
+
+---
+
+## Phase 4 - Network simulations (2026-12-17, commit 0d3a1cb61)
+
+Local fake server only: an http.server whose handler plays every failure mode (plus raw
+sockets for the RST and the trickle), pointed at the app's own paths - `net.fetch_text`,
+`net.fetch`, `sites._api_json`, the per-site proxy table, the DoH fallback - and the real
+worker loop for the outage arithmetic. Probe evidence: `opencode\p4\probe_phase4.py`
+(findings below are the probe's, then made failing-first tests).
+
+| scenario | finding | test(s) in tests/suite_phase4.py |
+|----------|---------|----------------------------------|
+| HTTP 403/404/503 | words already plain (refused / expired / rough patch) | `StatusWords.test_403/404/503_*` |
+| HTTP 429 (+ Retry-After) | words plain; the site's own Retry-After header survives to the caller | `test_429_says_to_wait_a_while_and_keeps_retry_after` |
+| HTTP 500 | GAP: no words - the row said "Failed - see the log" | FIXED: new FRIENDLY row -> `test_500_says_something_plain_too` |
+| body stops halfway (300 of 1000) | GAP: `net.fetch` saved the truncated body as a complete file | FIXED: length check -> `FetchIntegrity.test_a_body_that_stops_halfway_is_not_saved_as_complete` |
+| empty body (204) | lands as an empty file (pin) | `test_an_empty_body_still_lands_as_an_empty_file` |
+| HTML block page where JSON was expected | GAP: the row showed the cryptic "Expecting value: line 1 column 1" | FIXED: `_api_json` plain raise + FRIENDLY row -> `BlockPageJson` (both tests) |
+| HTML block page where video was expected | yt-dlp's own error, already mapped (unsupported url / not found rows) | existing `suite_sites`/`suite_queue` wording tests |
+| very slow trickle | the timeout guards each read, not the whole download - a 20-byte dribble completes (pin) | `test_a_slow_trickle_is_not_cut_off_by_the_timeout` |
+| stalled server (timeout) | TimeoutError at the set timeout; plain words; the quick-retry pattern matches (pin) | `Refusals.test_a_timeout_says_the_network_words` |
+| connection reset (real RST) | GAP: Python's "[WinError 10054] ... forcibly closed" matched no friendly row (yt-dlp's "Connection reset by peer" already did) | FIXED: pattern extended -> `test_a_reset_connection_is_a_network_problem_not_see_the_log` |
+| DNS failure | "getaddrinfo failed" words already plain (pin) | `test_a_dead_name_says_the_network_words` |
+| DNS failure rescued by DoH | the global getaddrinfo wrapper + DoH works end to end (fake resolver, local server) (pin) | `CertAndDoh.test_doh_rescues_a_name_the_system_resolver_refused` |
+| DoH knows nothing either | the original getaddrinfo failure surfaces with the plain words (pin) | `test_doh_without_an_answer_still_says_the_network_words` |
+| TLS error | fetch_text falls back to the system downloader and the temp is cleaned (pin) | `test_a_certificate_error_falls_back_to_the_system_downloader` |
+| proxy refusing | GAP: no plain words. (Also noted: Windows bypasses per-site proxies for loopback URL hosts - `proxy_bypass`; the test uses a real site host as the app does.) | FIXED: pattern extended -> `test_a_refused_proxy_is_a_network_problem_not_see_the_log` |
+| offline mid-queue then back | rows fail individually, the queue keeps going, Start picks them up when the internet returns | `OutagePacing.test_the_queue_rides_out_an_outage_when_the_internet_returns` |
+
+The plan's four checks:
+
+1. **Every network call has a timeout** - pinned structurally (`TimeoutEverywhere`):
+   `net.open_site` *requires* a timeout argument, the only `urllib.request.urlopen` in the
+   tree is the one inside `open_site`, and every `open_site(` call site (ripper/, gui/,
+   royalripper.py) passes one. The trickle test pins the useful half of the semantics:
+   the timeout is per read, so a slow but alive download is never cut off.
+2. **Retries back off and give up** - a network-text failure waits the full backoff
+   (24 x 0.5 s sleeps, counted not slept) then tries once more; the row then fails with
+   plain words and arms its ONE auto-retry about ten minutes later. That auto-retry
+   brings its own quick retry, so a persisting outage costs a row exactly 4 attempts,
+   then `item["retried"]` stops any further arming - it stays Failed until a human Retry.
+3. **A whole-site outage doesn't burn through every row's retries in seconds** - three
+   rows during an outage: each gets exactly its 2 attempts (initial + the waited-out
+   quick retry), all rows still processed, stop_flag never set, and the spare auto-retry
+   is spaced ~10 minutes later rather than burned immediately.
+4. **Status text says what happened and what to do** - the four wording fixes above
+   (500, truncated download, block page, refused proxy/reset) and the six plain-word
+   pins that were already right (403/404/429/503, timeout, DNS).
+
+Gates (commit 0d3a1cb61): 831 tests OK on 3.14.6 (226.7 s) and 3.12.10 (227.3 s);
+pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
