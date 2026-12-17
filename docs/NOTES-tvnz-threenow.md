@@ -3570,3 +3570,31 @@ Final checklist (numbers):
 - Measurement scripts live in temp opencode p0\ (make_sandbox.py, baseline.py, month.py,
   longfuncs.py); sandboxes under temp\opencode\p0\sb-*. The real install was never touched
   (bin tools copied read-only from the RR_TEST_BIN folder; suite's working-folder guard green).
+
+
+## 2026-12-17 - 1.4.2 sweep Phase 1 (static sweep)
+
+- Owner's Phase 0 dispositions applied to docs/SWEEP-1.4.2.md first (F0-1 won't fix; F0-2
+  Phase 7 prune >90 days; F0-3 fix now; Phase 8 only >=20% wins).
+- Dev venv under %TEMP%\opencode\p1-venv (ruff 0.17.7, bandit 1.9.4, vulture 2.16), pinned in
+  the new requirements-dev.txt (dev-only, never shipped).
+- F0-3 fixed (6261c8f51): scaling_debug.txt now only written when RR_SCALING_DEBUG is set; write
+  moved to window.write_scaling_debug(); 2 new tests, failing-first (suite_gui.ScalingDebugTests).
+  Suite count is now 724 on both Pythons.
+- Static sweep triage (details + rows F1-1..F1-8 in SWEEP): ruff 189 hits all style/verified
+  harmless (B023 closures consumed in-iteration; B008 deliberate early binding); bandit 132
+  hits all by design (B105 = TVNZ public OAuth secret + API password); vulture 53 hits with
+  nothing provably dead outside R1; no bare except, no mutable defaults; no thread touches
+  tkinter (pump-queue pattern holds); one theoretical _PROXY_MAP clear+update tear (won't fix);
+  11 subprocess.run without timeout - report-only, Phase 5 owns hangs; 9 open() without
+  encoding + 7 without with - all harmless ASCII/immediate-close patterns.
+- Lesson learned the hard way: vulture flagged win._gaps_* as unused; grep over *.py, ripper/...,
+  tests/... said dead; the GUI smoke gate (docs/_gui_smoke121.py) turned out to read those attrs
+  as its inspection handles - smoke failed on both Pythons, the removal was reverted with
+  git checkout, smoke green again. Dead-code greps in this repo must always include docs\*.py.
+  WIDEVINE_KEYS_CACHE_FILE (royalripper.py:299, R1) is the one genuine unused constant - stays
+  report-only.
+- Gates: 724 tests OK on 3.14.6 (217.4 s) and 3.12.10 (217.2 s); pyflakes clean on both - this
+  phase extended the pyflakes gate to ripper/ as well (was royalripper.py + tests only);
+  kwarg sweep OK: 65 both; GUI smoke == all good both.
+- Tool scripts kept in %TEMP%\opencode\p1\ (targeted.py AST scans, peek_*.py).
