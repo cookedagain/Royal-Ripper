@@ -28,7 +28,7 @@
   window open; size of every file the app writes after a simulated month of use (history, logs,
   archive, queue, caches); the 10 longest functions by line count.
 
-## Phase 1 - Static sweep
+## Phase 1 - Static sweep - DONE 4301001d6
 - Run ruff (default rules + bugbear), bandit, and vulture (dead code) over ripper/ and
   royalripper.py outside the protected block. Triage every hit: real bug / harmless / false
   positive. Fix real bugs (test first). Dead code: list it; remove only when you can prove it's
