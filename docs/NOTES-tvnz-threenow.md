@@ -3375,3 +3375,116 @@ settings.json after the smoke).
 Gates: 722 tests OK on 3.14.6 and 3.12.10 (~214 s each; run's own count - the 4 new
 SigninWordingTests included), pyflakes clean on both Pythons for every touched file,
 kwarg sweep OK (65), GUI smoke == all good with zero TclError/Traceback lines.
+
+
+## 2026-12-17 - FINAL: release prep and the v1.4.0 -> v1.4.1 rehearsal
+
+Release prep (commit 2c3978309):
+- VERSION = "1.4.1" in royalripper.py and ripper/paths.py (the paths docstring
+  literal too); the two version pins follow (suite_net's rr.VERSION check and the GUI
+  smoke's "VERSION is 1.4.1 ..." check). The three bats' rem RoyalRipper-bat-version
+  markers were stamped 1.4.1 by a binary replace (CRLF, BOM-free, @echo off kept;
+  RepoBatTests passes).
+- README: the History list gains the 1.4.1 one-liner; "New in 1.4.1" already covered
+  every task 1-13 - 14 bullets (Leaving soon, Plain file naming, Find missing episodes,
+  Queue control, ABC/SBS sign-ins survive a locked browser, Start the queue later ...,
+  Option presets, Keyboard shortcuts, The layout is remembered, Offers links you've
+  copied, The queue shows sizes, Watch list details, Small fixes, First-time setup).
+  The README VirusTotal line still points at the shipped v1.4.0 zip
+  (b035d9d8a5bb708a783ae169f5be9c4caaecfc94c7922bb317fb4d4935b954ee): the owner
+  re-points it at the 1.4.1 zip after scanning it, when publishing (this step does
+  not publish).
+- docs/ARCHITECTURE.md: the literal VERSION line is 1.4.1; the tests suites list
+  names the real suites (gui, queue, net, logins, tools, sites, updates, release,
+  gaps, presets, protected, ...). ripper/gui/gaps.py (the one new module since 1.4.0)
+  was already in the package table; ripper/MANIFEST.txt has 23 entries (22 .py modules
+  + itself) and matches the tree exactly - the 1.4.1 ship list is the 1.4.0 one plus
+  ripper/gui/gaps.py (36 -> 37 files, nothing removed).
+- Built the zip with tools/make_release.py: logs/rel141/RoyalRipper-v1.4.1.zip - 37
+  files, 49 entries, 319,684 bytes, SHA-256
+  72f95766b441d397f5d0f34d7432c7d246cf499a8cff3cc714acb16e4821f680 (v1.4.0 was 36
+  files, 281,746 bytes) + logs/rel141/SHA256SUMS.txt carrying that hash. Verified
+  independently: hash matches the sums file, both VERSION lines 1.4.1, gaps.py and
+  the MANIFEST aboard, both launchers BOM-free/CRLF/stamped 1.4.1, no empty files, no
+  tests/docs/tools strays.
+
+Rehearsal (real v1.4.0 -> 1.4.1; scratch scripts in %TEMP%\opencode\rehearsal141):
+Start point: the shipped v1.4.0 zip (logs/rel140/RoyalRipper-v1.4.0.zip, its SHA-256
+checked against its SHA256SUMS.txt) extracted into two temp installs (install-py,
+install-exe). User state a real v1.4.0 install has: a real v1.4.0 settings.json (the
+real v1.4.0 app-written file from the 1.4.0 rehearsal - 64 keys: every 1.4.0 default
+and none of the six 1.4.1 additions clipboard_offer, expiring_days, layout, presets,
+size_estimates, when_done; outdir local, proxies/NZ proxy blanked), archive.txt,
+history.jsonl (2 entries), watchlist.json (1 show, proper dict shape), logins.dat,
+engines.json mapping 9now.com.au -> a real copied engine exe, a store plugin
+(storeplug2026) beside the bundled sbsfix2026/tackons2026, the real tools copied from
+the runtime bin (non-empty stubs for streamlink/mkvmerge/SubtitleEdit so nothing big
+downloads), a fresh bin/.last-watch-check stamp, and a stale ripper/old_module.py +
+its __pycache__ entry. The exe leg first built its own v1.4.0 RoyalRipper.exe with
+v1.4.0's --build ("Self-check passed: RoyalRipper.exe reports v1.4.0",
+bin/.exe-version 1.4.0).
+GitHub stood in as a local HTTP server on 127.0.0.1:8765 serving
+/repos/cookedagain/Royal-Ripper/releases/latest + the 1.4.1 zip and SHA256SUMS.txt;
+the updater code run was the install's OWN v1.4.0 ripper.update check_app_update ->
+prepare_app_update -> install-update.bat -> Update RoyalRipper.bat -> royalripper.py
+--update (+ --build on the exe leg), then RoyalRipper.bat.
+- a) v1.4.0 accepted v1.4.1 as newer: check_app_update returned version 1.4.1 on both
+  legs (the stand-in server logged the releases/latest fetch).
+- b) user files byte-identical after both updates: settings.json, archive.txt,
+  history.jsonl, watchlist.json, logins.dat, engines.json, the store plugin (2 files),
+  ffmpeg/ffprobe/aria2c/N_m3u8DL-RE/7zr and the copied engine exe all unchanged
+  (SHA-256 before/after). yt-dlp.exe and 5 bundled plugin files changed - the app's
+  own shipped pieces updating themselves during --update, as in the 1.4.0 rehearsal.
+- c) the app starts from the .py (RoyalRipper.bat -> pythonw "royalripper.py", window
+  title "Royal Ripper v1.4.1", install log "Royal Ripper v1.4.1 started" + "Ready.
+  yt-dlp: ...") and from the rebuilt exe (Update bat rebuilt RoyalRipper.exe with
+  1.4.1's --build, bin/.exe-version 1.4.1, window title "Royal Ripper v1.4.1" as
+  RoyalRipper.exe, same log lines).
+- d) ripper/old_module.py and its __pycache__ entry were pruned on the update run;
+  nothing outside ripper/ was touched.
+- e) zero startup dialogs: recorded main() starts (messagebox stubbed/recorded like
+  the smoke, window withdrawn, every tk.Toplevel recorded) on both updated installs ->
+  popped [], toplevels [], first_run_needed False, no wizard.
+- f) plugins and settings work through the updated code: installed_plugins() ->
+  sbsfix2026 "Royal Ripper (built in)", tackons2026 "Royal Ripper (built in)",
+  storeplug2026 "someone/storeplug2026"; settings load (Video / 1080p / mp4 / Title /
+  Off), the watch list loads ABC News, history has 2 entries, the archive is present,
+  the engines.json mapping is kept.
+- g) updating twice is harmless: the updated installs' own check_app_update against
+  the same 1.4.1 release returns None on both legs; a repeat Update RoyalRipper.bat
+  run launched the v1.4.1 app again and changed nothing in the .py leg's install tree
+  (0 files, ignoring the Extractors bin-junction alias); the exe leg rebuilt only
+  RoyalRipper.exe (still v1.4.1; no other file changed).
+- h) SHA256SUMS verifies: prepare_app_update logged "The update zip is SHA-256
+  verified against the release's checksum file." and the downloaded release.zip
+  hashed to 72f95766... on both legs; after the update all 37 zip files are on disk
+  in both installs and match the zip byte-for-byte.
+- i) both launcher bats in both installs carry "rem RoyalRipper-bat-version: 1.4.1",
+  BOM-free, CRLF, starting @echo off.
+- Migrations on the real v1.4.0 settings.json (updated py install; the values set to
+  the old ones a 1.4.0 user who picked them would have): template "Plex / Jellyfin
+  (TV Shows + Movies folders)" -> "Show / Season folders", nfo "Kodi / Jellyfin
+  (XML)" -> "Off"; the app log carries "Your settings moved over: file naming '...'
+  is now called 'Show / Season folders' (the folders it makes didn't change) and the
+  XML .nfo option was retired - .nfo is now Off."; settings.json is rewritten (70
+  keys = 64 + the six 1.4.1 defaults); a second load adds no note.
+- First-run wizard after the update: first_run_needed() False on both updated
+  installs, no Toplevel was created during the recorded starts, wizard_win never set
+  - the wizard does not appear after the update.
+
+Final checklist (numbers):
+- Full suite: 722 tests OK on Python 3.14.6 (216.4 s) and 3.12.10 (214.6 s) with
+  RR_TEST_BIN=Z:\scratch rip\bin; the new sign-in wording, the five-file first-run
+  gate, and all 1.4.1 tasks included.
+- pyflakes clean on both Pythons for every touched file; kwarg sweep OK: 65 module
+  functions; GUI smoke: 37 PASS checks, == all good, 0 TclError/Traceback.
+- Zip: RoyalRipper-v1.4.1.zip, 37 files / 49 entries / 319,684 bytes, SHA-256
+  72f95766b441d397f5d0f34d7432c7d246cf499a8cff3cc714acb16e4821f680, SHA256SUMS.txt
+  agrees (1.4.0: 36 files / 281,746 bytes).
+- README "New in 1.4.1": 14 bullets covering tasks 1-13; History gains 1.4.1;
+  ARCHITECTURE literal updated; MANIFEST 23 entries (22 modules + itself).
+- Rehearsal: a-i pass on both the .py and exe legs; the Plex/Kodi migrations pass;
+  the first-run wizard does not appear after the update.
+- No merge, no tag, no push performed. Branch qol-1.4.1 carries the commits; VERSION
+  is 1.4.1. The owner scans the zip (and re-points README's VirusTotal line at
+  72f95766...), publishes 1.4.1 as a pre-release, then merges/tags.
