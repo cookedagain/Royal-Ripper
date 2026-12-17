@@ -358,3 +358,77 @@ work folder name only).
 One transient error appeared on a single 3.12 full run and never again in two further
 full runs - the leaked http.server socket in UpdateDownloadFullDisk's cleanup was
 closed and the per-module census confirms 790.)
+
+---
+
+## Owner checks 1+2 on Phase 3 (2026-12-17, commit 146195980)
+
+### Check 1 - the 11 Phase 3 scenarios, outcome and test names
+
+| # | scenario (probe) | outcome | test(s) |
+|---|------------------|---------|---------|
+| P1 | disk full during a state-file save (write_atomic) | old file intact; the half-written `.new` temp is left and swept at the next startup | `test_a_full_disk_write_leaves_a_temp_the_startup_sweep_takes` (+ P1b sweep count) |
+| P2 | antivirus holds the replace (WinError 5) | old file intact, temp cleaned, plain raise (callers swallow) | `test_an_antivirus_held_replace_leaves_the_old_file_and_no_temp` (new pin) |
+| P3 | disk full through `save_queue` (the app's real call) | quiet, no crash, old queue.json intact, no temp litter | `test_a_full_disk_never_damages_the_queue_file` |
+| P4 | save folder deleted mid-download (`move_finished`) | the folder is recreated and the file lands - now only when the drive root exists and the volume matches (check 2 below), else the queue pauses | `test_a_vanished_save_folder_is_recreated_and_the_file_lands` + the new SaveVolumeGuard / SaveFolderPause / GoneFolderRowFlow tests |
+| P5 | antivirus holds the finished file's destination | logs `Couldn't move <file> into the save folder: ...`, moves 0, the file stays in the work folder (the row-level FILELOCK auto-retry covers the real run) | `test_a_held_destination_leaves_the_file_in_work_and_says_so` (new pin) |
+| P6 | paths over 260 characters | saves fine on this PC (LongPathsEnabled=1; F3-3 stands - the app has no `\\?\` handling of its own) | `test_a_path_over_260_characters_still_saves` (new pin) |
+| P7 | filename zoo: emoji, accents, Chinese, Arabic, trailing dots/spaces, reserved names, every illegal char, 200-char titles | `nice_name` sanitises all of them; the torture title creates real show/season folders | `test_every_title_makes_a_real_windows_safe_folder` (new) + existing `suite_tools.NiceNameTests` (illegal chars, full-width colon, CON) |
+| P8 | free-space lookup on a partly-deleted path | `disk_free_gb` walks up to the live drive and reports it | `test_the_free_space_check_walks_up_to_the_live_drive` (new pin) |
+| P9 | friendly mapping for disk full / access denied | already mapped (the save-drive-full and can't-save-there rows) | `test_disk_full_and_read_only_keep_their_plain_words` |
+| P10 | reserved-name work folder (CON, NUL, COM1) | created fine on this Win11 PC; F3-2 fixed the older-Win10 `makedirs` failure | `test_reserved_names_get_the_underscore_prefix`, `test_ordinary_names_are_untouched` |
+| P11 | disk full during the update download (`net.fetch`, local http.server) | plain raise, temp cleaned, the old file untouched | `test_a_full_disk_keeps_the_old_download_and_cleans_the_temp` |
+
+The owner's named confirmations, specifically:
+
+- **Disk full during a download**: yt-dlp's no-space stderr maps to "The save drive is full"
+  (`test_disk_full_and_read_only_keep_their_plain_words`); the row fails through the worker's
+  catch-all and the rest of the queue is unaffected (existing catch-all characterisation tests).
+- **Disk full during a mux**: pinned end to end through `_recipe_finish` - mkvmerge fails, the
+  ffmpeg fallback fails with "ffmpeg couldn't mux the file: ... No space left on device", that
+  line survives the log filter (`keeps_item_line` keeps the "ffmpeg " prefix) and maps to
+  "The save drive is full". `test_a_disk_full_mux_reports_the_drive_being_full` (new). No fix
+  was needed - the fallback already carried the words; the test now guarantees it stays so.
+- **Disk full during a queue save (old file intact)**: `test_a_full_disk_never_damages_the_queue_file`
+  and the write_atomic pins above.
+- **Network-drive save folder going offline**: the same mechanics as a unplugged stick - an
+  offline/unreachable root is `os.path.exists == False` and `volume_serial == None`, so the new
+  pause guard covers it (gone-drive tests; the SaveVolumeGuard tests exercise the exact
+  root-gone path). A row that fails mid-download on the offline drive says the plain mapping.
+- **Titles with emoji / Chinese / Arabic / trailing dots and spaces / every illegal character**:
+  `test_every_title_makes_a_real_windows_safe_folder` (new, real makedirs + listdir round trip)
+  and `suite_tools.NiceNameTests`.
+
+### Check 2 - the vanished save folder pauses instead of writing anywhere (commit 146195980)
+
+Design, as the owner specified:
+
+- `jobs.volume_serial(path)` measures the volume serial number (Windows
+  `GetVolumeInformationW`; POSIX `st_dev`) - the number `dir` shows for a volume. It survives
+  the drive letter moving and dies with the stick, so it tells a swapped stick from the one
+  the folder was last used on. None when unmeasurable (drive gone).
+- The serial is **recorded while the folder was last fine** (`_record_save_volume`, called at
+  every queue pickup before a row starts) and persisted in two hidden, non-widget settings keys
+  (`outdir_serial` / `outdir_serial_path`) so a stick swapped while the app was closed is caught
+  on the next start. The recorded serial is only trusted for the folder it was measured for.
+- **Recreate only when the drive root still exists AND the volume matches**: `move_finished`
+  now takes the recorded serial and raises `SaveFolderGone` (message: the owner's wording -
+  "Your save folder on E:\ isn't there - plug the drive back in or pick another folder")
+  otherwise. An unmeasurable volume falls back to the root check, never a spurious pause.
+- **The queue pauses at every write-into-save-folder moment**, all through one helper
+  (`_pause_for_save_folder`): the pickup gate before a row starts (mirrors the
+  "Waiting - drive low on space" pause: log + one warning + one notification + stop), the audio
+  row's `move_finished` (returns Stopped with the status "Waiting - save folder missing"; the
+  completed files stay in the work folder and a later Start picks them up), the recipe route
+  before it muxes into the save folder, and the worker catch-all when a row hits the gone drive
+  mid-download (that row fails with the plain mapping; the rest of the queue waits for Start).
+  Nothing is written anywhere while paused, and a second tripping row adds no second dialog.
+- Both cases tested: drive gone (real missing drive letter on this PC) and a different volume
+  on the same letter (patched serial) - at the `move_finished`, `save_folder_problem`, pickup,
+  mid-download and recipe levels. 18 new tests.
+
+Real-volume sanity on this machine: C:, Z: (the USB stick) and D: report distinct stable
+serials; a missing letter reports None; a subfolder reports its root's serial.
+
+Gate results (commit 146195980): 808 tests OK on 3.14.6 (220.1 s) and 3.12.10 (219.9 s);
+pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.

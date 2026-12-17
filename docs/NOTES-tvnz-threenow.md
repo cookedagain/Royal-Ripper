@@ -3704,3 +3704,47 @@ Branch sweep-1.4.2, one session, four commits: 5b0aeb0fa (items 1-4 code+tests),
 - Scripts kept in %TEMP%\opencode\p3\ (measure_saves.py, validate_items.py,
   probe_phase3.py, probe_sandbox.py); sandboxes under temp\opencode\p3\ and
   Z:\scratch rip\logs\p3usb\ (harness-cleaned). The real install was never touched.
+
+## 2026-12-17 (later) - sweep-1.4.2: Phase 3 owner checks 1+2, commit 146195980
+
+Owner approved Phase 3 with two checks, both done failing-first, then Phase 4 next.
+
+- **Check 2 (the big one): the vanished save folder now pauses the queue instead of
+  writing to the wrong stick.** jobs.py gained volume_serial (Windows GetVolumeInformationW,
+  POSIX st_dev), drive_root, save_folder_problem and SaveFolderGone with the owner's exact
+  message. The volume serial is recorded while the folder was last fine - at every queue
+  pickup - and persisted in two hidden non-widget settings keys (outdir_serial +
+  outdir_serial_path) so a stick swapped while the app was closed is caught on the next
+  start. load_settings only keeps DEFAULTS keys, so the keys had to be added there
+  (following the presets/layout pattern); self.v round-trips everything so opts() folds
+  the pair back in from plain attributes (Tk variables must not be set from the worker
+  thread). move_finished takes the serial and refuses to recreate unless the drive root
+  exists AND the serial matches; unmeasurable = root check only, never a spurious pause.
+  The queue pauses via one helper at four moments: pickup (the low-disk pause's pattern:
+  log + one warning + one notify + stop, row back to Queued), the audio move_finished
+  (Stopped, "Waiting - save folder missing", file stays in work and a later Start picks
+  it up), the recipe route before muxing into the save folder, and the worker catch-all
+  (row fails with the plain mapping, queue stops). Both owner cases tested: gone drive
+  (real missing letter) and swapped volume (patched serial). Real-volume sanity: C:/Z:/D:
+  distinct stable serials, missing letter None, subfolder matches root.
+- **Check 1: the 11-scenario table with outcomes and test names went into SWEEP** (P1-P11).
+  Gaps pinned: AV-held write_atomic replace, AV-held move destination, >260-char paths,
+  disk_free_gb walk-up, the filename zoo round trip. The mux disk-full path turned out to
+  already work - mkvmerge fails, the ffmpeg FALLBACK raises "ffmpeg couldn't mux the
+  file: ..." which keeps_item_line keeps ("ffmpeg " prefix) and friendly_error maps - so
+  it's pinned (test_a_disk_full_mux_reports_the_drive_being_full), not "fixed". Lesson:
+  check what attempt()-level friendly_error can already see over item_lines before
+  assuming a return-without-label is a gap; the except in _recipe_finish looked bare but
+  the logged ffmpeg line carries the words.
+- **Harness lessons for fake Apps:** SimpleNamespace apps need every touched method bound
+  via getattr(rr.App, name).__get__ - _run_ytdlp -> _run_ytdlp_once -> _set_proc/popen and
+  _bump surfaced one at a time; patch queue-level imported names at ripper.gui.queue and
+  jobs-level globals at ripper.jobs (move_finished's guard reads the jobs global, the
+  pickup gate reads the queue import); a helper that patches the same name as the test's
+  own patch silently overwrites it (mock.patch last-start-wins) - keep shared patch
+  helpers narrow. To trip move_finished's guard in the audio flow, patch os.path.isdir
+  for the outdir only (the work-folder makedirs recreates the folder before the move,
+  which is exactly the real timing the guard must catch).
+- Suite 790 -> 808 (18 new). Gates: 808 OK both Pythons, pyflakes clean both, kwarg sweep
+  OK: 66, GUI smoke == all good (the smoke constructs the real App, so the new init/opts
+  paths ran there too). Commit 146195980 (code+tests); docs in the next commit.
