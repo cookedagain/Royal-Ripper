@@ -3644,3 +3644,63 @@ Final checklist (numbers):
   gained atomicity through the shared paths.py helpers.
 - Scripts kept in %TEMP%\opencode\p2\ (validate.py, scan.py); sandboxes under temp\opencode\p2\.
   The real install was never touched.
+
+## 2026-12-17 - sweep-1.4.2: owner items 1-4 + Phase 3 (disk/file simulations)
+
+Branch sweep-1.4.2, one session, four commits: 5b0aeb0fa (items 1-4 code+tests),
+8e66827dc (Phase 3 code+tests), docs commit, plan DONE marker. R1 untouched
+(protected-block hash test green all session).
+
+- **Items 1-4 (owner-assigned from Phase 2), all failing-first, 29 new tests.**
+  1. `royalripper.run_update()` - the Update bat's --update step now takes the
+     .running lock; a GUI copy running (even one started from the .py, which the
+     bat's tasklist check can't see) gets exactly "Close Royal Ripper first, then
+     run the update again." and nothing changes; the finally releases the lock even
+     on a raise. Validated with a real second process against a running GUI.
+  2. lock.py busy-vs-broken: a lock CALL failure is no longer "refuse to start" -
+     Windows probes the lock file by reading byte 0 (a live holder's range makes it
+     unreadable; readable = locking is broken here), POSIX classifies errno. Broken
+     = one plain MIGRATION_NOTES line + start anyway; busy = refuse, quiet.
+     The Phase 2 refuse/takeover/release tests stayed green unchanged.
+  3. New ripper/saver.py (added to MANIFEST.txt): coalescing background writer
+     (submit latest-wins, 2.0 s ceiling, final/flush/close write at once, inline
+     fallback on a dead worker). queue.json text built on the Tk thread and written
+     by royalripper-queue-saves; history lines and log blocks accumulate and append
+     in one open each on their own savers; finished branch + close flush; export
+     flushes before its sync save; close_app drains all savers BEFORE the final
+     sync queue save. Measured on the real USB stick (harness in %TEMP%\opencode\p3\
+     measure_saves.py): queue write 854.9 ms on the Tk thread -> off-thread (max
+     129.0 ms on the saver), in-run Tk gap max 70.2 ms (was >200 ms breaches), log
+     spikes 206.1 ms gone. Idle app writes nothing.
+  4. ripper.paths.sweep_new_temps(): leftover <name>.new temps removed at startup
+     only when ours (counterpart exists, known state-file name, or *.receipt.json)
+     and only in the app's folders; one plain line. Validated in a live install.
+- **Design lessons from the items work:** pending-list discipline - lines/blocks
+  only leave the pending list once they're on disk (write-then-clear), and
+  load_history merges still-pending lines, so a read never misses an in-flight
+  entry; the first version (drain-then-write) left a window where a read saw
+  neither file nor pending. The jobs.QUEUE_FILE patchable-name convention bit once:
+  the queue writer must use ripper.jobs.QUEUE_FILE (what tests patch), not lazily
+  re-read paths.QUEUE_FILE. Invariant learned: pending lines always imply a pending
+  saver poke, so close/flush can never miss them.
+- **Phase 3 probes** (%TEMP%\opencode\p3\probe_phase3.py, 11 scenarios, rerun
+  against a sandbox shipped-layout copy): the worker's catch-all already fails one
+  row plainly while the queue carries on; move_finished RECREATES a vanished save
+  folder (file not lost); disk full during queue save/update keeps old data and
+  cleans temps; net.fetch (update download) verified against a local http.server.
+  Fixes (failing-first, suite_phase3.py, 11 tests): F3-1 three FRIENDLY_ERRORS rows
+  (vanished folder / AV-held file / path too long - the 206 one anchored to
+  "[error 206]" so yt-dlp's "HTTP Error 206: Partial content" can't hit it);
+  F3-2 safe_name prefixes bare device names (CON/NUL/COM1 - makedirs fails on
+  older Win10; fine on this Win11 PC). F3-3 info only: no \\?\ long-path handling;
+  works with the Windows long-path opt-in (LongPathsEnabled=1 here).
+- **Flake caught:** one transient error in one 3.12 full run (never again in two
+  further runs); the cause chain pointed at the new test's unclosed http.server
+  socket (ResourceWarnings visible in the suite output) - server_close added to its
+  cleanups. Per-module census via load_tests confirms 790 (750 + 29 + 11).
+- **Gates (final code):** 790 tests OK on 3.14.6 (219.0 s) and 3.12.10 (219.9 s);
+  pyflakes clean both; kwarg sweep OK: 66; GUI smoke == all good. Real-app
+  validation: validate_items.py 15/15.
+- Scripts kept in %TEMP%\opencode\p3\ (measure_saves.py, validate_items.py,
+  probe_phase3.py, probe_sandbox.py); sandboxes under temp\opencode\p3\ and
+  Z:\scratch rip\logs\p3usb\ (harness-cleaned). The real install was never touched.

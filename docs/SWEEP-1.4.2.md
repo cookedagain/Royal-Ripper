@@ -227,3 +227,134 @@ network off, pythonw 3.14.6): 18/18 checks passed -
 working-folder guard. App-behaviour changes users will notice: state files survive kills with
 their old content, corrupt files are kept as .broken with a note in the log, a second copy of the
 app now says so instead of racing, and old cp1252-encoded files are silently upgraded to UTF-8.)
+
+---
+
+## Pre-Phase-3 owner items 1-4 (2026-12-17, commit 5b0aeb0fa)
+
+Owner-assigned follow-ups from Phase 2, each done failing-first with its own tests
+(`tests/suite_saves.py`, `tests/suite_locks.py`, item 4's tests in `tests/suite_state.py`;
+29 new tests, suite 750 -> 779):
+
+- **Item 1 - the Update bat takes the same lock.** The bat's tasklist check only sees
+  RoyalRipper.exe, so a copy started from the .py was invisible to it. New
+  `royalripper.run_update(full=False, log=print)`: takes `ripper.lock.acquire(BASE_DIR)`; on a
+  held lock prints exactly "Close Royal Ripper first, then run the update again." and changes
+  nothing; on success clean_mac_junk -> prune_stale_modules -> headless_update, and `finally`
+  releases the lock even when the update raises. `main()`'s `--update` branch routes through it.
+- **Item 2 - a folder that can't be locked never stops the app.** Phase 2's acquire returned
+  True (silently) when the lock file couldn't be created and False (refusing to start!) when the
+  lock CALL failed - a lock-unsupported file system would have locked the user out. Now
+  busy-vs-broken is distinguished: Windows probes by reading the lock file (a live copy's
+  byte-range lock makes byte 0 unreadable; readable = nobody holds it = locking is broken here);
+  POSIX classifies errno (EAGAIN/EWOULDBLOCK/EACCES = busy, else broken). Both broken cases log
+  one plain MIGRATION_NOTES line ("... starting anyway ...") and start; a busy lock still
+  refuses and stays quiet (the refusal dialog's job). The Phase 2 refuse/takeover/release tests
+  stayed green unchanged.
+- **Item 3 - debounced, off-thread state saves (new `ripper/saver.py`).** One coalescing
+  background writer class (`Saver`: submit latest-wins, ~1 write per 2.0 s ceiling, final/
+  flush/close write at once, inline fallback when the worker is dead, workers named
+  `royalripper-<name>`, daemon) plus `close_all()`. queue.json: the text is built on the Tk
+  thread (no I/O) and written by the queue saver; the `_save_queue_soon` Tk batch stays;
+  history lines and log blocks accumulate in pending lists and append in one open each; the
+  finished branch and close flush; `export_clicked` flushes before its sync save; `close_app`
+  drains every saver (saver.close_all) BEFORE the final sync queue save so no stale in-flight
+  write lands after it. Pending lines only leave the list once on disk (write-then-clear), and
+  `load_history` merges still-pending lines, so a read never loses an in-flight entry.
+- **Item 4 - startup sweeps leftover .new temps.** `ripper.paths.sweep_new_temps()` deletes
+  `<name>.new` only when it is ours (the counterpart exists beside it, the name is one of the
+  app's known state-file targets, or it is a `*.receipt.json` receipt) and only in the app's own
+  folders (BASE_DIR, logs, bin, receipts, the plugin folders); user files elsewhere are never
+  touched; one plain MIGRATION_NOTES line with the count; called in `main()` after the lock is
+  taken.
+
+### Item 3 measurement (before -> after, harness drives the real app through real per-tick
+methods, 20-row queue, 35 s window; Z: is the real USB stick, FAT32)
+
+| metric | before (Z:) | after (Z:) | after (C:) |
+|--------|-------------|------------|------------|
+| queue.json writes | on the Tk thread, max 854.9 ms | n=16, max 129.0 ms, all on royalripper-queue-saves | n=16, max 12.3 ms |
+| history (Tk-thread cost) | max 286.3 ms | max 0.7 ms (line build only) | max 0.5 ms |
+| history disk appends | on the Tk thread | n=17, max 109.4 ms, on royalripper-history-saves | n=17, max 7.8 ms |
+| log appends (Tk thread) | ~1.7 s total, spikes 206.1 ms | n=82, total 10.1 ms (batch build only) | n=82, total 10.5 ms |
+| log disk appends | on the Tk thread | n=17, max 94.3 ms, on royalripper-log-saves | n=17, max 2.8 ms |
+| in-run Tk gap max / p95 | >200 ms breaches | **70.2 ms / 16.4 ms** | 18.7 ms / 16.4 ms |
+
+(Windows-build App() construction still costs ~0.5 s once at +0.0 s - root-caused in the
+baseline, excluded from the in-run numbers; not a save stall. The one disk write left on the
+Tk thread in-run is the once-per-run .tools-seen.json stamp, ~50 ms on USB, out of the item's
+scope.)
+
+### Real-app validation (`%TEMP%\opencode\p3\validate_items.py`, subprocess + sandbox, 15/15)
+
+Startup sweep in a live install (4 of-ours temps swept, user's own .new files and outside
+folders untouched, one plain log line); idle app does not rewrite queue.json; `--update` as a
+real second process while the GUI runs prints only the owner's exact refusal and changes
+nothing (stamps/settings mtimes unchanged), the GUI keeps running; queue.json still valid JSON
+after a hard kill; a read-only `.running` starts fine with exactly one plain warning naming the
+lock, and the read-only file is left untouched.
+
+### Gate results (items 1-4)
+
+unittest 779 OK on 3.14.6 (220.4 s) and 3.12.10 (221.2 s); pyflakes clean both; kwarg sweep
+OK: 66 module functions; GUI smoke `== all good`.
+
+---
+
+## Phase 3 - disk and file simulations (2026-12-17, commit 8e66827dc)
+
+Eleven scenarios probed against the real code on real disks (`%TEMP%\opencode\p3\
+probe_phase3.py`, sandboxes + temp folders + a local http.server for the update download;
+rerun against a sandbox copy of the app to confirm the shipped layout behaves the same).
+Most of what the plan worried about already behaves: the worker wraps every row in
+`except Exception` (queue.py:1274's comment literally names the unplugged-drive case), so one
+bad row fails plainly and the rest of the queue carries on.
+
+| id | severity | what | repro | status |
+|----|----------|------|-------|--------|
+| F3-1 | minor | Rows failing with a vanished save folder (WinError 3 / "No such file or directory"), an antivirus-held file (WinError 32 / "unable to rename") or a too-long path ([Error 206]) showed only "Failed - see the log" | friendly_error over the probe's error lines returned None for all three | **fixed**: three plain FRIENDLY_ERRORS rows (the 206 one anchored to "[error 206]" so yt-dlp's "HTTP Error 206: Partial content" can't hit it); 4 failing-first tests |
+| F3-2 | minor | `safe_name` (the work-folder name, queue.py:1957) left bare Windows device names: makedirs("...\\CON") fails on older Windows 10 (works on this Win11 PC, LongPathsEnabled=1) | probe P10: safe_name("CON") == "CON" | **fixed**: safe_name prefixes "_" for bare CON/PRN/AUX/NUL/COM1-9/LPT1-9, same vocabulary nice_name already uses; 2 failing-first tests |
+| F3-3 | info | 300-char paths work on this PC (LongPathsEnabled=1); the app has no `\\?\` handling of its own, so saves into deep folders depend on the Windows long-path opt-in | probe P6 | **no fix** - OS-opt-in dependent; the new too-long mapping now says what to do if it bites |
+
+Observed-good, pinned as regression tests where cheap:
+
+- **Disk full during a download**: yt-dlp's stderr wording maps to "The save drive is full"
+  (rows 53-54 already); a full-disk row is not auto-retried into a wall (the single autoretry
+  is harmless if it fires).
+- **Disk full during a mux**: mkvmerge's failure text carries the same no-space wording ->
+  same mapping; the row fails with the raw line in the log.
+- **Disk full during a queue save**: `_write_queue_file` swallows the OSError - no crash, the
+  old queue.json is intact, and a half-written .new temp is swept at the next startup (item 4).
+- **Disk full during an update** (net.fetch, local http.server): plain raise, temp cleaned,
+  the old file untouched.
+- **Save folder deleted mid-download**: `move_finished` RECREATES the save folder and the
+  completed file lands there (the completed file is never lost); if the whole drive is gone the
+  row fails through the catch-all with the reason logged, other rows unaffected.
+- **Read-only save folder**: "Can't save there - pick another folder in Settings" (already).
+- **Antivirus holding a file**: `_replace_when_free` (8 x 1 s retry) already guards the encode/
+  thumbnail outputs; row-level the FILELOCK auto-retry covers it, and the new mapping gives the
+  clear message the plan asked for.
+- **Filename zoo** (macrons, emoji, accents, Chinese, Arabic, trailing dots/spaces, CON/NUL/
+  COM1/LPT9, every illegal char, control chars, 200-char titles): nice_name handles them all
+  (ASCII colon -> full-width, illegal chars -> space, trailing dots/spaces stripped, reserved
+  prefixed, 120 cap) and a torture title creates real show/season folders on disk.
+- **Network drive going offline**: same mechanics as the vanished folder (above);
+  disk_free_gb walks to the existing parent and returns None on a vanished drive (caught) -
+  the low-space gate degrades gracefully.
+
+Needs owner decision: none. Both fixes are additive (new mapping rows; a prefix on a hidden
+work folder name only).
+
+### Gate results (final code, both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+
+| gate | 3.14.6 | 3.12.10 |
+|------|--------|---------|
+| `unittest tests.test_royalripper` | **790 tests OK**, 219.0 s | **790 tests OK**, 219.9 s |
+| pyflakes (`royalripper.py tests ripper`) | clean | clean |
+| kwarg sweep | OK: 66 module functions | OK: 66 module functions |
+| GUI smoke (`docs/_gui_smoke121.py`) | `== all good` | (same binary logic, run on 3.14) |
+
+(790 = 750 baseline + 29 items-tests + 11 Phase-3 tests; no test deleted or weakened.
+One transient error appeared on a single 3.12 full run and never again in two further
+full runs - the leaked http.server socket in UpdateDownloadFullDisk's cleanup was
+closed and the per-module census confirms 790.)
