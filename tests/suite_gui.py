@@ -972,6 +972,7 @@ class ExplainRowTests(unittest.TestCase):
              "Decrypting", "Retrying", "Waiting for the CDN", "Getting subs",
              "Muxing", "Verifying", "Finding the stream", "Recording", "Scheduled",
              "Merging segments", "Finishing", "Waiting - drive low on space",
+             "Waiting - save folder missing",
              "Finding the season", "Finding seasons", "Finding episodes",
              "Downloading video 3/230", "Downloading audio 12/457",
              "Crawling segments video 3/230", "Crawling segments audio 12/457",

@@ -134,6 +134,20 @@ class WindowMixin:
         s = load_settings()
         self.v = {k: (tk.BooleanVar(value=val) if isinstance(val, bool) else tk.StringVar(value=val))
                   for k, val in s.items()}
+        # The save folder's volume serial, recorded the last time the folder was used, so
+        # a different stick that takes the same drive letter is caught before the app
+        # writes to it (see QueueMixin._save_folder_problem). Not widgets: folded out of
+        # self.v here and back in by opts().
+        self._save_serial = None
+        self._save_serial_path = ""
+        try:
+            serial = self.v.pop("outdir_serial", None)
+            path = self.v.pop("outdir_serial_path", None)
+            if serial is not None and path is not None and path.get() == s.get("outdir"):
+                self._save_serial = int(serial.get())
+                self._save_serial_path = path.get()
+        except (AttributeError, TypeError, ValueError):
+            pass
         set_proxies(s.get("proxies", ""))
         set_nz_proxy(s.get("nz_proxy", ""))
         ripper.net.set_use_system_certs(s.get("syscerts"))
@@ -1134,7 +1148,11 @@ class WindowMixin:
         self.bg(work)
 
     def opts(self):
-        return {k: var.get() for k, var in self.v.items()}
+        out = {k: var.get() for k, var in self.v.items()}
+        # the save folder's recorded volume serial rides along (not a widget: see __init__)
+        out["outdir_serial"] = str(getattr(self, "_save_serial", None) or "")
+        out["outdir_serial_path"] = getattr(self, "_save_serial_path", "")
+        return out
 
     def save_settings(self):
         try:  # the layout rides along on every save, so a crash keeps it too

@@ -29,7 +29,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -1149,6 +1149,34 @@ class QueueMixin:
                     return iid
         return None
 
+    def _save_folder_problem(self, outdir):
+        """A plain message when the save folder can't be used as-is - its drive root is
+        gone, or (when a serial was recorded on the folder's last use) a different
+        volume has taken the letter. None when downloads can go ahead."""
+        return save_folder_problem(outdir, getattr(self, "_save_serial", None))
+
+    def _record_save_volume(self, outdir):
+        """Remember the save folder's volume serial - its 'last used' mark, taken while
+        the folder is fine - so a different stick that takes the same drive letter is
+        caught later (see _save_folder_problem). Plain attributes: the worker thread
+        runs this, and opts()/save_settings() carry the pair into settings.json."""
+        self._save_serial = volume_serial(outdir)
+        self._save_serial_path = outdir
+
+    def _pause_for_save_folder(self, iid, item, msg):
+        """Pause the whole queue: the save folder's drive isn't there (the stick may be
+        unplugged) or a different drive took its letter. Say so plainly and wait for
+        Start instead of writing anywhere - the low-on-space pause's big sibling."""
+        first = not self.stop_flag
+        self.log(msg)
+        self.q.put(("item", iid, {"status": "Waiting - save folder missing"}))
+        if first:
+            self.ui(lambda m=msg: messagebox.showwarning(APP_NAME, m))
+            if item["opts"].get("notify", True):
+                notify(APP_NAME, "Paused - your save folder isn't there",
+                       item["opts"].get("sound", True))
+        self.stop_flag = True
+
     def _worker(self, exe):
         """Run the queue with 1-3 downloads at once (Settings: 'At once')."""
         if not hasattr(self, "run_stats"):
@@ -1174,6 +1202,13 @@ class QueueMixin:
             if item is None:  # removed from the queue a moment ago
                 continue
             QueueMixin._tls.row = iid  # so Pause can find this row's processes
+            gone = self._save_folder_problem(item["opts"]["outdir"])
+            if gone:  # the drive is gone, or a different stick took its letter: pause, don't write
+                self._pause_for_save_folder(iid, item, gone)
+                item["status"] = "Queued"
+                self.stop_flag = True
+                break
+            self._record_save_volume(item["opts"]["outdir"])
             free, need = disk_free_gb(item["opts"]["outdir"]), 0.0
             need = disk_minimum_gb(item["opts"].get("min_free_gb"))
             if free is not None and need > 0 and free < need:
@@ -1276,6 +1311,10 @@ class QueueMixin:
                 if is_virus_block(e):
                     self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
                 result, errors = "Failed", 0
+                if not self.stop_flag:  # don't burn through the rest on a gone save drive
+                    gone = self._save_folder_problem(item["opts"]["outdir"])
+                    if gone:
+                        self._pause_for_save_folder(iid, item, gone)
             self.proc = None
             result = self._apply_pause(item, result)
             item["status"] = result
@@ -1582,7 +1621,12 @@ class QueueMixin:
             pass
         infos = [i for i in infos if isinstance(i, dict) and i.get("filepath")]
         if work:
-            move_finished(work, o["outdir"], self.log)
+            try:
+                move_finished(work, o["outdir"], self.log,
+                              serial=getattr(self, "_save_serial", None))
+            except SaveFolderGone as e:
+                self._pause_for_save_folder(iid, item, str(e))
+                return "Stopped", 0, "Waiting - save folder missing"
             for i in infos:
                 if i["filepath"].startswith(work):
                     i["filepath"] = os.path.join(o["outdir"], os.path.relpath(i["filepath"], work))
@@ -2332,6 +2376,10 @@ class QueueMixin:
             meta = {"title": st.info.get("episode") or st.info.get("title"), "show": st.info.get("series"),
                     "season_number": st.info.get("season_number"), "episode_sort": st.info.get("episode_number"),
                     "description": (st.info.get("description") or "")[:500]}
+        gone = self._save_folder_problem(st.o["outdir"])
+        if gone:  # the save drive left mid-recipe: pause rather than write to a wrong stick
+            self._pause_for_save_folder(iid, item, gone)
+            return "Stopped", 0, "Waiting - save folder missing"
         os.makedirs(os.path.dirname(st.final) or ".", exist_ok=True)
         tracks = st.media[:1] + [m for m in st.media[1:] if m.lower().endswith(AUDIO_EXTS)]
         mkvmerge = tool_path("mkvmerge") if st.o.get("use_mkvmerge", True) and st.final.lower().endswith(".mkv") else None

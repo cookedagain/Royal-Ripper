@@ -232,6 +232,10 @@ def _starter_presets():
 
 DEFAULTS["presets"] = json.dumps(_starter_presets())  # option presets travel as JSON in settings.json
 DEFAULTS["layout"] = "{}"  # the remembered window layout (task 8): win, cols, sort, tab - a JSON object
+# The save folder's volume serial, recorded the last time the folder was used - not a
+# widget: a different stick that takes the same drive letter must not be written to.
+DEFAULTS["outdir_serial"] = ""
+DEFAULTS["outdir_serial_path"] = ""
 AUTO_RETRY_WAIT = 10 * 60  # a failed download's one automatic second try (Settings > General)
 WEATHER_STEADY = 20     # seconds between the two probes a calm streak needs (one poll can lie)
 WEATHER_CAP = 10 * 60   # the auto-retry gate gives up waiting and tries anyway after this

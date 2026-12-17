@@ -4,7 +4,8 @@ re-encoding, mkvmerge muxing and SubtitleEdit conversion, the remembered queue,
 the subtitle check, the daytime speed limit, the weather-aware retries, the
 download receipts, the site status, decode-verify and the site-changed
 detector, the slice crawler, DASH subtitles, live recording, and the
-disk-space guard and notifications."""
+disk-space guard and notifications, and the save-folder volume guard."""
+import ctypes
 import hashlib
 import json
 import os
@@ -118,11 +119,66 @@ SAVED_FIELDS = ("%(.{filepath,id,title,series,season_number,episode_number,episo
 PARTIAL_EXTS = (".part", ".ytdl", ".temp", ".frag")
 
 
-def move_finished(src, dest, log):
+SAVE_FOLDER_GONE_TEXT = ("Your save folder on %s isn't there - plug the drive back in "
+                         "or pick another folder")
+
+
+class SaveFolderGone(Exception):
+    """move_finished refused to recreate the save folder: its drive root is gone, or a
+    different volume has taken the drive letter the recorded serial belongs to."""
+
+
+def drive_root(path):
+    """The drive a path sits on, as its root ('E:\\'); '/' where there are no drives."""
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    return drive + os.sep if drive else os.sep
+
+
+def volume_serial(path):
+    """The volume serial number of the drive `path` sits on, or None when it can't be
+    measured (the drive is gone). It's the number 'dir' shows for the volume - it
+    survives the drive letter moving and dies with the stick, so it tells a swapped
+    stick from the one the save folder was last used on."""
+    try:
+        if os.name == "nt":
+            serial = ctypes.c_ulong(0)
+            if ctypes.windll.kernel32.GetVolumeInformationW(
+                    ctypes.c_wchar_p(drive_root(path)), None, 0, ctypes.byref(serial),
+                    None, None, None, 0):
+                return serial.value
+            return None
+        return os.stat(path).st_dev  # a POSIX stand-in: the mounted file system's id
+    except (OSError, ValueError):
+        return None
+
+
+def save_folder_problem(outdir, serial=None):
+    """A plain message when the save folder can't be used as-is - its drive root is
+    gone, or (when `serial` was recorded the last time the folder was used) a different
+    volume has taken the letter. None when downloads can go ahead: a missing folder on
+    a healthy drive is simply recreated."""
+    root = drive_root(outdir)
+    if not os.path.exists(root):
+        return SAVE_FOLDER_GONE_TEXT % root
+    if serial is not None and volume_serial(root) not in (None, serial):
+        return SAVE_FOLDER_GONE_TEXT % root
+    return None
+
+
+def move_finished(src, dest, log, serial=None):
     """Move completed files from an audio job's working folder into the save folder.
 
     Partial downloads stay behind so a retry can resume them. Returns the number moved.
+
+    A vanished save folder is recreated only when its drive root still exists and, when
+    `serial` was recorded the last time the folder was used, the same volume still has
+    the drive letter - otherwise SaveFolderGone is raised, so the queue pauses instead
+    of writing onto whatever drive now has that letter.
     """
+    if not os.path.isdir(dest):
+        problem = save_folder_problem(dest, serial)
+        if problem:
+            raise SaveFolderGone(problem)
     moved = 0
     for folder, _, files in os.walk(src):
         for f in files:
@@ -771,6 +827,11 @@ PHASE_EXPLAIN = tuple(
          "The download folder's drive is below the free-space minimum (Settings > "
          "General). Free up space or lower the minimum - the download continues on "
          "its own once there's room."),
+        ("Waiting - save folder missing",
+         "The save folder's drive isn't there (the stick may be unplugged), or a "
+         "different drive has taken its letter. Plug the drive back in or pick "
+         "another folder in Settings, then press Start - nothing has been written "
+         "in the meantime."),
         (("Finding the season", "Finding seasons", "Finding episodes"),
          "This is a season link: the page is being read for its episode list so "
          "every episode can be queued. A long stay usually means the site is slow - "

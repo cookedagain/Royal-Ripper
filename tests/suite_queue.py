@@ -2732,7 +2732,8 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
                      "_recipe_verify", "_recipe_finish",
                      "_journal_note", "_journal_phase",
                      "_clear_work_video", "_only_new", "_below_minimum",
-                     "_site_changed_resolve"):
+                     "_site_changed_resolve", "_save_folder_problem",
+                     "_pause_for_save_folder"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
         for owner, target, value in (
                 (ripper.gui.queue, "recipe_for", lambda url: ("example.com", {"name": "FakeRecipe"})),
