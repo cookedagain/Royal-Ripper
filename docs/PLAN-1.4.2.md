@@ -67,7 +67,7 @@
   doesn't burn through every row's retries in seconds; the status text says what happened and
   what to do.
 
-## Phase 5 - Tools and processes
+## Phase 5 - Tools and processes - DONE 52840b7fc
 - yt-dlp / ffmpeg / ffprobe / mkvmerge / N_m3u8DL-RE / aria2c each: missing, not executable,
   crashing immediately, hanging forever, printing unexpected or non-UTF-8 output, exiting 0 with
   no output file, producing a 0-byte file. Antivirus deleting a tool mid-run.
