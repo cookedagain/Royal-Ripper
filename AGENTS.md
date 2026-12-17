@@ -6,7 +6,7 @@ Any agent (Hermes subagent, cron job, coding CLI) working on this project should
 Royal Ripper: a Windows GUI wrapper (single-file Python, `royalripper.py`) for yt-dlp that downloads Australian free-to-air catch-up (ABC iView, 10, SBS On Demand, 7plus, 9Now) plus NZ (TVNZ+, ThreeNow, BYO NZ connection). Shipped via GitHub Releases (`github.com/cookedagain/Royal-Ripper`) as a zip; VirusTotal-scanned before shipping.
 
 ## How to work in this repo
-For 1.4.1 work, read docs/PLAN-1.4.1.md first. Do the first task not marked DONE, then mark it DONE with its commit hash.
+For current work, read the docs/PLAN-*.md for the active branch first. Do the first phase not marked DONE, then mark it DONE with its commit hash.
 
 ## FOUR copies of the tree — check which you are in
 - `Z:\Royal-Ripper` — **THE live git working copy. Development happens here.** Has `.git`; remote = `cookedagain/Royal-Ripper`. May carry uncommitted work-in-progress — check `git status`/`git log` before assuming anything. `git -C` needs the `D:/Royal-Ripper`-style native path (MSYS `/z/...` paths fail).
