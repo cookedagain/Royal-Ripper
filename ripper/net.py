@@ -302,6 +302,9 @@ def fetch(url, dest, log):
                 f.write(chunk)
                 got += len(chunk)
                 hook(got, 1, total)
+        if total > 0 and got != total:  # the line stopped before the whole body arrived
+            raise RuntimeError("the download stopped partway (%d of %d bytes) - try again"
+                               % (got, total))
         os.replace(tmp, dest)
         return
     except BaseException as e:

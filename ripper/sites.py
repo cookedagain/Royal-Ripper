@@ -869,7 +869,13 @@ NOT_SHOWS = TEN_NOT_SHOWS | {"live-tv", "shows-a-z", "tv-guide", "categories", "
 def _api_json(url, headers=None, timeout=15):
     h = {"User-Agent": BROWSER_UA, "Accept": "application/json"}
     h.update(headers or {})
-    return json.loads(fetch_text(url, headers=h, timeout=timeout))
+    try:
+        return json.loads(fetch_text(url, headers=h, timeout=timeout))
+    except ValueError:
+        # a content filter or an outage answers with a web page where the API lives
+        raise RuntimeError("the site answered with a web page instead of data "
+                           "(an outage or a content filter may have blocked it) "
+                           "- try again in a while")
 
 
 def _walk(obj):

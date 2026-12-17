@@ -63,8 +63,13 @@ FRIENDLY_ERRORS = (
     (r"http error 403|forbidden", "The site refused it - try Update yt-dlp, or sign in"),
     (r"http error 50[23]\b|\bbad gateway\b",
      "The site is having a rough patch on its end (bad gateway) - wait a few minutes, then Retry"),
+    (r"http error 5\d\d\b",
+     "The site is having a rough patch on its end - wait a few minutes, then Retry"),
+    (r"web page instead of data",
+     "The site sent a web page where data was expected (a filter or an outage may have blocked it) - wait a bit, then Retry"),
     (r"timed out|timeout|connection reset|name resolution|getaddrinfo failed|network is unreachable|"
-     r"connection refused|remote end closed",
+     r"connection refused|no connection could be made|winerror 10061|winerror 10054|"
+     r"forcibly closed|remote end closed",
      "Network problem - check the internet connection, then Retry"),
     (r"error while decoding|decoding error|error splitting the input|invalid nal unit",
      "The file doesn't decode cleanly - the download failed late."),
