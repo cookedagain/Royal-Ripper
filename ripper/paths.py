@@ -249,6 +249,14 @@ MIGRATION_NOTES = []  # plain-English lines about the one-time settings migratio
                       # first start (the GUI and Update.bat log them once, then the list is drained)
 
 
+def first_run_needed():
+    """True on a very first start: no settings.json yet. The setup wizard saves
+    settings.json as it closes, so it is shown once; an update brings settings.json
+    along, so it never shows after one. main() asks this - App's own construction
+    never starts the wizard, so tests and the smoke never see it (1.4.1 task 13)."""
+    return not os.path.exists(SETTINGS_FILE)
+
+
 def load_settings():
     s = dict(DEFAULTS)
     s["cfg_ver"] = ""  # unknown until read from the file

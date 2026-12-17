@@ -57,7 +57,7 @@ ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
 ripper.MODULES.append(ripper.update)
 ripper.MODULES.append(ripper.checkup)
-from ripper.paths import BASE_DIR, BIN_DIR, IS_WIN, NO_WINDOW, WEATHER_SPIN_CAP, _load_json, _save_json, nice_name
+from ripper.paths import BASE_DIR, BIN_DIR, IS_WIN, NO_WINDOW, WEATHER_SPIN_CAP, _load_json, _save_json, first_run_needed, nice_name
 from ripper.net import open_site, proxy_for, url_host
 from ripper.tools import (TK_HINT, build_exe, clean_mac_junk, remove_retired_tools, tool_path)
 from ripper.sites import BROWSER_UA, _api_json
@@ -3043,7 +3043,16 @@ def main():
                 except Exception:
                     pass
     root = tk.Tk()
-    App(root)
+    app = App(root)
+    try:
+        if first_run_needed():
+            # first start with no settings.json: the 3-step setup wizard (1.4.1 task 13).
+            # Started here in main(), never from App itself, so tests and the smoke
+            # (which build App directly) never see it; closing the wizard saves
+            # settings.json, so it never opens again. An update keeps settings.json.
+            root.after(120, app.first_run_wizard)
+    except Exception:
+        pass
     root.mainloop()
     hard_exit()  # on_close already hard-exits; this covers any other mainloop exit
 

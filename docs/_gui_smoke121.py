@@ -151,6 +151,63 @@ check("10 sign-in dialog opens", open_and_close("login", app.login_dialog))
 check("Settings dialog opens", open_and_close("settings", app.settings_dialog))
 
 
+def check_first_run_wizard():
+    # 1.4.1 task 13: the first-run wizard opens and steps through its 3 screens
+    # (read-only: the window is destroyed directly, never via Skip/Done - those save
+    # settings.json, and the smoke writes nothing)
+    before = {str(w) for w in root.winfo_children()}
+    app.first_run_wizard()
+    for _ in range(4):
+        root.update()
+    kids = [w for w in root.winfo_children() if str(w) not in before]
+
+    def texts():
+        out = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                try:
+                    if c.winfo_class() in ("TButton", "TRadiobutton", "TLabel"):
+                        t = str(c.cget("text"))
+                        if t:
+                            out.append(t)
+                except Exception:
+                    pass
+                walk(c)
+        walk(app.wizard_win)
+        return out
+    ok, detail = False, "no wizard window"
+    if len(kids) == 1:
+        per = {}
+        for n in (0, 1, 2):
+            app._wizard_show(n)
+            for _ in range(3):
+                root.update()
+            per[n] = texts()
+        ok = ("Simple names" in per[0] and "Show / Season folders" in per[0] and
+              "Next >" in per[0] and "Skip setup" in per[0] and
+              "Check my sign-ins" in per[1] and "< Back" in per[1] and
+              "Test channels now" in per[2] and "Done" in per[2] and
+              any("Step 1 of 3" in t for t in per[0]) and
+              any("Step 2 of 3" in t for t in per[1]) and
+              any("Step 3 of 3" in t for t in per[2]))
+        detail = ("3 screens built: Simple names / Show / Season folders / Check my sign-ins / "
+                  "Test channels now / Skip setup" if ok else "screens look wrong: %r" % (per,))
+    for w in kids:
+        w.destroy()
+    for _ in range(3):
+        root.update()
+    app.wizard_win = None
+    for k in ("_wizard_body", "_wizard_nav", "_wizard_step"):
+        app.__dict__.pop(k, None)
+    if not ok:
+        raise AssertionError(detail)
+    return detail
+
+
+check("First-run wizard opens and steps through its 3 screens", check_first_run_wizard)
+
+
 def _watch_options_smoke():
     # 1.4.1 task 11: the Show options dialog builds for a watch entry (in memory only -
     # the real watch list is put straight back and nothing is saved)

@@ -15,7 +15,7 @@ from ripper.checkup import app_checkup, checkup_report_text, make_problem_report
 from ripper.jobs import STATUS_TARGETS, VIDEO_EXTS, detect_hardware, media_duration, notify, recommend_encoder, record_live, site_status, sub_info, subtitle_problems
 from ripper.net import set_proxies, url_host
 from ripper.nz import nz_connection_test, set_nz_proxy, tvnz_signin_expires_text
-from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, NO_WINDOW, VERSION, nice_name
+from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, NO_WINDOW, SHOW_SEASON, VERSION, nice_name
 from ripper.sites import BROWSER_LABEL, RECIPES, SIGNIN_BROWSER_CHOICES, SIGNIN_SITES, check_ten_login, chromium_exe, firefox_exe, forget_login, login_site, save_login, saved_login_usable, signin_order, signin_state
 from ripper.tools import EXTRA_TOOLS, auto_assign_engines, kill_tree, load_engines, make_executable, open_path, open_url, save_engines, sleep_label, suggest_site, tool_path, tool_version
 class DialogsMixin:
@@ -66,6 +66,147 @@ class DialogsMixin:
         ttk.Button(b, text="Copy results", command=copy).pack(side="left", padx=6)
         ttk.Button(b, text="Close", command=win.destroy).pack(side="right")
         run()
+
+    # ---- first-run wizard (1.4.1 task 13)
+    def first_run_wizard(self):
+        """The 3-step first-time setup: 1) where downloads go and how files are named,
+        2) a word about signing in with Firefox plus a sign-in check, 3) testing the
+        channels now (or Skip setup). main() opens it only on a first start with no
+        settings.json; Tools > Run setup again reopens it any time. Closing it any way
+        saves settings.json, so it is shown once."""
+        if getattr(self, "wizard_win", None) is not None:
+            try:
+                self.wizard_win.deiconify()
+                self.wizard_win.lift()
+                return
+            except tk.TclError:
+                self.wizard_win = None
+        win = tk.Toplevel(self.root)
+        self.wizard_win = win
+        win.title("Set up %s" % APP_NAME)
+        win.transient(self.root)
+        self._fit_geometry(win, 640, 430)
+        win.protocol("WM_DELETE_WINDOW", lambda: self._wizard_close("closed"))
+        self._wizard_body = ttk.Frame(win)
+        self._wizard_body.pack(fill="both", expand=True, padx=16, pady=(14, 6))
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=16, pady=(4, 12))
+        ttk.Button(bar, text="Skip setup", command=lambda: self._wizard_close("skipped")).pack(side="left")
+        self._wizard_nav = ttk.Frame(bar)
+        self._wizard_nav.pack(side="right")
+        self._wizard_show(0)
+
+    def _wizard_show(self, step):
+        """Put screen |step| (0, 1 or 2) in the wizard and wire its buttons."""
+        body, nav = getattr(self, "_wizard_body", None), getattr(self, "_wizard_nav", None)
+        if body is None or nav is None:
+            return
+        for child in body.winfo_children():
+            child.destroy()
+        for child in nav.winfo_children():
+            child.destroy()
+        self._wizard_step = step
+        if step == 0:
+            self._wizard_screen_save(body)
+            ttk.Button(nav, text="Next >", command=self._wizard_next).pack(side="right")
+        elif step == 1:
+            self._wizard_screen_signin(body)
+            ttk.Button(nav, text="Next >", command=self._wizard_next).pack(side="right")
+            ttk.Button(nav, text="< Back", command=lambda: self._wizard_show(0)).pack(side="right", padx=6)
+        else:
+            self._wizard_screen_test(body)
+            ttk.Button(nav, text="Test channels now",
+                       command=lambda: self._wizard_close("test")).pack(side="right")
+            ttk.Button(nav, text="Done", command=lambda: self._wizard_close("done")).pack(side="right", padx=6)
+            ttk.Button(nav, text="< Back", command=lambda: self._wizard_show(1)).pack(side="right")
+
+    def _wizard_next(self):
+        step = getattr(self, "_wizard_step", 0)
+        if step == 0:
+            self.save_settings()  # keep the folder / file naming choices now that they're made
+            self._wizard_show(1)
+        else:
+            self._wizard_show(min(step + 1, 2))
+
+    def _wizard_close(self, how="done"):
+        """Close the wizard (Skip setup, Done, the window's X, or Test channels now):
+        always saves settings.json - that's what makes it a once-only first start - and
+        'test' then opens the channel test window."""
+        try:
+            self.save_settings()
+        except Exception:
+            pass
+        win = getattr(self, "wizard_win", None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        self.wizard_win = None
+        for k in ("_wizard_body", "_wizard_nav", "_wizard_step"):
+            self.__dict__.pop(k, None)
+        if how == "test":
+            self.log("Setup: settings saved - testing the channels now.")
+            self.selftest_dialog()
+        elif how == "skipped":
+            self.log("Setup skipped - the settings are saved; Tools > Run setup again reopens it.")
+        elif how == "closed":
+            self.log("Setup closed - Tools > Run setup again reopens it.")
+        else:
+            self.log("Setup finished - settings saved.")
+
+    def _wizard_screen_save(self, body):
+        """Screen 1: where downloads are saved and how files are named."""
+        ttk.Label(body, text="Step 1 of 3 - where your downloads go", font=("", 12, "bold")).pack(anchor="w")
+        ttk.Label(body, wraplength=580, justify="left", text=(
+            "Videos and audio are saved in this folder. You can change it any time on the "
+            "Downloads tab.")).pack(anchor="w", pady=(8, 4))
+        r = ttk.Frame(body)
+        r.pack(fill="x", pady=4)
+        ttk.Entry(r, textvariable=self.v["outdir"], width=54).pack(side="left", fill="x", expand=True)
+
+        def browse():
+            d = filedialog.askdirectory(parent=self.wizard_win,
+                                        initialdir=self.v["outdir"].get() or BASE_DIR)
+            if d:
+                self.v["outdir"].set(os.path.normpath(d))
+        ttk.Button(r, text="Browse ...", command=browse).pack(side="left", padx=(6, 0))
+        ttk.Label(body, text="File naming", font=("", 10, "bold")).pack(anchor="w", pady=(14, 2))
+        ttk.Radiobutton(body, text="Simple names", value="Title",
+                        variable=self.v["template"]).pack(anchor="w")
+        ttk.Label(body, foreground="#888", wraplength=580, justify="left", text=(
+            "files go straight into the save folder, named by the episode: "
+            "Show S01E01 - Title [id].mp4")).pack(anchor="w", padx=(24, 0))
+        ttk.Radiobutton(body, text="Show / Season folders", value=SHOW_SEASON,
+                        variable=self.v["template"]).pack(anchor="w", pady=(8, 0))
+        ttk.Label(body, foreground="#888", wraplength=580, justify="left", text=(
+            "each show gets its own folder with a Season 01 folder inside: "
+            "Show\\Season 01\\Show - S01E01 - Title.mp4")).pack(anchor="w", padx=(24, 0))
+
+    def _wizard_screen_signin(self, body):
+        """Screen 2: what signing in needs (Firefox) and the sign-in check button."""
+        ttk.Label(body, text="Step 2 of 3 - signing in to the sites", font=("", 12, "bold")).pack(anchor="w")
+        ttk.Label(body, wraplength=580, justify="left", text=(
+            "Some services only give their full range (or let you download at all) when you're signed in. "
+            "Royal Ripper uses your sign-in from Firefox - it never sees your password. Firefox works "
+            "best, and keeps working while the browser is open; Edge and Chrome work too. TVNZ+ signs "
+            "you in with a code it emails you, and 10 needs your email and password instead.")).pack(
+                anchor="w", pady=(8, 4))
+        ttk.Label(body, wraplength=580, justify="left", foreground="#888", text=(
+            "Signing in is optional: the services that work without an account carry on as they are. "
+            "You can sign in now, or any time later from Tools > Sign in to a site ...")).pack(
+                anchor="w", pady=(4, 10))
+        ttk.Button(body, text="Check my sign-ins", command=self.signin_status_dialog).pack(anchor="w")
+
+    def _wizard_screen_test(self, body):
+        """Screen 3: test the channels now (opens the channel test), or Done / Skip."""
+        ttk.Label(body, text="Step 3 of 3 - test the channels", font=("", 12, "bold")).pack(anchor="w")
+        ttk.Label(body, wraplength=580, justify="left", text=(
+            "Testing the channels signs in, finds a current episode on each service and checks what "
+            "quality it would download at - nothing is downloaded. It needs the internet and can take "
+            "a minute or two.")).pack(anchor="w", pady=(8, 4))
+        ttk.Label(body, wraplength=580, justify="left", foreground="#888", text=(
+            "You can also do this any time from Tools > Test all channels ...")).pack(anchor="w", pady=(4, 0))
 
     # ---- site status: the servers' side of the story
     def status_dialog(self):

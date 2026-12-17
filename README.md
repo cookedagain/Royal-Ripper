@@ -163,6 +163,12 @@ Every release tells its own story in a "New in ..." section below, newest first 
   least three seconds between lookups on the same service, so a whole season queued at
   once doesn't fire a burst of requests, and a restored queue row shows its saved title
   in the Title / URL column again instead of the Speed column.
+- **First-time setup.** A new install starts with a short 3-step setup: where your
+  downloads go and how files are named (Simple names or Show / Season folders), a
+  word about signing in with Firefox plus a "Check my sign-ins" button, and
+  "Test channels now" (or Skip setup). It only appears on a first start with no
+  settings.json - an update keeps its settings, so it never shows there - and Tools >
+  "Run setup again" reopens it any time.
 
 ## New in 1.4.0
 

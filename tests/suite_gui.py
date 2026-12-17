@@ -1829,3 +1829,96 @@ class ClipboardOfferTests(unittest.TestCase):
         dlg = inspect.getsource(ripper.gui.dialogs.DialogsMixin.settings_dialog)
         self.assertIn("Offer links I've copied", dlg)
         self.assertIn('self.v["clipboard_offer"]', dlg)
+
+
+class FirstRunWizardTests(unittest.TestCase):
+    """1.4.1 task 13: the 3-step first-run wizard. Shown only on a first start with no
+    settings.json - main() asks first_run_needed() and schedules App.first_run_wizard;
+    App's own construction never starts it, so tests and the smoke never see it at
+    startup. An update keeps settings.json, so it never appears after one. Tools >
+    Run setup again reopens it. The wizard window itself is built by the GUI smoke."""
+
+    def test_first_run_needed_is_only_when_settings_json_is_missing(self):
+        p = os.path.join(tempfile.mkdtemp(prefix="wizard-"), "settings.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(p), ignore_errors=True)
+        saved = ripper.paths.SETTINGS_FILE
+        self.addCleanup(setattr, ripper.paths, "SETTINGS_FILE", saved)
+        ripper.paths.SETTINGS_FILE = p
+        self.assertTrue(ripper.paths.first_run_needed())        # a first start: no file
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"mode": "Video", "cfg_ver": "2"}, f)
+        self.assertFalse(ripper.paths.first_run_needed())       # an update or next start
+
+    def test_main_starts_the_wizard_only_on_a_first_run_and_never_from_app_init(self):
+        import inspect
+        src = inspect.getsource(rr.main)
+        self.assertIn("app = App(root)", src)
+        self.assertIn("if first_run_needed():", src)
+        self.assertIn("root.after(120, app.first_run_wizard)", src)
+        self.assertLess(src.index("if first_run_needed():"), src.index("root.mainloop()"))
+        # App's construction and _build never start it: the smoke builds App directly
+        for m in (rr.App.__init__, rr.App._build):
+            self.assertNotIn("first_run_wizard(", inspect.getsource(m))
+        # ... but _build wires Tools > Run setup again to it
+        self.assertIn('label="Run setup again", command=self.first_run_wizard',
+                      inspect.getsource(rr.App._build))
+        self.assertIn("self.wizard_win = None", inspect.getsource(rr.App.__init__))
+
+    def test_the_three_screens_have_the_promised_choices(self):
+        import inspect
+        d = ripper.gui.dialogs.DialogsMixin
+        first = inspect.getsource(d.first_run_wizard)
+        show = inspect.getsource(d._wizard_show)
+        close = inspect.getsource(d._wizard_close)
+        self.assertIn('text="Skip setup"', first)               # always in the wizard bar
+        self.assertIn("self._wizard_show(0)", first)
+        self.assertIn('text="Next >"', show)
+        self.assertIn('text="< Back"', show)
+        self.assertIn('text="Done"', show)
+        self.assertIn('text="Test channels now"', show)
+        self.assertIn("_wizard_close(\"test\")", show)
+        self.assertIn("save_settings()", close)                 # closing writes settings.json
+        self.assertIn("selftest_dialog", close)                 # Test channels now
+        s1 = inspect.getsource(d._wizard_screen_save)
+        self.assertIn('text="Simple names"', s1)
+        self.assertIn('text="Show / Season folders"', s1)
+        self.assertIn('value="Title"', s1)
+        self.assertIn("variable=self.v[\"template\"]", s1)
+        self.assertIn("SHOW_SEASON", s1)
+        self.assertIn('textvariable=self.v["outdir"]', s1)
+        self.assertIn('text="Browse ..."', s1)
+        s2 = inspect.getsource(d._wizard_screen_signin)
+        self.assertIn("Firefox", s2)
+        self.assertIn('text="Check my sign-ins"', s2)
+        self.assertIn("signin_status_dialog", s2)
+        s3 = inspect.getsource(d._wizard_screen_test)
+        self.assertIn("Test channels now", show)               # the screen's action lives in the nav bar
+        self.assertIn("testing the channels", s3 + close)
+
+    def test_closing_saves_settings_and_test_channels_opens_the_channel_test(self):
+        logs, made, tested = [], [], []
+
+        class W:
+            def destroy(self):
+                made.append("destroyed")
+        app = SimpleNamespace(wizard_win=W(), log=logs.append,
+                              selftest_dialog=lambda: tested.append(1),
+                              save_settings=lambda: made.append("saved"),
+                              _wizard_body=object(), _wizard_nav=object(), _wizard_step=2)
+        app._wizard_close = getattr(rr.App, "_wizard_close").__get__(app)
+        app._wizard_close("skipped")
+        self.assertEqual(made, ["saved", "destroyed"])          # settings.json is written: shown once
+        self.assertIsNone(app.wizard_win)
+        self.assertNotIn("_wizard_body", app.__dict__)
+        self.assertIn("Setup skipped", logs[-1])
+        self.assertEqual(tested, [])
+        app.wizard_win = W()
+        app._wizard_close("test")
+        self.assertEqual(tested, [1])                           # Test channels now opens the channel test
+        self.assertIn("testing the channels now", logs[-1])
+        app.wizard_win = W()
+        app._wizard_close("done")
+        self.assertIn("Setup finished", logs[-1])
+        app.wizard_win = W()
+        app._wizard_close("closed")
+        self.assertIn("Setup closed", logs[-1])

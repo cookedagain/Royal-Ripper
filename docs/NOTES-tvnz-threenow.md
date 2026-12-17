@@ -3275,3 +3275,61 @@ with Ruhezustand) asserting the uncertain label, missing headings, Hibernate in
 neither list, non-zero exit, failed read and non-Windows all give None/uncertain; the
 settings source check's hint assert updated. README's Small fixes bullet notes the
 uncertain wording.
+
+
+## 2026-12-17 - 1.4.1 task 13: first-run wizard
+
+- Gate: ripper/paths.py gains first_run_needed() -> not os.path.exists(SETTINGS_FILE)
+  (a very first start). royalripper.main() now keeps the app (app = App(root)) and,
+  only when first_run_needed(), schedules root.after(120, app.first_run_wizard)
+  before root.mainloop(). App.__init__/_build never start it, so tests and the smoke
+  (which build App directly, not through main) never see the wizard at startup; an
+  update brings settings.json along, so it never shows after one; and _wizard_close
+  always save_settings(), writing settings.json, so it shows once. first_run_needed
+  is imported by name in royalripper.py.
+- Wizard lives in ripper/gui/dialogs.py (DialogsMixin - no new module, so MANIFEST
+  and the tests' _rr_src order stay as they are): first_run_wizard() reuses
+  self.wizard_win (window.__init__ gains self.wizard_win = None beside settings_win)
+  or builds a transient Toplevel "Set up Royal Ripper" (640x430, WM_DELETE_WINDOW ->
+  _wizard_close("closed")) with a body frame and a bottom bar: "Skip setup" always on
+  the left, _wizard_nav on the right rebuilt by _wizard_show(step) (0, 1 or 2).
+  Screen 0 (_wizard_screen_save): "Step 1 of 3 - where your downloads go"; outdir
+  Entry bound to self.v["outdir"] + Browse ... (filedialog.askdirectory, normpath);
+  File naming Radiobuttons bound to self.v["template"]: "Simple names" (value
+  "Title") and "Show / Season folders" (value SHOW_SEASON, imported from
+  ripper.paths) with grey example lines; nav "Next >" (_wizard_next: at step 0
+  save_settings() then show 1). Screen 1 (_wizard_screen_signin): "Step 2 of 3 -
+  signing in to the sites"; explains Firefox (reads your sign-in from Firefox, never
+  sees the password; Firefox works best and keeps working while the browser is open;
+  Edge and Chrome work too; TVNZ+ emails a code; 10 needs email + password; optional)
+  with a "Check my sign-ins" button -> self.signin_status_dialog; nav "< Back" /
+  "Next >". Screen 2 (_wizard_screen_test): "Step 3 of 3 - test the channels" text
+  (nothing downloaded, needs the internet, a minute or two; also Tools > Test all
+  channels ...); nav "< Back", "Test channels now" -> _wizard_close("test"),
+  "Done" -> _wizard_close("done"). _wizard_close saves settings, destroys the
+  window, clears wizard_win/_wizard_body/_wizard_nav/_wizard_step, logs the outcome
+  ("Setup skipped - ...", "Setup closed - ...", "Setup finished - settings saved.",
+  "Setup: settings saved - testing the channels now.") and for "test" opens
+  self.selftest_dialog().
+- Tools menu: "Run setup again" (command=self.first_run_wizard) right after
+  "Settings ..." in window._build.
+- Tests: FirstRunWizardTests in suite_gui.py (4): first_run_needed True only when
+  SETTINGS_FILE is missing, False once the file exists (an update / next start);
+  main() source wiring (app = App(root), if first_run_needed(): root.after(120,
+  app.first_run_wizard) before mainloop) and App.__init__/_build never start it,
+  Tools > Run setup again wired, wizard_win initialised; the three screens' source
+  checks (Simple names / Show / Season folders with Title/SHOW_SEASON, outdir Entry,
+  Browse, Firefox + Check my sign-ins -> signin_status_dialog, Skip setup in the bar,
+  Next >/< Back/Done/Test channels now, save_settings + selftest_dialog in close);
+  _wizard_close on a windowless fake app (skip saves then destroys and clears the
+  attrs, test opens selftest_dialog, done/closed log). Smoke: check_first_run_wizard
+  opens the wizard, steps screens 0/1/2 checking the headings and the choice/button
+  texts, then destroys the window directly (never Skip/Done - they save) and clears
+  the attrs; the dev tree still has no settings.json afterwards.
+
+Gates (this pass covers the task 12 uncertain-Sleep follow-up f1e829cf0 too): 718
+tests OK on 3.14.6 and 3.12.10 (~214 s each; run's own count - the 4 new
+FirstRunWizardTests included), pyflakes clean on both Pythons for every touched
+file, kwarg sweep OK (65), GUI smoke == all good with zero TclError/Traceback
+lines and the new first-run wizard check passing (dev tree still has no
+settings.json after the smoke).

@@ -131,6 +131,7 @@ class WindowMixin:
         self._clip_declined = None     # the link said no to - this session only, never saved
         self.item_lines = None   # error/warning lines from the item being downloaded
         self.settings_win = None
+        self.wizard_win = None   # the first-run setup wizard's window while it's open
         self.live_procs = {}     # iid -> running live recording process
         self.live_stop = set()
         self.run_stats = {"done": 0, "failed": 0, "new": []}
@@ -219,6 +220,7 @@ class WindowMixin:
         menu = tk.Menu(self.root)
         tools = tk.Menu(menu, tearoff=0)
         tools.add_command(label="Settings ...", command=self.settings_dialog)
+        tools.add_command(label="Run setup again", command=self.first_run_wizard)
         tools.add_command(label="Sign in to a site ...", command=self.signin_dialog)
         tools.add_command(label="Per-site proxies ...", command=self.proxies_dialog)
         tools.add_command(label="Make a problem report", command=self.report_problem)
