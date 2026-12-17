@@ -1645,6 +1645,13 @@ class QueueMixin:
                 return self._run_item(exe, iid, item)
         if self.stop_flag:
             return "Stopped", errors
+        if code == 0 and not infos and not any(
+                "has already been recorded" in l.lower() for l in (self.item_log or [])):
+            # yt-dlp exited 0 but saved nothing and didn't say "already archived" -
+            # a silently misbehaving tool must not read as Done
+            self.log("Couldn't save anything: yt-dlp finished without saving a file - "
+                     "nothing landed in the save folder.")
+            return "Failed", 1
         if code != 0 and not item.get("feed") and not rec and o["mode"] == "Video" \
                 and o.get("recipes", True) \
                 and drm_suspect("\n".join(self.item_lines or [])):
@@ -1710,7 +1717,7 @@ class QueueMixin:
             try:
                 self._set_proc(popen(args))
             except OSError as e:
-                self.log("Could not run yt-dlp: %s" % e)
+                self.log("Couldn't run yt-dlp: %s" % e)
                 return 1, 1
             for raw in self.proc.stdout:
                 line = raw.rstrip()
