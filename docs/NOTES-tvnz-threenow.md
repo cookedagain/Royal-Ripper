@@ -3541,3 +3541,32 @@ Final checklist (numbers):
   box on the GitHub release so it becomes the latest stable.
 
 - Update (owner, same day): the pre-release tick was cleared on the v1.4.1 release (gh release edit v1.4.1 --prerelease=false --latest). Release now: draft=false, prerelease=false; /releases/latest resolves to v1.4.1.
+
+
+## 2026-12-17 - 1.4.2 sweep started (branch sweep-1.4.2, Phase 0 baseline)
+
+- Owner asked for the 1.4.2 bug-sweep release. Branch `sweep-1.4.2` created off main
+  (93a4483ce); docs/PLAN-1.4.2.md saved verbatim from the owner's plan; the AGENTS.md
+  pointer line now says: "For current work, read the docs/PLAN-*.md for the active branch
+  first. Do the first phase not marked DONE, then mark it DONE with its commit hash."
+  (commit d22d7e80e).
+- Phase 0 baseline (findings + numbers in docs/SWEEP-1.4.2.md):
+  - Gates: 722 tests OK on 3.14.6 and 3.12.10 (~217 s each, RR_TEST_BIN=Z:\scratch rip\bin),
+    pyflakes clean on both, kwarg sweep OK: 65 module functions on both, GUI smoke
+    `== all good` on both.
+  - Cold start to "Ready." (sandbox install via RR_BASE_DIR, network off, pythonw 3.14.6):
+    median of 3 = 1.90 s (cold-cache first launch 3.72 s one-off).
+  - Memory after start: 56.1 MB working set / 36.4 MB private (median of 3); with a 200-row
+    fake queue (rows carry the full 70-key opts dict, as real rows do): 57.1 / 37.4 MB.
+  - Idle CPU over 60 s with the window open: 0.06 s = 0.10% of one core - already event-driven.
+  - Simulated month of use with the app's own writers (12 downloads/day, 2 runs/day): history
+    298 B/entry, logs ~3.6 KB/day in one file per day (never pruned - a year = 365 files),
+    archive 18 B/line, queue.json 24.7 KB for 8 rows (each row stores the whole settings dict).
+  - The 10 longest functions listed in SWEEP (top: hosted_download 391 lines, R1;
+    _recipe_run 300; settings_dialog 213; signin_dialog 205; WindowMixin._build 193).
+  - First three findings recorded (F0-1 queue-row opts duplication, F0-2 unpruned daily log
+    files, F0-3 scaling_debug.txt written every start) - all marked baseline, revisited in
+    their phases.
+- Measurement scripts live in temp opencode p0\ (make_sandbox.py, baseline.py, month.py,
+  longfuncs.py); sandboxes under temp\opencode\p0\sb-*. The real install was never touched
+  (bin tools copied read-only from the RR_TEST_BIN folder; suite's working-folder guard green).
