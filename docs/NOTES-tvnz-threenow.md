@@ -3598,3 +3598,49 @@ Final checklist (numbers):
   phase extended the pyflakes gate to ripper/ as well (was royalripper.py + tests only);
   kwarg sweep OK: 65 both; GUI smoke == all good both.
 - Tool scripts kept in %TEMP%\opencode\p1\ (targeted.py AST scans, peek_*.py).
+
+
+## 2026-12-17 - 1.4.2 sweep Phase 2 (data safety)
+
+- One code commit bd37d6c82 (code + tests), then this docs commit; findings F2-1..F2-6 added to
+  docs/SWEEP-1.4.2.md and the Phase 1 F1-3 verdict overturned per the owner: the 9 bare open()
+  sites were NOT harmless (cp1252 locale default; "Maori"/emoji/accents garble or crash; differs
+  on non-English PCs) - all now explicit encoding="utf-8".
+- paths.write_atomic() is the one way state files are written now: <name>.new temp in the same
+  folder, flush + fsync, os.replace; deterministic temp name (a kill's leftover temp is reused by
+  the next save, not littered); a handled failure removes the temp. Every writer routed through
+  it: _save_json (queue, TVNZ tokens/device, tool caches, install-check, receipts, R1 keys-cache
+  call sites untouched), settings, watch list, logins.dat, engines, plugin cache, source.json,
+  the selfcheck's default-engines restore, all stamps, .exe-version, the update .bat.
+- paths._load_json(path, default, shape=None) is the one reader: UTF-8 (BOM allowed), one-time
+  locale fallback that rewrites the file as UTF-8 with a plain note, empty/truncated/garbage/
+  wrong-shaped/>64 MB files quarantined as <name>.broken (install_selfcheck's existing convention;
+  the plan's ".bad" dropped for one vocabulary - no existing test weakened) with one line through
+  MIGRATION_NOTES. load_settings uses it too (fixes the BOM-resets-settings hole F2-3);
+  load_history stays line-tolerant but converts locale files instead of errors="replace" mojibake.
+- New ripper/lock.py: one copy per folder via an OS byte-range lock (msvcrt.locking /
+  fcntl.flock) on <folder>/.running, taken in main() before root = tk.Tk(); second start gets a
+  plain message and refuses; hard_exit() releases. Added to ripper/MANIFEST.txt (prune_stale_modules
+  would otherwise delete it on updated installs).
+- Lesson from real-app validation: a pid-only lock with liveness checks is wrong on Windows -
+  pids recycle within seconds, so the dead copy's pid can belong to an unrelated live process and
+  every later start would be refused. The unit test had mocked liveness and masked it; the
+  byte-range lock has no staleness logic to get wrong. Regression pinned by
+  test_a_recycled_pid_does_not_block_the_next_start.
+- Tests: tests/suite_state.py, 26 new tests (aggregator registered; suite now 750 on both
+  Pythons), all written failing-first (37 subTest failures + 8 errors on the red run): non-ASCII
+  round-trips through every writer, cp1252 legacy files load and convert once, kill-mid-write
+  keeps the old file, corruption matrix over 6 files x 4 corruptions + huge + torn history line,
+  BOM'd settings, lock refuse/release/takeover/ordering, selfcheck engines-restore atomicity.
+- Real-app validation (%TEMP%\opencode\p2\validate.py, sandboxes from p0\make_sandbox.py, network
+  off, pythonw 3.14.6): 18/18 - lock held while running, file+pid readable after a hard kill,
+  next start takes over and reaches "Ready.", second live copy waits on the refusal dialog and
+  leaves queue.json byte-identical, graceful close removes the lock, no .new temps left; corrupt
+  settings.json -> start OK, .broken keeps the original bytes, one plain log line; cp1252 history
+  -> rewritten UTF-8 byte-exact at first start, log says so.
+- Gates (final code): 750 tests OK on 3.14.6 (218.3 s) and 3.12.10 (219.1 s); pyflakes clean on
+  both (royalripper.py tests ripper); kwarg sweep OK: 65 both; GUI smoke == all good both.
+  R1 text untouched - the protected-block hash test is green; the R1 keys-cache call sites only
+  gained atomicity through the shared paths.py helpers.
+- Scripts kept in %TEMP%\opencode\p2\ (validate.py, scan.py); sandboxes under temp\opencode\p2\.
+  The real install was never touched.

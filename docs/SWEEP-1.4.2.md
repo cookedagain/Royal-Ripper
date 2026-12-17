@@ -14,12 +14,18 @@ for Phase 8; they get a real status when their phase reaches them.
 | F0-3 | 0 | cosmetic | `scaling_debug.txt` is written in the app folder on every GUI start (`window.py` `WindowMixin._build`, ~196 B, overwrites itself). A dev diagnostic with no consumer in the shipped app. | Start the app in any sandbox; the file appears. | **fixed 6261c8f51 (Phase 1, owner-approved)**: the write moved to `window.write_scaling_debug()` and is only called when the `RR_SCALING_DEBUG` env var is set; 2 new tests pin both sides (env off = no file, env on = the same lines as before). |
 | F1-1 | 1 | cosmetic | ruff (0.17.7, rules E4/E7/E9/F + bugbear) over `royalripper.py` + `ripper/`: 189 hits - E402 late imports 60 (deliberate circular-import ordering, e.g. `checkup.py`), E741 `l` 36, E702 semicolons 29, B023 closure-over-loop-var 19 (verified: every closure is consumed inside its loop iteration or holds a per-iteration fresh list, e.g. `queue.py` `on_pct`'s `last=[0.0]`; `hosted_download`'s `refetch(n=n)` binds explicitly), B904 12, B007 15, E731 11, B905 3, B008 2 (deliberate early binding `lambda n=len(got)` / `n=os.path.basename(exe)`), B026 2. | `ruff check --select E4,E7,E9,F,B royalripper.py ripper` (dev venv). | won't fix: style only, no behaviour behind any hit; churning 189 sites would blur the blame history for zero user-visible gain. |
 | F1-2 | 1 | cosmetic | bandit (1.9.4) over the same: 132 hits - B110 try/except-pass 56 (deliberate best-effort writes), B603/B607 subprocess with fixed list args 49+7, B404 12, B105 hardcoded password 2 (TVNZ's public OAuth `client_secret` and the shipped TVNZ API password - constants by design), B112 2, B606 1, B310 1 (urlopen scheme audit), B101 assert 1 (`dialogs.py:500`, dev-only effect), B406 1 (XML escape on TVNZ's own responses). | `bandit -r ripper royalripper.py` (dev venv). | won't fix: all by design; no bare `except:` and no mutable default arguments (bugbear B006: zero hits) anywhere. |
-| F1-3 | 1 | cosmetic | 9 `open()` calls without `encoding=` (Windows would use cp1252): all write/read pure-ASCII content (VERSION writes, time-stamps, the "x" write probe, `/proc/cpuinfo`, the ASCII-only update .bat), so cp1252 == utf-8 for them. | AST scan (`p1\targeted.py`): every `open(` without `encoding=`/binary mode. | won't fix: no non-ASCII can flow through any of them; adding `encoding=` would be hygiene-only churn. |
+| F1-3 | 1 | data loss | 9 `open()` calls without `encoding=` (Windows falls back to the locale encoding, cp1252 on English PCs): the sites are ASCII-only today, but any non-ASCII flowing through them ("Māori", an emoji, "Pokémon") garbles or crashes the write/read, and behaviour differs on non-English PCs. | AST scan (`p1\targeted.py`): every `open(` without `encoding=`/binary mode. | **overturned + fixed bd37d6c82 (owner verdict, Phase 2)**: every text `open()` is now explicit `encoding="utf-8"`, and readers fall back to the locale encoding once for files older versions wrote, then rewrite them as UTF-8 (see F2-4). |
 | F1-4 | 1 | cosmetic | 7 `open()` calls outside a `with`: all are immediate read-then-discard (`open(p).read()`, `.read(4)`) closed by refcount; the two `royalripper.py` ones are R1 (the CDM FileIO keeps its handle on purpose; `open(dst, "wb").close()` closes instantly). | AST scan as above. | won't fix (the 2 `royalripper.py` sites R1 report-only; the rest are single-expression reads). |
 | F1-5 | 1 | slow | 11 `subprocess.run()` calls without `timeout=` (ffmpeg mux/convert ×5, mkvmerge ×1, 7zr ×1, build-probe `py -c` ×2, `taskkill` ×1, `yt-dlp --update-to` ×2, vtt→srt ×1 - that last one R1). A hung tool blocks its worker thread until Stop; nothing times out on its own. | AST scan as above. | report-only → Phase 5 owns hang handling (hang detection/kills are simulated there); adding timeouts now would change behaviour (killing a legitimate long mux). |
 | F1-6 | 1 | crash | Threads touching tkinter directly: none found. All worker→UI traffic goes through the pump queue (`ui()`, `bg()`, `_bg()`, `self.q.put(("item", ...))`, `("call", fn)`); verified the recipe `status()`, size-lookup workers and library scans post instead of touching widgets. | Read every cross-thread entry point (`ripper/gui/window.py` bg/ui/_bg, `queue.py` closures). | harmless (architecture holds). |
 | F1-7 | 1 | wrong result | Shared state from two threads: `net._PROXY_MAP` is mutated by `.clear()+.update()` (settings save on the UI thread) while worker threads iterate it in `proxy_for()` - a request can land mid-update and go out proxy-less, self-healing on the next call. `_OPENERS` get-or-build can build the same opener twice (harmless). `_doh_cache`/`_FF_CACHE`/`_LOGIN_CONFIGS`/`_NZ_STREAM_HOSTS` use only atomic ops (get/set/pop/append/list-snapshot). | Read every mutation site of the module-level dicts (`p1\peek_sub_state.py`). | won't fix: the `_PROXY_MAP` tear window is microseconds and self-heals; a lock on the request path isn't worth it (owner can ask for the swap-in-a-new-dict fix if they disagree). |
 | F1-8 | 1 | cosmetic | vulture (2.16, min-confidence 60): 53 hits - 2 real dead-store candidates only, both settled: `_gaps_tv/_gaps_warn/_gaps_have/_gaps_fill` are the GUI smoke gate's inspection handles (`docs/_gui_smoke121.py` reads them), NOT dead (a first removal broke the smoke gate - restored); `WIDEVINE_KEYS_CACHE_FILE` (royalripper.py:299) is a genuinely unused constant inside R1. Everything else is a false positive: the `_key_*` handlers and `install_*` functions are resolved from name strings (KEYBINDS / SETUP_TOOLS / EXTRA_TOOLS), `_when_done_word` is read at queue.py:729, the rest are ctypes struct fields/callbacks called from C, plus `s1`/`dirnames` unpack slots. | `vulture royalripper.py ripper --min-confidence 60` (dev venv); grep-proved each candidate incl. `docs\*.py`. | won't fix: nothing removable outside R1 (lesson recorded: dead-code grep must include the `docs/` dev scripts); the R1 constant stays report-only. |
+| F2-1 | 2 | data loss | Every state-file write (settings, queue, watch list, logins.dat, engines, TVNZ tokens/device file, tool caches, install-check, receipts, plugin cache, stamps) was a plain `open(path, "w")` + write: a kill or power cut mid-write leaves a truncated or empty file, and the next start silently resets to defaults - the user's queue/watch list/logins are simply gone. | Kill `pythonw royalripper.py` (`taskkill /F`) during a settings or queue save; a truncated JSON results. | **fixed bd37d6c82**: one `paths.write_atomic()` helper - temp `<name>.new` in the same folder, flush + fsync, `os.replace`; every writer routed through it. The deterministic temp name means the next save overwrites the one a kill left behind; a handled failure (e.g. a locked file) removes the temp so nothing litters. Tests: kill-mid-write leaves the old file intact (`tests/suite_state.py`). |
+| F2-2 | 2 | data loss | Corrupt state files (empty, truncated mid-JSON, binary garbage, wrong types) were silently reset: `_load_json` swallowed the ValueError and returned defaults, no copy was kept, nothing was logged - the user never learns their queue existed. | Write garbage into settings.json / queue.json / watchlist.json, start the app: the file vanishes, defaults load, no note anywhere. | **fixed bd37d6c82**: loaders quarantine the corrupt file as `<name>.broken` - the install self-check's existing convention (the plan said `.bad`; `.broken` won for one vocabulary, no existing test weakened) - and log one plain line through MIGRATION_NOTES; plus a 64 MB size cap (a bigger file is a broken save, not data). history.jsonl stays line-tolerant: a torn last line is skipped, the rest kept. Tests: corruption matrix over 6 files × 4 corruptions + huge-file + torn-line. |
+| F2-3 | 2 | data loss | `load_settings` read settings.json with plain `encoding="utf-8"` while everything else read `utf-8-sig`: a BOM from an outside editor or PowerShell threw UnicodeDecodeError, the app started with default settings and then overwrote the user's real ones on the next save. | Save settings.json with a BOM, start the app, change one setting: everything else resets. | **fixed bd37d6c82**: load_settings goes through the same recovering reader as every other file (utf-8-sig + `.broken` quarantine). Test: a BOM'd settings.json loads instead of resetting. |
+| F2-4 | 2 | wrong result | Non-ASCII titles could never round-trip: writes used the locale encoding (cp1252 on English PCs) at the 9 bare `open()` sites (F1-3), reads had no fallback, and `load_history` read with `errors="replace"` - silent mojibake. On a non-English PC a "Māori"/emoji/accents title garbles or the write crashes. | On a cp1252 machine, queue a show called "Pokémon café": the history/queue file holds mojibake, or the save raises. | **fixed bd37d6c82 (owner directive)**: every text `open()` is explicit `encoding="utf-8"`; readers take UTF-8 (BOM allowed), fall back to the locale encoding exactly once for files older versions wrote, and rewrite them as UTF-8 with a plain note. Tests: "Māori Weather 🎬 Pokémon" round-trips through every writer; a cp1252-written history/queue/watchlist/settings still loads, converts once, and no note repeats on the second read. |
+| F2-5 | 2 | data loss | No single-instance guard: two copies of the app started on the same folder (it runs from USB sticks) race each other's queue.json/history.jsonl writes - last writer wins, rows vanish. | Start the app twice on the same folder, queue episodes in both, close both. | **fixed bd37d6c82**: new `ripper/lock.py` - an OS byte-range lock (`msvcrt.locking` / `fcntl.flock`) on `<folder>/.running`, taken in `main()` before the window opens; a second start says so and refuses; the OS hands the lock back the moment the holder dies, so a crashed copy leaves nothing to clean up; `hard_exit()` releases on close. A pid-only lock was tried first and discarded during real-app validation: Windows recycles pids within seconds, so a dead copy's pid can belong to an unrelated live process and every later start would be refused (regression test added). Tests: refuse/release, stale + recycled-pid + garbage takeover, `main()` ordering pin, `hard_exit` release. |
+| F2-6 | 2 | cosmetic | The stamp writers (`library.write_stamp`, the `.exe-version` write, gui/updates' direct LAST_UPDATE_FILE write and encoding-less read) had no atomicity and no explicit encoding - a torn stamp only costs a harmless re-check, but a torn write could still leave a 0-byte or half-numbered file. | Kill the app mid-stamp-write; the stamp reads as "never" or garbage. | **fixed bd37d6c82**: stamps go through `write_atomic` (UTF-8); the direct LAST_UPDATE_FILE write became `write_stamp`, its read got `encoding="utf-8"`. |
 
 ## Phase 0 - Baseline (2026-12-17)
 
@@ -157,3 +163,67 @@ ruff 0.17.7, bandit 1.9.4, vulture 2.16. Scope per the plan: `royalripper.py` + 
 (724 = the Phase 0 722 + the 2 new ScalingDebugTests; no test deleted or weakened. The GUI smoke
 earned its keep this phase: it was the only consumer of the `_gaps_*` attributes a vulture-driven
 removal had just deleted - caught on both Pythons, reverted, re-verified green.)
+
+## Phase 2 - Data safety (2026-12-17)
+
+All state files now survive a kill, a corrupt file, and a second copy of the app. One commit:
+`bd37d6c82` (code + tests; findings F2-1..F2-6 above, plus the F1-3 overturn).
+
+- **Atomic writes** (`paths.write_atomic`): temp `<name>.new` in the same folder, flush + fsync,
+  `os.replace`; a deterministic temp name means the next save reuses (not litters) the temp a kill
+  left behind, and a handled failure removes it. Routed through it: `_save_json` (which covers
+  queue, TVNZ tokens/device file, tool caches, install-check, receipts and the R1 keys-cache call
+  sites without touching R1), settings (window.save_settings), watch list, logins.dat, engines,
+  plugin cache, source.json, the selfcheck's default-engines restore, all stamps, `.exe-version`,
+  the update .bat script. R1's text is untouched - the suite's protected-block hash test is green.
+- **Corruption recovery**: `_load_json(path, default, shape=None)` reads UTF-8 (BOM allowed),
+  falls back to the locale encoding once (rewriting the file as UTF-8, one plain note), quarantines
+  empty/truncated/garbage/wrong-shaped/oversized (64 MB cap) files as `<name>.broken` with one
+  plain line, and hands back the default - never a silent reset, never a crash. `load_settings`
+  uses it too (the BOM hole F2-3). `load_history` stays line-tolerant but now converts
+  locale-encoded files instead of `errors="replace"` mojibake. The plan's `.bad` became the
+  existing `.broken` (install_selfcheck's convention; its test pins it - not weakened).
+- **Encoding (owner directive, overturns Phase 1's F1-3 "harmless")**: all 9 bare `open()` sites
+  are explicit `encoding="utf-8"` (royalripper.py --version write, checkup probe, /proc/cpuinfo
+  read, stamp_age/write_stamp, .exe-version, the update .bat, gui/updates' LAST_UPDATE_FILE
+  read+write). New `tests/suite_state.py`: "Māori Weather 🎬 Pokémon" round-trips through every
+  writer; a cp1252-written history/queue/watchlist/settings loads and is rewritten as UTF-8 once,
+  no repeated note; a BOM'd settings.json no longer resets settings.
+- **One copy per folder** (`ripper/lock.py`, added to ripper/MANIFEST.txt so updates keep it):
+  OS byte-range lock (`msvcrt.locking`, `fcntl.flock` elsewhere) on `<folder>/.running`, taken in
+  `main()` after the tkinter check and before `root = tk.Tk()`; a second start shows a plain
+  message and refuses; `hard_exit()` releases it. The OS drops the range when the holder dies, so
+  there is no staleness logic to get wrong - a first pid-liveness design was thrown out when the
+  real-app run below showed Windows recycling the dead copy's pid to an unrelated live process,
+  which would have refused every later start (the unit tests had mocked liveness and masked it;
+  the regression is now pinned by `test_a_recycled_pid_does_not_block_the_next_start`).
+- **Tests**: `tests/suite_state.py`, 26 tests, all written against the un-fixed tree first
+  (37 subTest failures + 8 errors on the red run), registered in the test_royalripper aggregator.
+
+### Real-app validation (`%TEMP%\opencode\p2\validate.py`, sandboxes via p0\make_sandbox.py)
+
+Fresh sandbox installs (dev tree, bin tools read-only from RR_TEST_BIN, RR_BASE_DIR isolation,
+network off, pythonw 3.14.6): 18/18 checks passed -
+
+- lock lifecycle: held while running; after `taskkill /T /F` the file remains with the dead
+  copy's pid and no lock; the next start takes it over and reaches "Ready."; a second live copy
+  waits on the refusal dialog, takes no lock and leaves queue.json byte-identical; a graceful
+  close (WM_CLOSE) exits and removes the lock file; no `.new` temps left after a normal run.
+- corrupt settings.json (truncated mid-JSON): start reaches "Ready.", the original 5 bytes are
+  kept as settings.json.broken, and the log carries the one plain line.
+- cp1252-written history.jsonl: start reaches "Ready.", the file is rewritten as UTF-8
+  (byte-exact), and the log says so.
+
+### Gate results (final code, both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+
+| gate | 3.14.6 | 3.12.10 |
+|------|--------|---------|
+| `unittest tests.test_royalripper` | **750 tests OK**, 218.3 s | **750 tests OK**, 219.1 s |
+| pyflakes (`royalripper.py tests ripper`) | clean | clean |
+| kwarg sweep | OK: 65 module functions | OK: 65 module functions |
+| GUI smoke (`docs/_gui_smoke121.py`) | `== all good` | `== all good` |
+
+(750 = 724 + 26 new; no test deleted or weakened. The suite includes the R1 hash test and the
+working-folder guard. App-behaviour changes users will notice: state files survive kills with
+their old content, corrupt files are kept as .broken with a note in the log, a second copy of the
+app now says so instead of racing, and old cp1252-encoded files are silently upgraded to UTF-8.)
