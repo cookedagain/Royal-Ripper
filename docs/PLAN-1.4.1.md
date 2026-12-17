@@ -13,7 +13,7 @@
 - Task 9 Link on the clipboard (opt-in) - DONE b3260b65
 - Task 10 Size before downloading - DONE 4a147f73 + 054fb5942
 - Task 11 Watch list details - DONE 9313cbd71
-- Task 12 Small fixes - DONE b14fc104e
+- Task 12 Small fixes - DONE b14fc104e + f1e829cf0
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -61,7 +61,7 @@
 - Columns: last checked, last new episode found, next check.
 - Per-show overrides: quality, save folder, file naming (blank = use the main settings). Tests.
 
-## Task 12 - Small fixes (DONE b14fc104e)
+## Task 12 - Small fixes (DONE b14fc104e + f1e829cf0)
 - Show the "Leaves" date in the Pick episodes dialog for services that provide it (SBS, TVNZ+,
   ThreeNow).
 - Add CREATE_NO_WINDOW to every subprocess.run/Popen spawn on Windows so no console window
