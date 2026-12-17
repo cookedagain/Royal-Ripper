@@ -15,6 +15,7 @@
 - Task 11 Watch list details - DONE 9313cbd71
 - Task 12 Small fixes - DONE b14fc104e + f1e829cf0
 - Task 13 First-run wizard - DONE 098245e64 + 41b1b4626
+- FINAL release prep - DONE 2c3978309 + 29508ced0
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -88,7 +89,7 @@
 - "Skip setup" on every screen. Tools > "Run setup again" reopens it. Tests: shown only when
   there's no settings.json, never when settings exist.
 
-## FINAL - release prep
+## FINAL - release prep (DONE 2c3978309 + 29508ced0)
 - VERSION and the bat stamps to 1.4.1. README "New in 1.4.1" complete. docs/ARCHITECTURE.md
   updated for every new module or file. ripper/MANIFEST.txt complete.
 - Full rehearsal: a real v1.4.0 install -> the 1.4.1 zip from tools/make_release.py, using
