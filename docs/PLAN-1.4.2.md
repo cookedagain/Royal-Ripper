@@ -22,7 +22,7 @@
   (crash / data loss / wrong result / slow / cosmetic), what happens, how to reproduce, status
   (fixed + commit / owner decision / won't fix + why / R1 report-only).
 
-## Phase 0 - Baseline
+## Phase 0 - Baseline - DONE 99464165d
 - Record in SWEEP-1.4.2.md: suite count and time on both Pythons; app cold start time to "Ready."
   (median of 3); memory after start and after a 200-row fake queue; idle CPU over 60 s with the
   window open; size of every file the app writes after a simulated month of use (history, logs,
