@@ -10,7 +10,8 @@ from ripper.paths import SIGNIN_HINT
 # yt-dlp warnings that print on every run of a site and only worry people - App.log drops
 # them from the window and the per-item report. (The protected route's UNPLAYABLE notice
 # is filtered separately in _capture.)
-NOISY_WARNINGS = ("Ignoring subtitle tracks found in the HLS manifest",)
+NOISY_WARNINGS = ("Ignoring subtitle tracks found in the HLS manifest",
+                  "unsupported firefox cookies database version")
 
 
 def is_noisy_warning(text):

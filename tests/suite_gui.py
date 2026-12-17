@@ -675,6 +675,18 @@ class LogNoiseTests(unittest.TestCase):
                      "Ignoring subtitle tracks found in the DASH manifest"):
             self.assertFalse(ripper.logs.is_noisy_warning(kept))
 
+    def test_the_firefox_cookies_version_warning_is_dropped(self):
+        """Owner report: yt-dlp prints 'Possibly unsupported firefox cookies database
+        version: 17' for Firefox's newer schema and loads the cookies anyway - it read
+        as a fault. A real missing-database error must stay visible."""
+        warning = ("WARNING: [firefox] Possibly unsupported firefox cookies database "
+                   "version: 17")
+        self.assertTrue(ripper.logs.is_noisy_warning(warning))
+        for kept in ("ERROR: [firefox] could not find firefox cookies database in 'C:\\Users\\x'",
+                     "WARNING: [chrome] failed to load cookies",
+                     "ERROR: Unable to download webpage: <urlopen error timed out>"):
+            self.assertFalse(ripper.logs.is_noisy_warning(kept))
+
 class HardExitTests(unittest.TestCase):
     """hard_exit ends the process outright instead of winding Python down over
     the browser's live Widevine threads (a mid-CDM close wedged the normal
