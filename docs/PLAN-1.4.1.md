@@ -14,6 +14,7 @@
 - Task 10 Size before downloading - DONE 4a147f73 + 054fb5942
 - Task 11 Watch list details - DONE 9313cbd71
 - Task 12 Small fixes - DONE b14fc104e + f1e829cf0
+- Task 13 First-run wizard - DONE 098245e64
 
 ## Rules for every task
 - One task per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
@@ -79,7 +80,7 @@
 - (owner, after Task 11) The restored-queue title landing in the Speed column (noted in
   Task 10).
 
-## Task 13 - First-run wizard
+## Task 13 - First-run wizard (DONE 098245e64)
 - Shown once, on the first start with no settings.json (never on updates, never in tests): 3
   short screens - 1) where to save + file naming (Simple names or Show / Season folders),
   2) sign-ins: explains Firefox, with a "Check my sign-ins" button, 3) "Test channels" now, or
