@@ -49,7 +49,7 @@
 - Two copies of the app started on the same folder (it runs from USB sticks on many PCs): the
   second must say so and stay read-only or refuse, not corrupt the queue/history.
 
-## Phase 3 - Disk and file simulations
+## Phase 3 - Disk and file simulations - DONE 8e66827dc
 - Disk full during: a download, a mux, a queue save, an update. Read-only save folder. Save folder
   deleted or USB stick unplugged mid-download (path vanishes). Antivirus holding a file locked
   (PermissionError on rename/replace - retry briefly, then a clear message). Paths over 260
