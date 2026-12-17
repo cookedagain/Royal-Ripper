@@ -484,3 +484,53 @@ The plan's four checks:
 
 Gates (commit 0d3a1cb61): 831 tests OK on 3.14.6 (226.7 s) and 3.12.10 (227.3 s);
 pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
+
+---
+
+## Phase 5 - Tools and processes (2026-12-18, commit 52840b7fc)
+
+The tool under test is always a local fake: a python script standing in for the exe,
+launched through the app's own `popen` path (the queue's interceptor swaps args[0]),
+so the real worker loop - `_worker_loop -> _run_item -> _run_item_with -> _run_ytdlp
+-> _run_ytdlp_once` - runs unmodified. The only real tools touched are the local
+ones under RR_TEST_BIN (ffprobe for the 0-byte gate, ffmpeg for a real mux),
+skipped when absent. Probe evidence: `opencode\p5\probe_phase5.py`.
+
+| scenario | finding | test(s) in tests/suite_phase5.py |
+|----------|---------|----------------------------------|
+| yt-dlp missing at spawn (Start checked it, antivirus deleted it in between - WinError 2) | GAP: the row said "Failed - see the log" (the "Could not run" line wasn't in the kept error lines) | FIXED: line kept + FRIENDLY row -> `ToolWontStart.test_a_missing_ytdlp_row_says_what_happened` |
+| yt-dlp not executable / AV-damaged (WinError 193) | same GAP, same fix | `test_a_corrupt_ytdlp_row_says_what_happened` |
+| yt-dlp missing at Start | the tools window opens before the worker starts (pin, structural) | queue.py start() L1099-1101, verified while probing |
+| crashing immediately, no output | Failed, generic "Failed - see the log" (pin: a wordless crash has nothing to translate) | `OddOutput.test_a_tool_that_crashes_with_no_word_fails_plainly` |
+| hanging forever + Stop | worker returns, the tool AND its spawned child are dead - verified in the process list via tasklist (pin) | `HungTool.test_stop_kills_a_hung_tool_and_its_children` |
+| hanging forever + Pause | the tool is killed and the row lands Paused (pin) | `test_pause_kills_a_hung_tool_and_the_row_pauses` |
+| Stop pressed while a tool is starting | the _set_proc race kills it at once (pin) | `test_a_tool_that_starts_while_stop_was_pressed_is_killed` |
+| closing the app | close_app saves the queue first, then kill_all and live procs (pin, existing) | suite_gui close-order tests L702-757 |
+| printing non-UTF-8 output | popen's errors='replace' rides it through; the run survives (pin; and no file saved -> not Done) | `test_non_utf8_output_does_not_break_the_run` |
+| printing unexpected output (non-progress lines) | logged, never crashes the run - every fake-tool run exercises the parse_progress->None path (pin, incidental) | across the suite |
+| exiting 0 with no output file | GAP: the row said "Done" with zero files | FIXED: fails with plain words -> `ExitZeroNoFiles.test_exit_zero_with_nothing_saved_is_not_done` |
+| exiting 0 because already archived | stays Done - yt-dlp's own "has already been recorded in the archive" is the legitimate no-file exit (pin protecting the fix) | `test_the_download_archive_skip_stays_done` |
+| producing a 0-byte file | the real-ffprobe Done gate catches it: one more download, then Failed "doesn't check out" (pin) | `ZeroByteAndMux.test_a_zero_byte_file_is_not_done` |
+| ffmpeg missing at the mux | plain words + the existing FRIENDLY row (pin) | `test_mux_without_ffmpeg_says_where_to_get_it` |
+| mkvmerge missing at the mux | falls back to a real ffmpeg mux and the file lands (pin) | `test_mux_falls_back_to_ffmpeg_when_mkvmerge_is_missing` |
+| ffprobe missing | verify_media is silent (Done unchecked) - accepted, the setup window ensures the tools (pin, existing) | suite_queue L142 |
+| N_m3u8DL-RE / aria2c missing | nm: pinned structurally in suite_protected (the captured runner registers its proc for Stop); aria2c: Start offers to install it (pin, existing) | suite_protected L809-814; queue.py start() L1102-1110 |
+
+The plan's two checks:
+
+1. **Hangs are detected and killed; no zombies after Stop, Pause, Remove or close** -
+   Stop kills all tracked processes (`_kill_all` over `_running_procs`), Pause kills the
+   row's processes, close runs both (order pinned in suite_gui). Remove never removes a
+   Working row, so it has nothing to orphan. Verified by process list: `Popen.poll()` is
+   not None after the kill, and the hung tool's grandchild is gone from `tasklist`
+   output - the taskkill /T tree-kill is what keeps children from outliving Stop.
+2. **Outputs are validated before a row says Done** - two gates: the new
+   exit-0-but-nothing-saved guard (a silently misbehaving tool can no longer read as
+   Done), and verify_media's real-ffprobe duration check on every finished file (a
+   0-byte or truncated file gets one more download, then "doesn't check out").
+
+Gates (commit 52840b7fc): 849 tests OK on 3.14.6 (225.0 s) and 3.12.10 (227.1 s);
+pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
+(A first full-suite run on 3.14 had one transient failure that vanished in every
+grouped and repeated run - treated as a flake; the suite is timing-sensitive in its
+real-server and real-process tests.)

@@ -3804,3 +3804,66 @@ One session, one phase: the local-fake-server network sweep. Probe first
   good. Commit 0d3a1cb61 (code+tests); SWEEP section and this note in the next
   commit; then the plan DONE marker. Phase 5 (tools and processes) is next per the
   plan - one phase per session, so it starts in the NEXT session.
+
+## 2026-12-18 - sweep-1.4.2: owner confirmations, cookies-warning fix, Phase 5 tools and processes, commit 52840b7fc
+
+Three things in one session, in order.
+
+- **Owner confirmations on Phase 4:** (1) the Phase 3 follow-ups verified from the
+  tree - commits 146195980 (volume guard: SaveFolderGone/volume_serial/
+  save_folder_problem + the four pause points) and 677964bbd (the 11-scenario
+  SWEEP table at L366 and the check-2 design at L402), with the three guard test
+  classes (13 tests) re-run green. (2) the Content-Length check got five more
+  pins: chunked (no Content-Length) is never flagged, gzip and deflate bodies
+  are not flagged (Content-Length counts the compressed bytes, which are exactly
+  what fetch saves), a redirect chain checks the FINAL response's headers, and a
+  truncated final response is still caught after a redirect (commit 70bd0971e).
+- **Owner report - the Firefox cookies warning:** yt-dlp prints "WARNING: [firefox]
+  Possibly unsupported firefox cookies database version: 17" on every cookie-using
+  run since Firefox's schema moved to version 17, and loads the cookies fine
+  (owner confirmed downloads work). It joined the HLS-manifest warning in
+  NOISY_WARNINGS, so it's dropped from the window log and the per-item report -
+  and never reaches the row's error lines, where "cookies database" would
+  otherwise read as the sign-in advice. A real missing-database error stays
+  visible (tested). Commit 41351a7e2; ships in the next release build.
+- **Phase 5 - tools and processes**, probe first (opencode\p5\probe_phase5.py),
+  then failing-first tests, then two fixes:
+  1. yt-dlp exiting 0 with nothing saved said "Done" with zero files - the row
+     now fails with plain words ("yt-dlp ran but saved no file"), UNLESS yt-dlp
+     said "has already been recorded in the archive", which is the legitimate
+     no-file exit (re-queued episode) and stays Done. The detection reads the
+     per-item full log (item_log), not item_lines - the archive line doesn't
+     pass the keeps_item_line filter.
+  2. a yt-dlp that can't start (missing/AV-deleted between the Start check and
+     the spawn -> WinError 2; corrupt/wrong-arch -> WinError 193) said only
+     "Failed - see the log". "Could not run yt-dlp" is now "Couldn't run yt-dlp"
+     (keeps_item_line matches the "Couldn't" prefix), and a FRIENDLY row points
+     at Tools & engines > Reinstall. No test pinned the old wording.
+- **Pins (8):** Stop kills a hung tool AND its spawned child - the first test to
+  verify a grandchild via tasklist (taskkill /F /T is the tree-kill); Pause kills
+  it and the row lands Paused via _apply_pause; the Stop-while-starting race is
+  caught by _set_proc; a wordless crash fails plainly; non-UTF-8 output rides
+  errors='replace'; a 0-byte file is caught by the real-ffprobe Done gate (one
+  more download, then "doesn't check out"); mkvmerge-missing falls back to a
+  real ffmpeg mux (testsrc+sine, 0.4 s); ffmpeg-missing words + the existing
+  FRIENDLY row. N_m3u8DL-RE's captured runner already registers its proc for
+  Stop (suite_protected pins the shape).
+- **Harness lessons:** the fake tool is a python script launched through the app's
+  own popen path - the interceptor swaps args[0] and everything downstream is the
+  real worker loop. exe must be a real path STRING: plugins.plugin_args does
+  os.path.abspath(exe), so exe=None crashes with yt-dlp's own "_path_normpath"
+  TypeError (the real app can't hit that: start() opens the tools window when
+  tool_path("yt-dlp") is None). The harness app is a SimpleNamespace subclass
+  carrying the QueueMixin `proc` property + the bound methods, and its log
+  mirrors the window's funnel (full log + keeps_item_line filter) - without that
+  mirror the new failure lines never reach the row words. Real ffprobe/ffmpeg
+  come from RR_TEST_BIN (suite_queue's convention); those tests skip when it's
+  absent. Suite 837 -> 849 (12 new).
+- **Flake note:** the first full-suite run on 3.14 had ONE failure that vanished
+  in every grouped and repeated run (all 849 green twice after). The suite has
+  real timing surface (servers, processes); noting it, not chasing it.
+- Gates: 849 OK on 3.14.6 (225.0 s) and 3.12.10 (227.1 s), pyflakes clean both,
+  kwarg sweep OK: 66, GUI smoke == all good. Commit 52840b7fc (code+tests);
+  SWEEP section and this note in the next commit; then the plan DONE marker.
+  Phase 6 (time and scheduling) is next per the plan - one phase per session,
+  so it starts in the NEXT session.
