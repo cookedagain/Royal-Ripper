@@ -5,6 +5,7 @@ to do. All servers are local (http.server / raw sockets); no real network is tou
 """
 
 import glob
+import gzip
 import http.server
 import re
 import socket
@@ -14,6 +15,7 @@ import struct
 import threading
 import time as time_mod
 import urllib.error
+import zlib
 from types import SimpleNamespace
 
 from tests._common import mock, os, ripper, tempfile, unittest, rr
@@ -28,6 +30,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     behaviour = {"mode": "ok"}
 
     def do_GET(self):
+        if self.path == "/redir":    # the redirect hop: its own tiny body and Content-Length
+            self.send_response(302)
+            self.send_header("Location", "/f")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"go")
+            return
         mode = self.behaviour["mode"]
         if mode in ("403", "404", "429", "500", "503"):
             self.send_response(int(mode))
@@ -162,6 +171,74 @@ class FetchIntegrity(_Server, unittest.TestCase):
         dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.zip")
         ripper.net.fetch(self.base, dest, lambda t: None)
         self.assertEqual(os.path.getsize(dest), 0)
+
+    def _raw_one_shot(self, response):
+        """A one-shot raw-socket server that answers every request with these exact
+        bytes (for response shapes http.server can't easily produce)."""
+        lst = socket.socket()
+        self.addCleanup(lst.close)
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(1)
+        port = lst.getsockname()[1]
+
+        def serve():
+            conn, _ = lst.accept()
+            try:
+                conn.recv(65536)
+                conn.sendall(response)
+            finally:
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return port
+
+    def test_a_chunked_response_without_content_length_is_not_flagged(self):
+        resp = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                b"5\r\nhello\r\n3\r\nabc\r\n0\r\n\r\n")
+        port = self._raw_one_shot(resp)
+        dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.bin")
+        ripper.net.fetch("http://127.0.0.1:%d/f" % port, dest, lambda t: None)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), b"helloabc",
+                             "no Content-Length means no length check - all chunked bytes land")
+
+    def test_a_gzip_encoded_response_is_not_flagged_as_truncated(self):
+        body = gzip.compress(b"payload" * 40)
+        resp = (b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n"
+                % len(body)) + body
+        port = self._raw_one_shot(resp)
+        dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.bin")
+        ripper.net.fetch("http://127.0.0.1:%d/f" % port, dest, lambda t: None)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), body,
+                             "the compressed bytes are what Content-Length counts, so they check out")
+
+    def test_a_deflate_encoded_response_is_not_flagged_as_truncated(self):
+        body = zlib.compress(b"payload" * 40)
+        resp = (b"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: %d\r\n\r\n"
+                % len(body)) + body
+        port = self._raw_one_shot(resp)
+        dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.bin")
+        ripper.net.fetch("http://127.0.0.1:%d/f" % port, dest, lambda t: None)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), body)
+
+    def test_a_redirect_checks_the_final_response_not_the_redirects(self):
+        """The redirect hop says Content-Length: 2 while the real body is 500 bytes -
+        only the final response's headers may drive the length check."""
+        self._set("ok")
+        dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.bin")
+        ripper.net.fetch(self.base + "/redir", dest, lambda t: None)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), b"y" * 500, "the final body arrived whole")
+
+    def test_a_truncated_final_response_is_still_flagged_after_a_redirect(self):
+        self._set("half")
+        dest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "f.bin")
+        with self.assertRaises(RuntimeError) as caught:
+            ripper.net.fetch(self.base + "/redir", dest, lambda t: None)
+        self.assertIn("stopped partway", str(caught.exception))
+        self.assertFalse(os.path.exists(dest), "the truncated final body was not saved")
 
     def test_a_slow_trickle_is_not_cut_off_by_the_timeout(self):
         """The timeout guards each read, not the whole download: data still flowing
