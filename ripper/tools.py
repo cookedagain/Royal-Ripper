@@ -56,10 +56,41 @@ def open_path(path):
             os.startfile(path)
         else:
             subprocess.Popen(["open" if IS_MAC else "xdg-open", path],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=NO_WINDOW)
         return True
     except OSError:
         return False
+
+
+def hibernation_available():
+    """True when `powercfg /a` lists Hibernate among the sleep states available on
+    this PC. SetSuspendState's sleep command hibernates when hibernation is on, so the
+    'when the queue is done' choice is labelled to say what will really happen
+    (1.4.1 task 12). False on anything else: not Windows, powercfg missing, a read
+    that fails, or a Windows language whose output doesn't say Hibernate."""
+    if not IS_WIN:
+        return False
+    try:
+        r = subprocess.run(["powercfg", "/a"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WINDOW)
+    except Exception:
+        return False
+    if r.returncode != 0:
+        return False
+    # the first paragraph lists the states that ARE available; the rest is what isn't
+    for line in (r.stdout or "").splitlines():
+        if not line.strip():
+            break
+        if line.strip().lower() == "hibernate":
+            return True
+    return False
+
+
+def sleep_label():
+    """What the 'Sleep' choice will really do on this PC: 'Hibernate' when Windows
+    can hibernate (what SetSuspendState does then), otherwise 'Sleep'."""
+    return "Hibernate" if hibernation_available() else "Sleep"
 
 
 def open_url(url):

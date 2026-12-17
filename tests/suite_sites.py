@@ -948,32 +948,73 @@ class NZSiteTests(unittest.TestCase):
                      "ed_dt": "2020-01-01T00:00:00Z"}]}
             return {"data": []}
         self.addCleanup(everywhere("_api_json", fake_api))
-        entries = ripper.nz.tvnz_show_episodes("colin-from-accounts")
+        leaving = {}
+        entries = ripper.nz.tvnz_show_episodes("colin-from-accounts", leaving=leaving)
         self.assertEqual(entries, [
             ("S01E01 - One", "https://www.tvnz.co.nz/player/tvepisode/ep-1", "1", "1")])
+        # task 12: the picker asks for the leaving dates the same read already carries
+        self.assertEqual(leaving, {"https://www.tvnz.co.nz/player/tvepisode/ep-1": "2029-01-01T00:00:00Z"})
 
     def test_threenow_show_listing(self):
         self.addCleanup(everywhere("_api_json", lambda url, headers=None, timeout=15: self.fullscreen_fixture()))
-        entries = ripper.nz.threenow_show_episodes("179659", "the-blame")
-        self.assertEqual(entries, [(
-            "S01E01 - Episode 1",
-            "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314",
-            "1", "1")])
+        leaving = {}
+        entries = ripper.nz.threenow_show_episodes("179659", "the-blame", leaving=leaving)
+        url = "https://www.threenow.co.nz/shows/the-blame/episode-1/mac_sh_179659/mac_11890314"
+        self.assertEqual(entries, [("S01E01 - Episode 1", url, "1", "1")])
+        self.assertEqual(leaving, {url: "2029-01-01T00:00:00Z"})  # task 12: the Leaves date
+        plain = ripper.nz.threenow_show_episodes("179659", "the-blame")  # no dict: unchanged
+        self.assertEqual(plain, entries)
 
     def test_list_entries_routes_the_nz_shows(self):
         hits = []
-        self.addCleanup(everywhere("tvnz_show_episodes", lambda slug, log=None: hits.append("tvnz") or [
-            ("S01E01 - X", "https://www.tvnz.co.nz/player/tvepisode/x", "1", "1")]))
-        self.addCleanup(everywhere("threenow_show_episodes",
-                                   lambda sid, slug="", log=None: hits.append("three") or [
-            ("S01E01 - Y", "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2", "1", "1")]))
-        self.assertEqual(ripper.library.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
-                                         {}, log=None)[0]["url"],
-                         "https://www.tvnz.co.nz/player/tvepisode/x")
-        self.assertEqual(ripper.library.list_entries("yt-dlp", "https://www.threenow.co.nz/shows/the-blame/mac_sh_9",
-                                         {}, log=None)[0]["url"],
-                         "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
+
+        def fake_tvnz(slug, log=None, leaving=None):
+            hits.append("tvnz")
+            u = "https://www.tvnz.co.nz/player/tvepisode/x"
+            if leaving is not None:
+                leaving[u] = "2029-01-02T00:00:00Z"
+            return [("S01E01 - X", u, "1", "1")]
+
+        def fake_three(sid, slug="", log=None, leaving=None):
+            hits.append("three")
+            u = "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2"
+            if leaving is not None:
+                leaving[u] = "2029-01-03T00:00:00Z"
+            return [("S01E01 - Y", u, "1", "1")]
+        self.addCleanup(everywhere("tvnz_show_episodes", fake_tvnz))
+        self.addCleanup(everywhere("threenow_show_episodes", fake_three))
+        tv = ripper.library.list_entries("yt-dlp", "https://www.tvnz.co.nz/tvseries/colin-from-accounts",
+                                         {}, log=None)
+        th = ripper.library.list_entries("yt-dlp", "https://www.threenow.co.nz/shows/the-blame/mac_sh_9",
+                                         {}, log=None)
+        self.assertEqual(tv[0]["url"], "https://www.tvnz.co.nz/player/tvepisode/x")
+        self.assertEqual(th[0]["url"], "https://www.threenow.co.nz/shows/s/episode-1/mac_sh_1/mac_2")
         self.assertEqual(hits, ["tvnz", "three"])
+        self.assertEqual(tv[0]["expires"], ripper.library.expiry_of({"expiry_date": "2029-01-02T00:00:00Z"}))
+        self.assertEqual(th[0]["expires"], ripper.library.expiry_of({"expiry_date": "2029-01-03T00:00:00Z"}))
+
+    def test_list_entries_adds_sbs_leaving_dates_for_the_picker(self):
+        self.addCleanup(everywhere("sbs_episodes", lambda kind, slug, log=None: [
+            ("Ep 1", "https://www.sbs.com.au/ondemand/video/1112223334444"),
+            ("Ep 2", "https://www.sbs.com.au/ondemand/video/2223334445555")]))
+        self.addCleanup(everywhere("sbs_leaving", lambda kind, slug, log=None: {
+            "1112223334444": "2029-02-01T00:00:00Z", "9999999999999": "2029-02-02T00:00:00Z"}))
+        got = ripper.library.list_entries("yt-dlp", "https://www.sbs.com.au/ondemand/tv-series/the-dry", {})
+        self.assertEqual(got[0]["expires"], ripper.library.expiry_of({"expiry_date": "2029-02-01T00:00:00Z"}))
+        self.assertNotIn("expires", got[1])           # the catalogue didn't give that one a date
+        self.assertEqual(ripper.library.leaves_cell(got[0]),
+                         ripper.library.leaving_day(got[0]["expires"]))
+        self.assertEqual(ripper.library.leaves_cell(got[1]), "")
+
+    def test_list_entries_leaves_dates_ignore_gone_and_junk(self):
+        self.assertEqual(ripper.library.leaves_cell({"expires": True}), "")   # bool isn't a date
+        self.assertEqual(ripper.library.leaves_cell({"expires": "soon"}), "")
+        self.assertEqual(ripper.library.leaves_cell({}), "")
+        self.assertEqual(ripper.library.leaves_cell(None), "")
+        self.assertIsNone(ripper.library._leaving_of("2020-01-01T00:00:00Z"))  # already gone
+        self.assertIsNone(ripper.library._leaving_of("not a date"))
+        self.assertIsNone(ripper.library._leaving_of(""))
+        self.assertTrue(ripper.library._leaving_of("2099-01-01T00:00:00Z") > time.time())
 
     # -- the licence request's headers ----------------------------------------
     def test_tvnz_licence_headers_carry_the_edge_token(self):

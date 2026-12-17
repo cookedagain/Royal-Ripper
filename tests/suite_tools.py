@@ -940,3 +940,39 @@ class HostedRetrySpacingTests(unittest.TestCase):
         got = rr.hosted_download_retry((1, 2), attempts=3)
         self.assertIsNone(got)
         self.assertEqual(sleeps, [30, 30])
+
+
+class SpawnNoConsoleTests(unittest.TestCase):
+    """1.4.1 task 12: every subprocess.run/Popen call in the app's own modules passes
+    creationflags - NO_WINDOW (so no console window flashes up on Windows), except the
+    two that deliberately open a console: N_m3u8DL-RE's minimised terminal (it crashes
+    on a pipe) and the update script's progress window (it pauses on failure) - both
+    CREATE_NEW_CONSOLE. Tests' own spawns pass NO_WINDOW too."""
+
+    def test_every_spawn_passes_creationflags(self):
+        import ast
+        gui = os.path.join(BASE, "ripper", "gui")
+        files = [os.path.join(BASE, "royalripper.py")] + [os.path.join(BASE, "ripper", f)
+                 for f in os.listdir(os.path.join(BASE, "ripper")) if f.endswith(".py")] \
+            + [os.path.join(gui, f) for f in os.listdir(gui) if f.endswith(".py")]
+        missing, odd = [], []
+        for fn in files:
+            with open(fn, encoding="utf-8") as fh:
+                src = fh.read()
+            name = os.path.basename(fn)
+            for node in ast.walk(ast.parse(src)):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess" \
+                        and node.func.attr in ("run", "Popen", "call", "check_output", "check_call"):
+                    kw = next((k.value for k in node.keywords if k.arg == "creationflags"), None)
+                    if kw is None:
+                        missing.append("%s:%d" % (name, node.lineno))
+                    elif isinstance(kw, ast.Constant) and kw.value == 0x10:
+                        if name not in ("jobs.py", "updates.py"):
+                            odd.append("%s:%d" % (name, node.lineno))
+                    else:
+                        text = ast.get_source_segment(src, kw) or ""
+                        if "NO_WINDOW" not in text:
+                            odd.append("%s:%d (%s)" % (name, node.lineno, text))
+        self.assertEqual(missing, [], "spawns without creationflags: %s" % missing)
+        self.assertEqual(odd, [], "spawns not using NO_WINDOW: %s" % odd)

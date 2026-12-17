@@ -164,6 +164,45 @@ def _watch_options_smoke():
 
 
 check("Show options dialog opens", _watch_options_smoke)
+
+
+def check_pick_leaves():
+    # 1.4.1 task 12: the Pick episodes dialog's Leaves column shows the date for an
+    # episode the service gave one for, blank for the rest (in memory only)
+    entries = [{"title": "Ep 1", "url": "https://smoke.test/1", "season": "1", "episode": "1",
+                "expires": 1893456000},
+               {"title": "Ep 2", "url": "https://smoke.test/2", "season": "1", "episode": "2"}]
+    before = {str(w) for w in root.winfo_children()}
+    app._pick_window("https://smoke.test/show", entries, app.opts())
+    for _ in range(6):
+        root.update()
+    kids = [w for w in root.winfo_children() if str(w) not in before]
+    found = []
+
+    def walk(w):
+        for c in w.winfo_children():
+            if c.winfo_class() == "Treeview":
+                found.append(c)
+            walk(c)
+    for k in kids:
+        walk(k)
+    ok, detail = False, "no picker tree in %d window(s)" % len(kids)
+    if found and len(found[0].get_children()) == 2:
+        tv = found[0]
+        rows = [tv.item(i, "values") for i in tv.get_children()]
+        want = ripper.library.leaving_day(1893456000)
+        ok = tv.heading("leaves", "text") == "Leaves" and rows[0][3] == want and rows[1][3] == ""
+        detail = "Leaves heading %r, cells %r" % (tv.heading("leaves", "text"), [r[3] for r in rows])
+    for k in kids:
+        k.destroy()
+    for _ in range(3):
+        root.update()
+    if not ok:
+        raise AssertionError(detail)
+    return "Leaves column shows %s, blank without a date" % ripper.library.leaving_day(1893456000)
+
+
+check("Pick episodes dialog shows the Leaves date", check_pick_leaves)
 check("Find missing episodes dialog opens", open_and_close("gaps", app.gaps_clicked))
 
 _WARN = "Your files and the site number episodes differently - check before adding"

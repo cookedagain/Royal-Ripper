@@ -15,9 +15,9 @@ from ripper.checkup import app_checkup, checkup_report_text, make_problem_report
 from ripper.jobs import STATUS_TARGETS, VIDEO_EXTS, detect_hardware, media_duration, notify, recommend_encoder, record_live, site_status, sub_info, subtitle_problems
 from ripper.net import set_proxies, url_host
 from ripper.nz import nz_connection_test, set_nz_proxy, tvnz_signin_expires_text
-from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, VERSION, nice_name
+from ripper.paths import APP_NAME, BASE_DIR, ENC_AUDIO, ENC_CODECS, ENC_QUALITY, ENC_RESIZE, ENC_SPEED, ENGINE_DIR, GPU_VENDORS, IS_WIN, NO_WINDOW, VERSION, nice_name
 from ripper.sites import BROWSER_LABEL, RECIPES, SIGNIN_BROWSER_CHOICES, SIGNIN_SITES, check_ten_login, chromium_exe, firefox_exe, forget_login, login_site, save_login, saved_login_usable, signin_order, signin_state
-from ripper.tools import EXTRA_TOOLS, auto_assign_engines, kill_tree, load_engines, make_executable, open_path, open_url, save_engines, suggest_site, tool_path, tool_version
+from ripper.tools import EXTRA_TOOLS, auto_assign_engines, kill_tree, load_engines, make_executable, open_path, open_url, save_engines, sleep_label, suggest_site, tool_path, tool_version
 class DialogsMixin:
     def selftest_dialog(self):
         win = tk.Toplevel(self.root)
@@ -523,12 +523,21 @@ class DialogsMixin:
             "and a retry fired into it just fails again")).pack(anchor="w", **pad)
         r = row(g)
         ttk.Label(r, text="When the queue is done:").pack(side="left")
-        ttk.Combobox(r, textvariable=self.v["when_done"], state="readonly", width=11,
-                     values=["Nothing", "Sleep", "Shut down"]).pack(side="left", padx=4)
+        # 1.4.1 task 12: SetSuspendState hibernates when hibernation is on - the chooser
+        # says Hibernate then, while the setting itself stays the stored word "Sleep"
+        sleep_word = sleep_label()
+        wd = tk.StringVar(value=sleep_word if self.v["when_done"].get() == "Sleep"
+                          else self.v["when_done"].get())
+        cb = ttk.Combobox(r, textvariable=wd, state="readonly", width=11,
+                          values=["Nothing", sleep_word, "Shut down"])
+        cb.pack(side="left", padx=4)
+        cb.bind("<<ComboboxSelected>>", lambda ev: self.v["when_done"].set(
+            "Sleep" if wd.get() == sleep_word else wd.get()))
         ttk.Label(r, foreground="#888", wraplength=430, justify="left",
-                  text=("sleep or shut the PC down once everything finished. A 60-second "
+                  text=("%s or shut the PC down once everything finished. A 60-second "
                         "countdown with a Cancel button comes first, and it's skipped "
-                        "when a recording is running or something failed")).pack(side="left")
+                        "when a recording is running or something failed")
+                 % ("hibernate" if sleep_word == "Hibernate" else "sleep")).pack(side="left")
         ttk.Checkbutton(g, text="Write a receipt for each download",
                         variable=self.v["receipts"]).pack(anchor="w", **pad)
         ttk.Label(g, foreground="#888", wraplength=560, justify="left", text=(
@@ -791,7 +800,7 @@ class DialogsMixin:
                 if not exe:
                     continue
                 try:
-                    subprocess.Popen([exe, chosen()[1]])
+                    subprocess.Popen([exe, chosen()[1]], creationflags=NO_WINDOW)
                     result.set("%s is opening %s. Sign in there (usually 'Sign in' at the top right), "
                                "then close %s completely and press step 3."
                                % (BROWSER_LABEL[browser], chosen()[0], BROWSER_LABEL[browser]))

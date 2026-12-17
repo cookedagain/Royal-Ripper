@@ -5,7 +5,7 @@ from tkinter import ttk, messagebox, simpledialog
 
 
 
-from ripper.library import list_entries
+from ripper.library import leaves_cell, list_entries
 from ripper.paths import APP_NAME
 from ripper.tools import tool_path
 class PickMixin:
@@ -52,9 +52,10 @@ class PickMixin:
         ttk.Label(r, textvariable=count).pack(side="right")
         f = ttk.Frame(win)
         f.pack(fill="both", expand=True, padx=10, pady=4)
-        tv = ttk.Treeview(f, columns=("pick", "s", "e", "title"), show="headings", selectmode="extended")
+        tv = ttk.Treeview(f, columns=("pick", "s", "e", "leaves", "title"), show="headings", selectmode="extended")
         for cid, text, w, anchor in (("pick", "Get", 40, "center"), ("s", "Season", 60, "center"),
-                                     ("e", "Ep", 60, "center"), ("title", "Title", 540, "w")):
+                                     ("e", "Ep", 60, "center"), ("leaves", "Leaves", 110, "w"),
+                                     ("title", "Title", 440, "w")):
             tv.heading(cid, text=text)
             tv.column(cid, width=w, anchor=anchor, stretch=cid == "title")
         sb = ttk.Scrollbar(f, command=tv.yview)
@@ -75,7 +76,7 @@ class PickMixin:
                 shown.append(n)
                 ep = e.get("episode", "")
                 tv.insert("", "end", iid=str(n), values=(TICK if n in picked else NO, e.get("season", ""),
-                                                          "" if ep == "show" else ep, e["title"]))
+                                                          "" if ep == "show" else ep, leaves_cell(e), e["title"]))
             count.set("%d of %d ticked" % (len(picked), len(entries)))
 
         def toggle(event=None, rows=None):

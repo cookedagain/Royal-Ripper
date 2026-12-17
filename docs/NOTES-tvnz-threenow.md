@@ -3167,3 +3167,91 @@ Gates: 707 tests OK on 3.14.6 and 3.12.10 (~213 s each; the 10 new WatchDetailsT
 included), pyflakes clean on both Pythons for every touched file, kwarg sweep OK (65),
 GUI smoke == all good with zero TclError/Traceback lines and the new Watch tab checks
 passing.
+
+
+## 2026-12-17 - 1.4.1 task 12: small fixes (plus the three owner additions)
+
+The owner's three additions were put in docs/PLAN-1.4.1.md first (commit ba3cf0de7).
+
+- Pick episodes "Leaves" column (plan item, owner's task 2 list): the same listing reads
+  now carry the leaving dates. tvnz_show_episodes(slug, log, leaving=None) and
+  threenow_show_episodes(show_id, slug, log, leaving=None) fill an optional dict
+  {address: raw date} from ed_dt / expiryDate (ThreeNow skips a date already past, like
+  threenow_resolve); list_entries passes a dict, converts with expiry_of via _leaving_of
+  (future dates only) and sets entry["expires"]. SBS's list_entries branch makes the
+  one extra sbs_leaving catalogue read (wrapped, and only the picker asks - the watch
+  check's own _sbs_leaving_map is unchanged) mapped by the video id in the address.
+  leaves_cell(entry) renders 'Fri 26 Dec' (leaving_day) or ''. pick.py adds the Leaves
+  column between Ep and Title (110 px, Title 440) - blank when a service gives no date.
+  Existing listing shapes/tests unchanged when leaving isn't passed.
+- CREATE_NO_WINDOW on every spawn: ripper/update.py's two yt-dlp --update-to runs
+  (NO_WINDOW imported), jobs.py's verify_media ffprobe (336) and the POSIX pty Popen in
+  run_nm3u8 (523), checkup.show_in_folder's explorer /select, dialogs' browser launch
+  (NO_WINDOW imported), tools.open_path's non-Windows open/xdg-open. The two deliberate
+  consoles stay: jobs.run_nm3u8's Windows CREATE_NEW_CONSOLE (0x10, minimised,
+  N_m3u8DL-RE crashes on a pipe) and updates' install-update.bat (0x10, shows
+  progress and pauses on failure). Tests' own spawns (suite_queue's 3 ffmpeg calls,
+  suite_gui's import probe and 3 git-show probes) pass NO_WINDOW - suite_gui uses a
+  module-level _NO_WINDOW alias because the split-guard test imports ripper locally
+  (caught by the full gate; fixed in the rerun).
+  SpawnNoConsoleTests in suite_tools.py AST-scans every production subprocess
+  run/Popen call and fails on one without creationflags, or a non-NO_WINDOW one that
+  isn't the two CREATE_NEW_CONSOLE sites.
+- Sleep vs Hibernate: tools.hibernation_available() runs powercfg /a (NO_WINDOW,
+  15 s) and reads the first paragraph (the states that ARE available) for a
+  "Hibernate" line; non-Windows, a failed read or an unknown-language output read as
+  False. tools.sleep_label() -> "Hibernate" when available, else "Sleep" (the setting
+  itself keeps its stored word "Sleep"; no migration, load_settings untouched).
+  Settings > General's When the queue is done chooser shows "Hibernate" via its own
+  StringVar mapped back to "Sleep" on select, and its helper line says hibernate/sleep
+  to match. queue's when-done countdown stores _when_done_word at _when_done_begin and
+  _when_done_doing() words every message (log 'hibernating in 60 seconds', countdown
+  'Hibernating in N seconds', zero 'hibernating now'); _power_now logs 'Hibernating
+  the PC now.' when that's what rundll32 SetSuspendState will do. Cleanup pops the
+  word. On this PC powercfg /a lists Hibernate, so the real label is Hibernate.
+- Size lookup spacing (owner): SIZE_GAP_SECONDS = 3.0 in gui/queue.py. site_calm did
+  not fit (it is a weather probe through the NZ connection for a failing site, not a
+  per-site timer), so _size_pace waits out the remainder of 3 s since the site's last
+  lookup finished (_size_last[site] is stamped right after probe_size returns, inside
+  the site lock; failures stamp too so a broken site isn't hammered). One worker still
+  does one lookup at a time, so a 40-episode season runs one lookup every >= 3 s.
+  _size_site now falls back to the link's own host instead of "" for hosts
+  canonical_site doesn't know, so unrelated unknown hosts share neither the spacing
+  nor the busy-check bucket. Tested with a fake clock (patched time.time/time.sleep):
+  3 SBS rows probe at 1000/1005/1010 (2 s probe + 3 s wait), sleeps [3.0, 3.0]; an
+  iview row right after and an SBS row 10 s later probe with no sleep.
+- Watch list double-click (owner): checked - before task 11 the watch tree had no
+  <Double-1> binding at all (only h_tree bound one, to open a history file's folder),
+  so "if it did nothing before, leave it" applies: it stays as task 11 added it (opens
+  Show options) and Show options remains on the button too. No change.
+- Restored-queue title in the Speed column (owner): _restore_queue now inserts
+  values=(it.get("title") or it["url"], label, shown or st, "", "", "", size) - the
+  stored title shows in Title / URL (as the column name allows) and Speed/ETA are
+  blank. Test pins the full 7-value row for a saved Paused row plus the no-title URL
+  fallback.
+- Other small things noticed in tasks 6-11, listed with a one-line reason: (1) tests'
+  own subprocess spawns flashed consoles (NOTES task 3) - fixed above; (2) the
+  _size_site "" bucket lumped unknown hosts together (task 10) - fixed above;
+  (3) podcast sizes read "?" because feed sizes aren't knowable without the feed
+  lookup the download does (task 10) - left as is, documented in the task 10 NOTES;
+  (4) weather/site_calm is not a rate limiter (1.4.0) - noted above, plain per-site
+  timer used; (5) the watch double-click question (task 11) - checked, left as is.
+
+Tests: suite_sites additions for the listing leaving dicts (TVNZ ed_dt, ThreeNow
+expiryDate), list_entries attaching expires for TVNZ+/ThreeNow, SBS list_entries
+merging sbs_leaving, leaves_cell/_leaving_of junk/gone cases; WhenDoneTests gains the
+powercfg parsing cases (available/not-available/non-zero/failed/unknown language),
+the Hibernate countdown wording and 'Hibernating the PC now.', the settings-chooser
+source check, and pins sleep_label to Sleep in its fake app so the existing wording
+tests stay machine-independent; SizeColumnTests gains the fake-clock spacing test and
+the restored-title test; SpawnNoConsoleTests (suite_tools) scans the spawns. Smoke:
+opens the Pick episodes dialog with two fake entries and checks the Leaves heading and
+cells ('Tue 01 Jan' for the dated one, blank for the other).
+
+Gates: 714 tests OK on 3.14.6 and 3.12.10 (~214 s each; run's own count - the
+session adds SpawnNoConsoleTests, the two leaves tests in suite_sites (plus the
+extended listing tests), three WhenDoneTests (powercfg parsing, Hibernate wording,
+settings chooser) and two SizeColumnTests (fake-clock spacing, restored title)),
+pyflakes clean on both Pythons for every touched file, kwarg sweep OK (65), GUI
+smoke == all good with zero TclError/Traceback lines and the new Pick episodes
+Leaves check passing.

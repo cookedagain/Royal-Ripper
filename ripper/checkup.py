@@ -367,7 +367,7 @@ def show_in_folder(path):
     """Open the folder holding a file, with the file selected (Windows), else just the folder."""
     if IS_WIN and os.path.exists(path):
         try:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)], creationflags=NO_WINDOW)
             return True
         except OSError:
             pass

@@ -320,9 +320,12 @@ def _tvnz_clean_manifest_url(url):
                                         urllib.parse.urlencode(q), parts.fragment))
     except Exception:
         return url
-def tvnz_show_episodes(slug, log=lambda t: None):
+def tvnz_show_episodes(slug, log=lambda t: None, leaving=None):
     """(title, address, season, episode) for a TVNZ+ show - addresses like
-    www.tvnz.co.nz/player/tvepisode/<episode>, the form the TVNZ+ recipe reads."""
+    www.tvnz.co.nz/player/tvepisode/<episode>, the form the TVNZ+ recipe reads.
+    When a dict is passed as |leaving| it is filled {address: ed_dt} - the date
+    the catalogue says each episode leaves (1.4.1 task 12, the Pick episodes
+    dialog's Leaves column)."""
     try:
         data = (_api_json("%s/content/urn/resource/catalog/tvseries/%s?%s"
                           % (TVNZ_CDN, slug, TVNZ_QUERY), timeout=30).get("data")) or {}
@@ -361,8 +364,10 @@ def tvnz_show_episodes(slug, log=lambda t: None):
                     title = ((ep.get("lon") or [{}])[0].get("n")) or nu
                     en = _nz_num(ep.get("epnum"))
                     label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
-                    out.append((label, "https://www.tvnz.co.nz/player/tvepisode/" + nu,
-                                str(sn or ""), str(en or "")))
+                    address = "https://www.tvnz.co.nz/player/tvepisode/" + nu
+                    if leaving is not None and ep.get("ed_dt"):
+                        leaving[address] = str(ep.get("ed_dt"))
+                    out.append((label, address, str(sn or ""), str(en or "")))
                 if len(eps) < 50:
                     break
         if len(seasons) < 30:
@@ -371,8 +376,10 @@ def tvnz_show_episodes(slug, log=lambda t: None):
     return out
 
 
-def threenow_show_episodes(show_id, slug="", log=lambda t: None):
-    """(title, address, season, episode) for a ThreeNow show, from the site's own catalogue."""
+def threenow_show_episodes(show_id, slug="", log=lambda t: None, leaving=None):
+    """(title, address, season, episode) for a ThreeNow show, from the site's own catalogue.
+    When a dict is passed as |leaving| it is filled {address: expiryDate} - the date
+    the catalogue says each episode leaves (1.4.1 task 12, the Pick episodes dialog)."""
     try:
         data = _api_json("%s/shows/%s" % (THREENOW_API, show_id), timeout=30)
     except Exception as e:
@@ -389,8 +396,10 @@ def threenow_show_episodes(show_id, slug="", log=lambda t: None):
             tail = "/episode-%d/mac_sh_%s/%s" % (en, show_id, vid) if en else "/mac_sh_%s/%s" % (show_id, vid)
             title = ep.get("name") or "Episode %s" % (en or "?")
             label = "S%02dE%02d - %s" % (sn or 0, en or 0, title) if (sn and en) else title
-            out.append((label, "https://www.threenow.co.nz/shows/%s%s" % (slug, tail),
-                        str(sn or ""), str(en or "")))
+            address = "https://www.threenow.co.nz/shows/%s%s" % (slug, tail)
+            if leaving is not None and ep.get("expiryDate") and not _nz_expired(ep.get("expiryDate"), 0):
+                leaving[address] = str(ep.get("expiryDate"))
+            out.append((label, address, str(sn or ""), str(en or "")))
     log("  ThreeNow: %d episodes" % len(out))
     return out
 # ---- air dates: what the watch list waits for ---------------------------------------

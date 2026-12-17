@@ -19,7 +19,7 @@ from ripper.tools import tool_path
 from ripper.sites import (BROWSER_UA, IVIEW_LIST, IVIEW_SHOW, NINENOW_SHOW,
                           SEVENPLUS_SHOW, SBS_SHOW, find_feed, is_audio_page,
                           iview_show_episodes, iview_shows, ninenow_episodes,
-                          sbs_episodes, sevenplus_episodes, ten_season_episodes,
+                          sbs_episodes, sbs_leaving, sevenplus_episodes, ten_season_episodes,
                           ten_show_seasons, ten_show_slug)
 from ripper.nz import THREENOW_SHOW, TVNZ_SHOW, _pretty_day, threenow_show_episodes, tvnz_show_episodes
 from ripper.plugins import plugin_args
@@ -333,6 +333,24 @@ def leaving_day(exp):
     return time.strftime("%a %d %b", time.localtime(exp))
 
 
+def leaves_cell(entry):
+    """The Pick episodes dialog's Leaves cell (1.4.1 task 12): 'Fri 26 Dec' when the
+    service gave the episode a leaving date, else ''."""
+    exp = (entry or {}).get("expires")
+    if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+        return leaving_day(exp)
+    return ""
+
+
+def _leaving_of(text):
+    """An episode's leaving date (epoch seconds) from the site's own date text -
+    None when there is none, it won't parse, or the day has passed already."""
+    if not text:
+        return None
+    exp = expiry_of({"expiry_date": text})
+    return exp if exp and exp > time.time() else None
+
+
 def leaving_note(exp, days, now=None):
     """A failed download's warning tail when the site drops it inside the setting's
     window: ' (leaves Fri 26 Dec)' - '' when there's time, no date, or 0 days."""
@@ -574,9 +592,23 @@ def save_watch(items):
     except OSError:
         pass
 
+def _entries_with_leaves(rows, dates):
+    """The NZ show listings' rows as picker entries: (title, address, season,
+    episode) plus expires (epoch seconds) where the catalogue gave a leaving date."""
+    out = []
+    for t, u, s, e in rows:
+        entry = {"title": t, "url": u, "season": s, "episode": e}
+        exp = _leaving_of((dates or {}).get(u))
+        if exp:
+            entry["expires"] = exp
+        out.append(entry)
+    return out
+
+
 def list_entries(exe, url, o, log=lambda t: None):
     """Everything a season / series / playlist / feed / channel page holds, for the episode
-    picker. -> [{"title", "url", "season", "episode", "items"}]"""
+    picker. -> [{"title", "url", "season", "episode", "items"}] and, where the service says
+    when an episode leaves (SBS, TVNZ+, ThreeNow), "expires" (epoch seconds)."""
     show = ten_show_slug(url)
     if show:
         out = []
@@ -600,15 +632,28 @@ def list_entries(exe, url, o, log=lambda t: None):
         return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in ninenow_episodes(m.group(1), log)]
     m = TVNZ_SHOW.search(url)
     if m:
-        return [{"title": t, "url": u, "season": s, "episode": e}
-                for t, u, s, e in tvnz_show_episodes(m.group(1), log)]
+        dates = {}
+        return _entries_with_leaves(tvnz_show_episodes(m.group(1), log, leaving=dates), dates)
     m = THREENOW_SHOW.search(url)
     if m:
-        return [{"title": t, "url": u, "season": s, "episode": e}
-                for t, u, s, e in threenow_show_episodes(m.group(2), m.group(1), log)]
+        dates = {}
+        return _entries_with_leaves(threenow_show_episodes(m.group(2), m.group(1), log, leaving=dates), dates)
     m = SBS_SHOW.search(url)
     if m:
-        return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in sbs_episodes(m.group(1), m.group(2), log)]
+        eps = sbs_episodes(m.group(1), m.group(2), log)
+        try:  # the catalogue's leaving dates - one extra read, only for the picker
+            dates = sbs_leaving(m.group(1), m.group(2), log) or {}
+        except Exception:
+            dates = {}
+        out = []
+        for t, u in eps:
+            v = re.search(r"/ondemand/video/(\d{10,14})", u or "")
+            entry = {"title": t, "url": u, "season": "", "episode": ""}
+            exp = _leaving_of(dates.get(v.group(1))) if v else None
+            if exp:
+                entry["expires"] = exp
+            out.append(entry)
+        return out
     m = IVIEW_SHOW.search(url)
     if m:
         return [{"title": t, "url": u, "season": "", "episode": ""} for t, u in iview_show_episodes(m.group(1), log)]

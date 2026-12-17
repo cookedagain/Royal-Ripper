@@ -153,6 +153,14 @@ Every release tells its own story in a "New in ..." section below, newest first 
   folder and file naming - select a row and press "Show options ..." (or double-click
   it). Anything left on the main setting follows the Downloads tab, and the leaving-soon
   badge stays on the Last checked column.
+- **Small fixes.** The Pick episodes dialog now has a Leaves column showing the day an
+  episode leaves the site for the services that say so (SBS, TVNZ+, ThreeNow), and the
+  app's background helper programs no longer flash a black console window on Windows.
+  When the PC's hibernation is on, the "when the queue is done" choice says Hibernate
+  (what the sleep command really does then) instead of Sleep. Size estimates wait at
+  least three seconds between lookups on the same service, so a whole season queued at
+  once doesn't fire a burst of requests, and a restored queue row shows its saved title
+  in the Title / URL column again instead of the Speed column.
 
 ## New in 1.4.0
 

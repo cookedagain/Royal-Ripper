@@ -165,7 +165,8 @@ class RetryAndVerifyTests(unittest.TestCase):
             r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                                 "-f", "lavfi", "-i", "testsrc=duration=1:size=128x72:rate=10",
                                 "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264",
-                                "-c:a", "aac", "-shortest", out], capture_output=True)
+                                "-c:a", "aac", "-shortest", out], capture_output=True,
+                               creationflags=ripper.paths.NO_WINDOW)
             if r.returncode != 0:
                 self.skipTest("ffmpeg couldn't make a test file")
             self.assertEqual(ripper.jobs.verify_media([out]), [])
@@ -198,7 +199,7 @@ class SidecarSrtTests(unittest.TestCase):
         for n, lang in enumerate(langs):
             cmd += ["-metadata:s:s:%d" % n, "language=" + lang]
         cmd += ["-shortest", out]
-        r = subprocess.run(cmd, capture_output=True)
+        r = subprocess.run(cmd, capture_output=True, creationflags=ripper.paths.NO_WINDOW)
         if r.returncode != 0:
             self.skipTest("ffmpeg couldn't make a test file")
         return out
@@ -1043,7 +1044,7 @@ class DecodeVerifyTests(unittest.TestCase):
                                 "-f", "lavfi", "-i", "testsrc=duration=1:size=128x72:rate=10",
                                 "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264",
                                 "-preset", "ultrafast", "-c:a", "aac", "-shortest", out],
-                               capture_output=True)
+                               capture_output=True, creationflags=ripper.paths.NO_WINDOW)
             if r.returncode != 0:
                 self.skipTest("ffmpeg couldn't make a test file")
             ok, detail, hashes = ripper.jobs.decode_verified(out)
@@ -3411,11 +3412,15 @@ class WhenDoneTests(unittest.TestCase):
         logs = []
         app = SimpleNamespace(items={}, stop_flag=False, running=False, logs=logs,
                               root=_FakeRoot(), log=logs.append)
-        for m in ("_when_done_begin", "_when_done_window", "_when_done_tick",
+        for m in ("_when_done_begin", "_when_done_doing", "_when_done_window", "_when_done_tick",
                   "_when_done_cancel", "_when_done_cleanup", "_power_now"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         for iid, status in rows.items():
             app.items[iid] = {"status": status}
+        # task 12: the wording depends on whether this PC hibernates - pin it to the
+        # Sleep wording here so the tests don't change with the machine
+        self.addCleanup(setattr, ripper.gui.queue, "sleep_label", ripper.gui.queue.sleep_label)
+        ripper.gui.queue.sleep_label = lambda: "Sleep"
         return app
 
     def _tick(self, app):
@@ -3515,6 +3520,79 @@ class WhenDoneTests(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"when_done": "Sleep"}, f)
         self.assertEqual(ripper.paths.load_settings()["when_done"], "Sleep")    # a real choice travels
+
+    def test_hibernation_is_detected_from_powercfg_and_labelled(self):
+        tools = ripper.tools
+        self.addCleanup(setattr, tools, "IS_WIN", tools.IS_WIN)
+        tools.IS_WIN = True
+
+        class R:
+            def __init__(self, out, code=0):
+                self.stdout, self.returncode = out, code
+        self.addCleanup(setattr, tools.subprocess, "run", tools.subprocess.run)
+        calls = []
+
+        def fake_run(args, **kw):
+            calls.append((args, kw))
+            return R("The following sleep states are available on this system:\r\n"
+                     "    Standby (S3)\r\n    Hibernate\r\n    Fast Startup\r\n\r\n"
+                     "The following sleep states are not available on this system:\r\n"
+                     "    Hybrid Sleep\r\n")
+        tools.subprocess.run = fake_run
+        self.assertTrue(tools.hibernation_available())
+        self.assertEqual(calls[0][0], ["powercfg", "/a"])
+        self.assertEqual(calls[0][1].get("creationflags"), ripper.paths.NO_WINDOW)
+        self.assertEqual(tools.sleep_label(), "Hibernate")
+        # Hibernate only in the "not available" list: SetSuspendState sleeps, so say Sleep
+        tools.subprocess.run = lambda args, **kw: R(
+            "The following sleep states are available on this system:\r\n"
+            "    Standby (S3)\r\n\r\n"
+            "The following sleep states are not available on this system:\r\n"
+            "    Hibernate\r\n")
+        self.assertFalse(tools.hibernation_available())
+        self.assertEqual(tools.sleep_label(), "Sleep")
+        tools.subprocess.run = lambda args, **kw: R("", code=1)
+        self.assertFalse(tools.hibernation_available())
+
+        def boom(*a, **kw):
+            raise OSError("no powercfg")
+        tools.subprocess.run = boom
+        self.assertFalse(tools.hibernation_available())          # a failed read: Sleep
+        tools.subprocess.run = lambda args, **kw: R(
+            "Der folgende Standbymodus ist verf\u00fcgbar:\r\n    Ruhezustand\r\n")
+        self.assertFalse(tools.hibernation_available())          # unknown language: conservative
+        tools.IS_WIN = False
+        self.assertFalse(tools.hibernation_available())
+
+    def test_the_countdown_says_hibernate_when_set_suspend_will_hibernate(self):
+        app = self._app()
+        ripper.gui.queue.sleep_label = lambda: "Hibernate"   # after _app's Sleep pin
+        made = []
+        app._power_now = lambda mode: made.append(mode)
+        app._when_done_begin("Sleep")
+        self.assertTrue(any("hibernating in" in l and "press Cancel" in l for l in app.logs))
+        self.assertEqual(app._when_done_doing(), "hibernating")
+        self.assertEqual(app._when_done_doing(capital=True), "Hibernating")
+        for _ in range(ripper.gui.queue.WHEN_DONE_SECONDS):
+            self._tick(app)
+        self.assertEqual(made, ["Sleep"])                 # the setting word is still "Sleep"
+        self.assertTrue(any("hibernating now" in l for l in app.logs))
+        self.assertEqual(app.__dict__.get("_when_done_word"), None)  # cleaned up with the rest
+        log = []
+        app.log = log.append
+        app._power_now = getattr(rr.App, "_power_now").__get__(app)   # the real one again
+        with mock.patch.object(ripper.gui.queue.subprocess, "Popen",
+                               lambda args, creationflags=0: None):
+            app._power_now("Sleep")
+        self.assertEqual(log, ["Hibernating the PC now."])
+
+    def test_the_settings_chooser_shows_what_sleep_will_really_do(self):
+        import inspect
+        src = inspect.getsource(ripper.gui.dialogs.DialogsMixin.settings_dialog)
+        self.assertIn("sleep_word = sleep_label()", src)
+        self.assertIn('values=["Nothing", sleep_word, "Shut down"]', src)
+        self.assertIn('"Sleep" if wd.get() == sleep_word else wd.get()', src)
+        self.assertIn('"hibernate" if sleep_word == "Hibernate" else "sleep"', src)
 
 
 class _SizeTree:
@@ -3779,6 +3857,40 @@ class SizeColumnTests(unittest.TestCase):
         self.assertEqual(len(app3._workers), 1)
         self.assertEqual(app3.tree.values[next(iter(app3.items))][-1], "")
 
+    def test_a_restored_row_shows_its_title_in_the_title_column_not_speed(self):
+        # 1.4.1 task 12: the stored title used to land in the Speed cell (it vanishes
+        # when the download starts); it now sits in Title / URL, and Speed/ETA are blank
+        qf = os.path.join(self.tmp, "queue.json")
+        saved = ripper.jobs.QUEUE_FILE
+        self.addCleanup(setattr, ripper.jobs, "QUEUE_FILE", saved)
+        ripper.jobs.QUEUE_FILE = qf
+        with open(qf, "w", encoding="utf-8") as f:
+            json.dump([{"url": "https://svc.test/ep", "opts": {}, "title": "Show S01E03",
+                        "status": "Paused", "size": "1.0 GB", "size_bytes": 1073741824}], f)
+        app = self._app()
+        app.opts = lambda: self._opts()
+        app._restore_queue = getattr(rr.App, "_restore_queue").__get__(app)
+        app._restore_queue()
+        iid = next(iter(app.items))
+        vals = app.tree.values[iid]
+        self.assertEqual(vals[0], "Show S01E03")     # title in Title / URL
+        self.assertEqual(vals[1], "1080p mp4")       # the mode label
+        self.assertEqual(vals[2], "Paused")
+        self.assertEqual(vals[3], "")
+        self.assertEqual(vals[4], "")                # Speed is NOT the title any more
+        self.assertEqual(vals[5], "")                # nor ETA
+        self.assertEqual(vals[6], "1.0 GB")
+        # a restored row with no stored title shows its URL there, as before
+        with open(qf, "w", encoding="utf-8") as f:
+            json.dump([{"url": "https://svc.test/notitle", "opts": {}, "status": "Queued"}], f)
+        app2 = self._app()
+        app2.opts = lambda: self._opts()
+        app2._restore_queue = getattr(rr.App, "_restore_queue").__get__(app2)
+        app2._restore_queue()
+        vals2 = app2.tree.values[next(iter(app2.items))]
+        self.assertEqual(vals2[0], "https://svc.test/notitle")
+        self.assertEqual(tuple(vals2[3:6]), ("", "", ""))
+
     def test_the_setting_is_on_by_default_and_survives_a_140_file(self):
         self.assertIs(ripper.paths.DEFAULTS["size_estimates"], True)
         p = os.path.join(self.tmp, "settings.json")
@@ -3856,7 +3968,53 @@ class SizeColumnTests(unittest.TestCase):
                              "opts": {"outdir": "Z:\\q"}}
         self.assertIs(app._size_pace(iid), False)
 
-    def test_the_lookup_holds_its_sites_lock(self):
+    def test_size_lookups_on_one_site_wait_at_least_three_seconds(self):
+        # 1.4.1 task 12: a 40-episode season mustn't fire 40 lookups back to back -
+        # a fake clock proves the spacing: after a lookup of a site finishes, the next
+        # lookup of THAT site starts at least SIZE_GAP_SECONDS later (and a different
+        # site never waits). No lookup without an exe, no wait for cached answers.
+        self.assertEqual(ripper.gui.queue.SIZE_GAP_SECONDS, 3.0)
+        clock = [1000.0]
+        sleeps, calls = [], []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock[0] += sec
+
+        def fake_probe(exe, url, o):
+            calls.append((url, clock[0]))
+            clock[0] += 2.0                  # a lookup takes two seconds of wall time
+            return 100
+        self._patch(ripper.gui.queue, "probe_size", fake_probe)
+        self._patch(ripper.gui.queue, "tool_path", lambda name: "yt-dlp.exe")
+        with mock.patch.object(ripper.gui.queue.time, "sleep", fake_sleep), \
+                mock.patch.object(ripper.gui.queue.time, "time", lambda: clock[0]):
+            app = self._app()
+            ids = [app._enqueue("https://www.sbs.com.au/ondemand/video/%d" % i, self._opts())
+                   for i in range(3)]
+            q = app.__dict__["_size_q"]
+            for _ in ids:
+                iid = q.get()
+                if app._size_pace(iid):
+                    app._size_one(iid)
+            self.assertEqual([u.rsplit("/", 1)[-1] for u, _t in calls], ["0", "1", "2"])
+            # each lookup starts two seconds after its own run began + the 3 s wait
+            self.assertEqual([round(t, 3) for _u, t in calls], [1000.0, 1005.0, 1010.0])
+            self.assertEqual(sleeps, [3.0, 3.0])          # never two lookups in one burst
+            self.assertEqual(app.tree.set(ids[0], "size"), "< 1 MB")
+            # a row of another site right after starts straight away - no wait
+            sleeps[:] = []
+            calls[:] = []
+            clock[0] = 1020.0
+            other = app._enqueue("https://iview.abc.net.au/video/abc", self._opts())
+            nxt = app._enqueue("https://www.sbs.com.au/ondemand/video/9", self._opts())
+            for _ in (other, nxt):
+                iid = q.get()
+                if app._size_pace(iid):
+                    app._size_one(iid)
+            self.assertEqual([round(t, 3) for _u, t in calls], [1020.0, 1022.0])
+            self.assertEqual(sleeps, [])                  # iview had no lookup yet; sbs's was 20 s ago
+
         held = []
         app = self._app()
 

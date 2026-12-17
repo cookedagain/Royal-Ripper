@@ -22,6 +22,8 @@ from tests._common import (  # noqa: F401
     unittest,
 )
 
+_NO_WINDOW = ripper.paths.NO_WINDOW  # task 12: test spawns mustn't flash a console either
+
 
 def _holders(name):
     """Every loaded module (royalripper + ripper*) carrying `name` as an attribute."""
@@ -68,7 +70,7 @@ class SplitGuards(unittest.TestCase):
             code = ("import sys; sys.path.insert(0, %r); "
                     "assert 'royalripper' not in sys.modules; import ripper.%s" % (BASE, m))
             p = subprocess.run([_sys.executable, "-c", code], capture_output=True,
-                               text=True, timeout=120)
+                               text=True, timeout=120, creationflags=_NO_WINDOW)
             self.assertEqual(p.returncode, 0, "ripper.%s: %s" % (m, p.stderr))
 
     def test_importing_royalripper_installs_the_doh_fallback(self):
@@ -103,7 +105,7 @@ class SplitGuards(unittest.TestCase):
         PROTECTED_BLOCK_SHA256 = "d7cd4ce4b85435c11a3a3844fb05b397abfffd7777dc5ca7f7453ea6f1ac4a67"
         try:
             p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
-                               capture_output=True, cwd=BASE, timeout=30)
+                               capture_output=True, cwd=BASE, timeout=30, creationflags=_NO_WINDOW)
         except OSError:
             self.skipTest("git not available")
         if p.returncode != 0:
@@ -156,7 +158,7 @@ class SplitGuards(unittest.TestCase):
         import subprocess
         try:
             p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
-                               capture_output=True, cwd=BASE, timeout=30)
+                               capture_output=True, cwd=BASE, timeout=30, creationflags=_NO_WINDOW)
         except OSError:
             self.skipTest("git not available")
         if p.returncode != 0:
@@ -330,7 +332,7 @@ class SplitGuards(unittest.TestCase):
                     "_PYWIDEVINE_PINS", "clean_cdm_temp")
         try:
             p = subprocess.run(["git", "show", "fc58dfd:royalripper.py"],
-                               capture_output=True, cwd=BASE, timeout=30)
+                               capture_output=True, cwd=BASE, timeout=30, creationflags=_NO_WINDOW)
         except OSError:
             self.skipTest("git not available")
         if p.returncode != 0:

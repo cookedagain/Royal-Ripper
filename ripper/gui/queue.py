@@ -15,6 +15,12 @@ from ripper.tools import SETUP_TOOLS
 COLS = (("title", "Title / URL", 380), ("mode", "Mode", 90), ("status", "Status", 110),
         ("pct", "Progress", 80), ("speed", "Speed", 90), ("eta", "ETA", 70), ("size", "Size", 90))
 
+# At least this long between size lookups on one site (1.4.1 task 12): a 40-episode
+# season queued at once must not fire 40 requests back to back. (The weather gate
+# site_calm wasn't used for this: it probes NZ connections for a failing site, it
+# isn't a per-site timer.) Recorded per site when a lookup finishes.
+SIZE_GAP_SECONDS = 3.0
+
 
 
 
@@ -38,7 +44,7 @@ from ripper.sites import (BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SIT
                           login_site, recipe_for, saved_login_usable, sbs_leaving, signin_browser,
                           ten_repair_episode, ten_season_episodes, ten_season_of, ten_show_seasons,
                           ten_show_slug)
-from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, tool_path, tool_version
+from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, sleep_label, tool_path, tool_version
 from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs, fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args, nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached, widevine_keys_patient
 
 # The ways yt-dlp says it couldn't read the browser's cookies (the same family
@@ -93,8 +99,9 @@ class QueueMixin:
         return json.dumps([url, o], sort_keys=True, default=str)
 
     def _size_site(self, url):
-        """The per-site key a lookup paces by: the link's canonical site."""
-        return canonical_site(url_host(url)) or ""
+        """The per-site key a lookup paces by: the link's canonical site, or its own
+        host when canonical_site doesn't know it."""
+        return canonical_site(url_host(url)) or url_host(url) or ""
 
     def _site_downloading(self, site):
         """True while a download of |site| is running - a lookup would read the same
@@ -122,15 +129,22 @@ class QueueMixin:
     def _size_pace(self, iid):
         """The per-site pacing a lookup gets, like the downloads' own gates: while a
         download of the row's site is running the row goes back in the pending line
-        and is tried again a moment later. -> True when it can be looked up now."""
+        and is tried again a moment later; and one site's lookups are spaced at least
+        SIZE_GAP_SECONDS apart. -> True when it can be looked up now."""
         it = self.items.get(iid)
         if not it or it.get("status") != "Queued":
             self.__dict__.setdefault("_size_waiting", set()).discard(iid)
             return False
-        if self._site_downloading(self._size_site(it["url"])):
+        site = self._size_site(it["url"])
+        if self._site_downloading(site):
             time.sleep(2)
             self.__dict__.setdefault("_size_q", queue_mod.Queue()).put(iid)
             return False
+        last = self.__dict__.setdefault("_size_last", {}).get(site)
+        if last is not None:
+            left = SIZE_GAP_SECONDS - (time.time() - last)
+            if left > 0:
+                time.sleep(left)  # the previous lookup on this site only just finished
         return True
 
     def _size_one(self, iid):
@@ -145,7 +159,8 @@ class QueueMixin:
                 cache[key] = None  # 10 signs in with a password: a lookup never does
             else:
                 locks = self.__dict__.setdefault("_size_site_locks", {})
-                with locks.setdefault(self._size_site(it["url"]), threading.Lock()):
+                site = self._size_site(it["url"])
+                with locks.setdefault(site, threading.Lock()):
                     if key not in cache:  # answered while this one waited, maybe
                         n = None
                         exe = tool_path("yt-dlp")
@@ -154,6 +169,7 @@ class QueueMixin:
                                 n = probe_size(exe, it["url"], it["opts"])
                             except Exception:
                                 n = None
+                            self.__dict__.setdefault("_size_last", {})[site] = time.time()
                         cache[key] = n  # the bytes, or None -> the cell reads "?"
         self._apply_size(iid, size_text(cache[key]), cache[key])
 
@@ -228,7 +244,9 @@ class QueueMixin:
             o = dict(self.opts(), **it["opts"])
             st = it.get("status") if it.get("status") in ("Queued", "Failed", "Stopped", "Paused") else "Queued"
             label = "Audio " + o.get("audio_fmt", "") if o.get("mode") == "Audio" else "%s %s" % (o.get("quality", ""), o.get("container", ""))
-            iid = self.tree.insert("", "end", values=(it["url"], label, it.get("shown") or st, "", it.get("title", ""), "", it.get("size", "")))
+            # the stored title shows in the Title / URL column (it used to land in Speed, task 12)
+            iid = self.tree.insert("", "end", values=(it.get("title") or it["url"], label, it.get("shown") or st,
+                                                      "", "", "", it.get("size", "")))
             self.items[iid] = {"url": it["url"], "opts": o, "status": st, "title": it.get("title", ""),
                                "shown": it.get("shown", ""),
                                "size": it.get("size", ""), "size_bytes": it.get("size_bytes")}
@@ -693,13 +711,26 @@ class QueueMixin:
         self._when_done_mode = mode
         self._when_done_left = WHEN_DONE_SECONDS
         self._when_done_after = None
+        # task 12: SetSuspendState hibernates when hibernation is on - label it so
+        self._when_done_word = sleep_label() if mode == "Sleep" else ""
         try:
             self._when_done_window()
         except Exception:
             pass  # windowless tests keep counting down to the (mocked) command
         self.log("The queue is done: %s in %d seconds - press Cancel to stay up."
-                 % ("sleeping" if mode == "Sleep" else "shutting the PC down", WHEN_DONE_SECONDS))
+                 % (self._when_done_doing(), WHEN_DONE_SECONDS))
         self._when_done_after = self.root.after(1000, self._when_done_tick)
+
+    def _when_done_doing(self, capital=False):
+        """What the countdown will really do: 'hibernating'/'sleeping' (or
+        'Hibernating'/'Sleeping'), 'shutting the PC down'/'Shutting down' - Hibernate
+        when this PC's hibernation is on, since SetSuspendState then hibernates."""
+        if self.__dict__.get("_when_done_mode") == "Sleep":
+            word = self.__dict__.get("_when_done_word") or sleep_label()
+            if capital:
+                return "Hibernating" if word == "Hibernate" else "Sleeping"
+            return "hibernating" if word == "Hibernate" else "sleeping"
+        return "Shutting down" if capital else "shutting the PC down"
 
     def _when_done_window(self):
         """The 60-second countdown with the big Cancel button."""
@@ -710,8 +741,7 @@ class QueueMixin:
         f = ttk.Frame(win)
         f.pack(fill="both", expand=True, padx=18, pady=14)
         self._when_done_msg = tk.StringVar(value="%s in %d seconds" % (
-            "Sleeping" if self._when_done_mode == "Sleep" else "Shutting down",
-            self._when_done_left))
+            self._when_done_doing(capital=True), self._when_done_left))
         ttk.Label(f, textvariable=self._when_done_msg, font=("", 12, "bold"),
                   wraplength=380, justify="center").pack(pady=(0, 10))
         ttk.Button(f, text="Cancel", command=self._when_done_cancel).pack(ipadx=24, ipady=8)
@@ -721,15 +751,13 @@ class QueueMixin:
         self._when_done_left -= 1
         if self._when_done_left <= 0:
             mode = self._when_done_mode
+            self.log("The queue is done - %s now." % self._when_done_doing())
             self._when_done_cleanup()
-            self.log("The queue is done - %s now."
-                     % ("sleeping" if mode == "Sleep" else "shutting the PC down"))
             self._power_now(mode)
             return
         msg = getattr(self, "_when_done_msg", None)
         if msg is not None:
-            msg.set("%s in %d seconds" % ("Sleeping" if self._when_done_mode == "Sleep"
-                                          else "Shutting down", self._when_done_left))
+            msg.set("%s in %d seconds" % (self._when_done_doing(capital=True), self._when_done_left))
         self._when_done_after = self.root.after(1000, self._when_done_tick)
 
     def _when_done_cancel(self):
@@ -750,7 +778,7 @@ class QueueMixin:
             except Exception:
                 pass
         for k in ("_when_done_after", "_when_done_win", "_when_done_msg",
-                  "_when_done_mode", "_when_done_left"):
+                  "_when_done_mode", "_when_done_left", "_when_done_word"):
             self.__dict__.pop(k, None)
 
     def _power_now(self, mode):
@@ -759,9 +787,11 @@ class QueueMixin:
         ever sleeps from a test run."""
         if not IS_WIN:
             return
+        word = sleep_label() if mode == "Sleep" else ""
         args = (["shutdown", "/s", "/t", "0"] if mode == "Shut down"
                 else ["rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0"])
-        self.log("%s the PC now." % ("Shutting down" if mode == "Shut down" else "Sleeping"))
+        self.log("%s the PC now." % ("Shutting down" if mode == "Shut down" else
+                                     "Hibernating" if word == "Hibernate" else "Sleeping"))
         subprocess.Popen(args, creationflags=NO_WINDOW)
 
     def _arm_auto_retry(self, iid, item, why):

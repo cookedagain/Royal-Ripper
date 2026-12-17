@@ -335,7 +335,7 @@ def verify_media(files, log=lambda t: None):
         try:
             r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
                                 "-of", "json", f], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=120)
+                               encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
             d = (json.loads(r.stdout or "{}").get("format") or {}).get("duration")
             ok = r.returncode == 0 and d and float(d) > 0
         except Exception:
@@ -521,7 +521,7 @@ def run_nm3u8(args, on_text, on_pct, set_proc, on_tracks=None):
         pass
     env = dict(os.environ, TERM=os.environ.get("TERM") or "xterm-256color")
     p = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env,
-                         start_new_session=True, close_fds=True)
+                         start_new_session=True, close_fds=True, creationflags=NO_WINDOW)
     os.close(slave)
     set_proc(p)
     pending, last, seen = "", None, {}
