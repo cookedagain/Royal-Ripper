@@ -437,6 +437,57 @@ def _save_json(path, data):
         pass
 
 
+# The state files write_atomic writes (a <name>.new left behind by a kill mid-write
+# is only ours when the name is one of these, or when the written file sits beside it).
+KNOWN_TEMP_TARGETS = frozenset((
+    "settings.json", "queue.json", "history.jsonl", "watchlist.json", "engines.json",
+    "logins.dat", "plugins_cache.json", "source.json", "tvnz-signin.json",
+    "tvnz-device.json", "widevine-keys-cache.json", ".tools-seen.json",
+    ".tool-versions.json", ".last-tool-update", ".extras-tried", ".last-app-check",
+    ".install-check.json", ".last-watch-check", ".last-ytdlp-update", ".exe-version",
+))
+
+
+def sweep_new_temps():
+    """Delete leftover <name>.new temp files from atomic writes a kill left behind:
+    only our own pattern (the written file exists beside it, or the name is one of
+    our state files, or it is one of the receipts), only in the app's own folders.
+    Runs once per start, after the single-copy lock is held. -> how many went."""
+    folders = [BASE_DIR, LOG_DIR, os.path.join(BASE_DIR, "bin"),
+               os.path.join(BASE_DIR, "receipts"), os.path.join(BASE_DIR, "bin", "yt-dlp-plugins")]
+    try:  # the plugin folders a level down carry source.json
+        plugins = os.path.join(BASE_DIR, "bin", "yt-dlp-plugins")
+        folders += [os.path.join(plugins, n) for n in os.listdir(plugins)
+                    if os.path.isdir(os.path.join(plugins, n))]
+    except OSError:
+        pass
+    removed = 0
+    for folder in folders:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue  # a folder that doesn't exist yet has no temps in it
+        for n in names:
+            if not n.endswith(".new"):
+                continue
+            target = n[:-4]
+            full = os.path.join(folder, n)
+            if not os.path.isfile(full):
+                continue
+            if (os.path.exists(os.path.join(folder, target))
+                    or target in KNOWN_TEMP_TARGETS
+                    or target.endswith(".receipt.json")):
+                try:
+                    os.remove(full)
+                    removed += 1
+                except OSError:
+                    pass  # something holds it; the next save overwrites it anyway
+    if removed:
+        MIGRATION_NOTES.append("Removed %d leftover .new temp file%s from an interrupted "
+                               "save." % (removed, "" if removed == 1 else "s"))
+    return removed
+
+
 
 
 

@@ -5,6 +5,7 @@ import os
 import sys
 
 from ripper.jobs import kill_tree, save_queue
+import ripper.saver
 
 from ripper.gui.window import WindowMixin
 from ripper.gui.queue import QueueMixin
@@ -48,9 +49,15 @@ def close_app(app):
     the end (see hard_exit) is what keeps a mid-CDM close from wedging the
     process. The queue is saved before anything is killed, so even a kill that
     never returns leaves the queue intact - a Working item saves as Queued
-    (save_queue does that mapping), ready for the next run."""
+    (save_queue does that mapping), ready for the next run. The background
+    savers drain and stop before that final save, so a stale in-flight write
+    can't land after it."""
     try:
         app.save_settings()
+    except Exception:
+        pass
+    try:
+        ripper.saver.close_all()
     except Exception:
         pass
     try:

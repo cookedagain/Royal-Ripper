@@ -10,7 +10,7 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 
 import ripper
 from ripper.checkup import diagnose, issue_url, make_problem_report, show_in_folder
-from ripper.jobs import save_queue
+from ripper.jobs import flush_queue, save_queue
 from ripper.library import stamp_age, write_stamp
 from ripper.net import tls_args
 from ripper.paths import (APP_NAME, AUTO_UPDATE_EVERY, BIN_DIR, EXE, IS_WIN,
@@ -169,6 +169,7 @@ class UpdatesMixin:
     # ---- finished rows
     def export_clicked(self):
         self.save_settings()
+        flush_queue()  # an in-flight background save must not land after this one
         save_queue(list(self.items.values()))
         dest = filedialog.asksaveasfilename(title="Export my Royal Ripper setup", defaultextension=".zip",
                                             initialfile="RoyalRipper-setup-%s.zip" % time.strftime("%Y%m%d"),

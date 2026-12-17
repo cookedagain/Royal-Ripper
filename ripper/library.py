@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -557,13 +558,61 @@ def show_season_move(path, info, outdir, audio=False, log=lambda t: None):
     log("Filed into the show/season folders: %s" % os.path.relpath(target, outdir))
     return target
 # ------------------------------------------------------------ history and watch list
+_HIST_LOCK = threading.Lock()
+_HIST_PENDING = []   # history lines waiting for the saver's next append
+_HIST_SAVER = None
+
+
+def _history_saver():
+    """The history saver; a closed one (close_app's close_all) is replaced on
+    the next ask."""
+    global _HIST_SAVER
+    if _HIST_SAVER is None or _HIST_SAVER.is_closed():
+        from ripper.saver import SAVE_INTERVAL, Saver
+        _HIST_SAVER = Saver(lambda poke: _write_history_pending(poke),
+                            interval=SAVE_INTERVAL, name="history-saves")
+    return _HIST_SAVER
+
+
 def add_history(entry):
-    try:
-        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+    """Append to the history through the saver thread: the line is built here
+    (cheap, no I/O) and the append is debounced - about one disk write every
+    2 s instead of one per finished row, and never on the Tk thread. The one
+    trade: a hard crash can lose the last interval's entries."""
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    with _HIST_LOCK:
+        _HIST_PENDING.append(line)
     _HIST_CACHE["key"] = None  # the next read must see the new line, mtime granularity be damned
+    _history_saver().submit(True)
+
+
+def flush_history(timeout=15.0):
+    """Write the pending history lines now - the queue-finished branch and
+    close_app call this, so a normal exit loses nothing."""
+    _history_saver().flush(timeout)
+
+
+def _write_history_pending(_poke=None):
+    """The history saver's write fn: every pending line appended in one open.
+    Lines only leave the list once they're on disk, so a read that runs while
+    the write is in flight still sees them (load_history merges the pending
+    lines) - and a failed write just leaves them pending for the next flush."""
+    with _HIST_LOCK:
+        lines = _HIST_PENDING[:]
+    if not lines:
+        return
+    try:
+        os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+            f.writelines(lines)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        _history_saver().submit(True)  # try again on the next window
+        return
+    with _HIST_LOCK:
+        del _HIST_PENDING[:len(lines)]  # exactly the lines just written; newer ones stay
+    _HIST_CACHE["key"] = None  # the lines are on disk now; the next read starts from the file
 
 def unseen_episodes(urls, history=None):
     """The queue-only-new preference: which of a show's episode addresses the
@@ -758,4 +807,16 @@ def load_history():
                 pass
     _HIST_CACHE["key"] = key
     _HIST_CACHE["out"] = out
-    return list(out)
+    out = list(out)
+    # entries added since the last saver flush aren't on disk yet, but a read
+    # right after add_history must see them all the same
+    with _HIST_LOCK:
+        pending = list(_HIST_PENDING)
+    for line in pending:
+        try:
+            e = json.loads(line)
+            if isinstance(e, dict):
+                out.append(e)
+        except ValueError:
+            pass
+    return out

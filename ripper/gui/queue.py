@@ -29,7 +29,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -46,6 +46,42 @@ from ripper.sites import (BROWSER_LABEL, FIREFOX_SITES, IVIEW_LIST, PASSWORD_SIT
                           ten_show_slug)
 from ripper.tools import BAD_ENGINES, auto_assign_engines, engine_for, install_aria2c, is_virus_block, kill_tree, open_path, popen, sleep_label, tool_path, tool_version
 from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_subs, fetch_text_tracks, frag_threads, hosted_download_retry, nm_protected_args, nz_prot_pssh, nz_resolve, protected_source_from_pages, widevine_keys_cached, widevine_keys_patient
+
+_LOG_SAVER = None
+_LOG_LOCK = threading.Lock()
+_LOG_PENDING = []    # log blocks waiting for the saver's next append
+
+
+def _log_saver():
+    """The daily log file's saver (replaced after a close, like the queue's):
+    log batches append off the Tk thread, where one append could block for a
+    fifth of a second on a USB stick."""
+    global _LOG_SAVER
+    if _LOG_SAVER is None or _LOG_SAVER.is_closed():
+        from ripper.saver import SAVE_INTERVAL, Saver
+        _LOG_SAVER = Saver(lambda poke: _append_log_lines(poke),
+                           interval=SAVE_INTERVAL, name="log-saves")
+    return _LOG_SAVER
+
+
+def _append_log_lines(_poke=None):
+    """The log saver's write fn: every pending block appended in one open.
+    Blocks only leave the list once they're on disk - a failed write keeps them
+    for the next flush."""
+    with _LOG_LOCK:
+        blocks = _LOG_PENDING[:]
+    if not blocks:
+        return
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        path = os.path.join(LOG_DIR, "royalripper-%s.txt" % time.strftime("%Y-%m-%d"))
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(blocks))
+    except OSError:
+        _log_saver().submit(True)  # try again on the next window
+        return
+    with _LOG_LOCK:
+        del _LOG_PENDING[:len(blocks)]  # exactly the blocks just written; newer ones stay
 
 # The ways yt-dlp says it couldn't read the browser's cookies (the same family
 # ripper.logs maps to plain words) - these are worth one private-copy retry for Firefox.
@@ -231,7 +267,7 @@ class QueueMixin:
         def go():
             self._queue_save_pending = False
             try:
-                save_queue(list(self.items.values()))
+                save_queue_async(list(self.items.values()))
             except Exception:
                 pass
         self.root.after(1500, go)
@@ -2369,16 +2405,21 @@ class QueueMixin:
         self._summary()
 
     def _write_log_file(self, logs):
-        """Keep a copy of the log on disk (logs/royalripper-YYYY-MM-DD.txt) for problem reports."""
+        """Keep a copy of the log on disk (logs/royalripper-YYYY-MM-DD.txt) for problem
+        reports. The append runs on the log saver's thread; this only builds the
+        batch, so the window never waits on the disk for it. Batches accumulate -
+        none is dropped while another waits."""
         try:
-            os.makedirs(LOG_DIR, exist_ok=True)
-            path = os.path.join(LOG_DIR, "royalripper-%s.txt" % time.strftime("%Y-%m-%d"))
-            with open(path, "a", encoding="utf-8") as f:
-                if not getattr(self, "log_started", False):
-                    self.log_started = True
-                    f.write("\n===== %s v%s started %s =====\n" % (APP_NAME, VERSION, time.strftime("%H:%M:%S")))
-                f.write("\n".join(scrub(l) for l in logs) + "\n")
-        except OSError:
+            first = not getattr(self, "log_started", False)
+            self.log_started = True
+            block = "\n".join(scrub(l) for l in logs) + "\n"
+            if first:
+                block = ("\n===== %s v%s started %s =====\n"
+                         % (APP_NAME, VERSION, time.strftime("%H:%M:%S"))) + block
+            with _LOG_LOCK:
+                _LOG_PENDING.append(block)
+            _log_saver().submit(True)
+        except Exception:
             pass
 
     def _flush(self, logs, rows):

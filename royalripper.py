@@ -43,6 +43,7 @@ import ripper.tools
 import ripper.sites
 import ripper.nz
 import ripper.jobs
+import ripper.saver
 import ripper.library
 import ripper.update
 import ripper.checkup
@@ -55,6 +56,7 @@ ripper.MODULES.append(ripper.tools)
 ripper.MODULES.append(ripper.sites)
 ripper.MODULES.append(ripper.nz)
 ripper.MODULES.append(ripper.jobs)
+ripper.MODULES.append(ripper.saver)
 ripper.MODULES.append(ripper.library)
 ripper.MODULES.append(ripper.plugins)
 ripper.MODULES.append(ripper.update)
@@ -2989,6 +2991,23 @@ urllib3==2.8.0 --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475
 """
 
 
+def run_update(full=False, log=print):
+    """The Update bat's --update step under the single-copy lock. The bat's
+    tasklist check only sees RoyalRipper.exe, so a copy started from the .py is
+    invisible to it - the lock is what catches that: when a GUI copy is running,
+    say so and change nothing."""
+    if not ripper.lock.acquire(BASE_DIR):
+        log("Close Royal Ripper first, then run the update again.")
+        return False
+    try:
+        clean_mac_junk(BASE_DIR, log)
+        prune_stale_modules(log)
+        headless_update(full=full, log=log)
+        return True
+    finally:
+        ripper.lock.release()
+
+
 def main():
     if "--build" in sys.argv:  # used by build_exe.bat: build without opening the window
         try:
@@ -2998,9 +3017,7 @@ def main():
             sys.exit(1)
         return
     if "--update" in sys.argv:  # used by the Update bat
-        clean_mac_junk(BASE_DIR, print)
-        prune_stale_modules(print)
-        headless_update(full="--full" in sys.argv)
+        run_update(full="--full" in sys.argv)
         return
     if "--version" in sys.argv:  # build self-check; windowed exes have no stdout
         i = sys.argv.index("--version")
@@ -3019,7 +3036,8 @@ def main():
         sys.exit("Tkinter is missing, so the window can't open. " + TK_HINT)
     if not ripper.lock.acquire(BASE_DIR):
         # A second copy on the same folder (it runs from USB sticks) must say so and
-        # refuse, not race the first one for queue.json and history.jsonl.
+        # refuse, not race the first one for queue.json and history.jsonl. A folder
+        # that can't be locked at all is not a refusal: acquire warns and starts.
         try:
             import tkinter.messagebox as _mb
             _mb.showinfo(APP_NAME, "Royal Ripper is already running in this folder - close "
@@ -3027,6 +3045,10 @@ def main():
         except Exception:
             print("Royal Ripper is already running in this folder.")
         return
+    try:
+        ripper.paths.sweep_new_temps()  # temps a kill mid-write left behind
+    except Exception:
+        pass
     os.makedirs(BIN_DIR, exist_ok=True)
     try:
         migrate_old_install(lambda t: None)

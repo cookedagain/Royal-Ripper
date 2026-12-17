@@ -1252,8 +1252,9 @@ def convert_subs_subtitleedit(folder, log=lambda t: None):
 # ripper.jobs.QUEUE_FILE stays the same name the tests and callers patch).
 
 
-def save_queue(items):
-    from ripper.paths import _save_json
+def queue_text(items):
+    """The queue file's exact text (None when there is nothing to keep) - no disk
+    I/O, so the Tk thread can build it while the worker threads mutate the rows."""
     keep = []
     for it in items:
         if it.get("live") or it["status"] not in ("Queued", "Working", "Failed", "Stopped", "Paused"):
@@ -1262,13 +1263,58 @@ def save_queue(items):
                      "status": "Queued" if it["status"] == "Working" else it["status"],
                      "shown": it.get("shown", ""),
                      "size": it.get("size", ""), "size_bytes": it.get("size_bytes")})
-    if keep:
-        _save_json(QUEUE_FILE, keep)
-    elif os.path.exists(QUEUE_FILE):
-        try:
-            os.remove(QUEUE_FILE)
-        except OSError:
-            pass
+    if not keep:
+        return None
+    return json.dumps(keep, indent=2, ensure_ascii=False)
+
+
+def _write_queue_file(text):
+    """The queue saver's write fn: the same file rules as save_queue (an empty
+    queue removes the file). write_atomic resolves at call time so a re-pointed
+    BASE_DIR (tests, embedders) is followed; QUEUE_FILE is this module's own
+    name, the one the tests and callers patch."""
+    from ripper.paths import write_atomic
+    try:
+        if text is None:
+            if os.path.exists(QUEUE_FILE):
+                os.remove(QUEUE_FILE)
+        else:
+            write_atomic(QUEUE_FILE, text)
+    except OSError:
+        pass
+
+
+def save_queue(items):
+    text = queue_text(items)
+    _write_queue_file(text)
+
+
+def save_queue_async(items, final=False):
+    """The running app's save: build the text on the calling thread (the rows are
+    only mutated there) and hand the write to the saver thread - the Tk thread
+    never waits on the disk. final=True also cuts the saver's pacing window, for
+    the moment the queue finishes."""
+    _queue_saver().submit(queue_text(items), final=final)
+
+
+def flush_queue(timeout=15.0):
+    """Drain a pending background queue save now - the export path reads the file
+    straight afterwards, and a sync save that follows must not be overwritten by
+    an older in-flight background write."""
+    _queue_saver().flush(timeout)
+
+
+_QUEUE_SAVER = None
+
+
+def _queue_saver():
+    """The running app's queue saver; a closed one (close_app's close_all) is
+    replaced on the next ask."""
+    global _QUEUE_SAVER
+    if _QUEUE_SAVER is None or _QUEUE_SAVER.is_closed():
+        from ripper.saver import SAVE_INTERVAL, Saver
+        _QUEUE_SAVER = Saver(_write_queue_file, interval=SAVE_INTERVAL, name="queue-saves")
+    return _QUEUE_SAVER
 
 
 def load_queue():

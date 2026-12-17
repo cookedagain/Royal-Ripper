@@ -3697,7 +3697,7 @@ class SizeColumnTests(unittest.TestCase):
         self.assertIn("self._size_soon(iid)", inspect.getsource(rr.App._enqueue))
         self.assertIn('it.get("size", "")', inspect.getsource(rr.App._restore_queue))
         self.assertIn("self._size_soon(iid)", inspect.getsource(rr.App._expand))
-        self.assertIn('"size": it.get("size", "")', inspect.getsource(ripper.jobs.save_queue))
+        self.assertIn('"size": it.get("size", "")', inspect.getsource(ripper.jobs.queue_text))
         self.assertIn("columns=[c[0] for c in self.COLS]", inspect.getsource(rr.App._build))
         app = self._app()
         iid = app._enqueue("https://svc.test/a", self._opts())

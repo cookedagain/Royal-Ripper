@@ -25,6 +25,7 @@ net.py
 nz.py
 paths.py
 plugins.py
+saver.py
 sites.py
 tools.py
 update.py

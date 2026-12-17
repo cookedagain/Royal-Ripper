@@ -52,6 +52,9 @@ class StateSandbox(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = self.tmp.name
+        # a test that poked a saver leaves a worker writing into this folder;
+        # drain and stop the savers BEFORE the folder is removed (LIFO cleanups)
+        self.addCleanup(ripper.saver.close_all)
         _global_patch(self, ripper.paths, "SETTINGS_FILE", _os.path.join(self.base, "settings.json"))
         _global_patch(self, ripper.paths, "QUEUE_FILE", _os.path.join(self.base, "queue.json"))
         _global_patch(self, ripper.paths, "HISTORY_FILE", _os.path.join(self.base, "history.jsonl"))
@@ -81,6 +84,7 @@ class NonAsciiRoundTripTests(StateSandbox):
         ripper.library.add_history({"url": "https://iview.abc.net.au/y", "title": TITLE + " 2"})
         got = ripper.library.load_history()
         self.assertEqual([e["title"] for e in got], [TITLE, TITLE + " 2"])
+        ripper.library.flush_history()  # the debounce only delays the disk, not the read
         # and the file on disk really is UTF-8, not escapes or mojibake
         self.assertIn("M\u0101ori Weather \U0001f3ac", _read_bytes(ripper.library.HISTORY_FILE).decode("utf-8"))
 
@@ -362,3 +366,62 @@ class SingleInstanceTests(StateSandbox):
         self.assertTrue(ripper.lock.acquire())
         ripper.gui.hard_exit()
         self.assertFalse(_os.path.exists(_os.path.join(self.base, ".running")))
+
+
+class NewTempSweepTests(StateSandbox):
+    """Leftover <name>.new temps from a kill mid-atomic-write are swept at startup:
+    only our own pattern, only in the app's own folders, one plain log line."""
+
+    def setUp(self):
+        super().setUp()
+        _global_patch(self, ripper.paths, "BASE_DIR", self.base)
+        for sub in ("bin", "logs", "receipts"):
+            _os.makedirs(_os.path.join(self.base, sub), exist_ok=True)
+
+    def test_a_leftover_temp_with_a_counterpart_is_swept(self):
+        _wrote(_os.path.join(self.base, "queue.json"), "[]")
+        _wrote(_os.path.join(self.base, "queue.json.new"), '{"url": "half writ')
+        self.assertEqual(ripper.paths.sweep_new_temps(), 1)
+        self.assertFalse(_os.path.exists(_os.path.join(self.base, "queue.json.new")))
+        self.assertEqual(_read_bytes(_os.path.join(self.base, "queue.json")), b"[]")
+
+    def test_a_known_state_file_temp_without_counterpart_is_swept(self):
+        # a first-ever write killed before the replace: no old file to compare with
+        _wrote(_os.path.join(self.base, "settings.json.new"), "{")
+        self.assertEqual(ripper.paths.sweep_new_temps(), 1)
+        self.assertFalse(_os.path.exists(_os.path.join(self.base, "settings.json.new")))
+
+    def test_unknown_new_files_stay(self):
+        _wrote(_os.path.join(self.base, "holiday.new"), "user's own file")
+        self.assertEqual(ripper.paths.sweep_new_temps(), 0)
+        self.assertTrue(_os.path.exists(_os.path.join(self.base, "holiday.new")))
+
+    def test_temps_outside_the_app_folders_stay(self):
+        downloads = _os.path.join(self.base, "downloads")
+        _os.makedirs(downloads, exist_ok=True)
+        _wrote(_os.path.join(downloads, "x.json.new"), "not ours")
+        self.assertEqual(ripper.paths.sweep_new_temps(), 0)
+        self.assertTrue(_os.path.exists(_os.path.join(downloads, "x.json.new")))
+
+    def test_receipt_temps_are_swept(self):
+        rec = _os.path.join(self.base, "receipts", "abc.receipt.json")
+        _wrote(rec + ".new", '{"ph')
+        _wrote(rec, "{}")
+        self.assertEqual(ripper.paths.sweep_new_temps(), 1)
+        self.assertFalse(_os.path.exists(rec + ".new"))
+
+    def test_the_sweep_logs_one_plain_line_and_survives_a_missing_folder(self):
+        _wrote(_os.path.join(self.base, "bin", ".tools-seen.json.new"), "{")
+        self.assertEqual(ripper.paths.sweep_new_temps(), 1)
+        notes = list(ripper.paths.MIGRATION_NOTES)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("leftover", notes[0])
+        self.assertIn("temp", notes[0])
+        _global_patch(self, ripper.paths, "LOG_DIR",
+                      _os.path.join(self.base, "gone"))  # a folder that doesn't exist
+        self.assertEqual(ripper.paths.sweep_new_temps(), 0, "missing folders are fine")
+
+    def test_main_sweeps_after_taking_the_lock(self):
+        src = inspect.getsource(rr.main)
+        self.assertLess(src.index("acquire"), src.index("sweep_new_temps"),
+                        "the sweep runs once one copy owns the folder")

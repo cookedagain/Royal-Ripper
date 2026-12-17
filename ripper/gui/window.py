@@ -9,8 +9,8 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
-from ripper.jobs import keeps_item_line, notify, set_titlebar_dark
-from ripper.library import load_history, load_watch
+from ripper.jobs import keeps_item_line, notify, save_queue_async, set_titlebar_dark
+from ripper.library import flush_history, load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
@@ -1029,6 +1029,14 @@ class WindowMixin:
                         self.b_start.configure(state="normal")
                         self.b_stop.configure(state="disabled")
                         self._summary()
+                        try:  # the queue finished: the last state goes to disk now,
+                            save_queue_async(list(self.items.values()), final=True)
+                        except Exception:
+                            pass
+                        try:  # and no history line waits for the next debounce
+                            flush_history()
+                        except Exception:
+                            pass
                         self.log("\nQueue stopped." if self.stop_flag else "\nAll done.")
                         _sweep_login_configs()  # nothing of ours should outlive a run
                         st = self.run_stats
