@@ -80,7 +80,7 @@
   60-second countdown, watch-list daily check after a week offline, leaving-soon dates across time
   zones, expired items. Nothing fires twice, nothing fires never, countdowns can't be skipped.
 
-## Phase 7 - Scale and responsiveness
+## Phase 7 - Scale and responsiveness - DONE caaa9c3e1
 - Add a UI-thread watchdog for tests: fail if the Tk main thread is blocked for more than 200 ms.
   Run it against: a 1,000-row queue, a 50,000-entry history (search, sort, scroll), 200 watched
   shows, a 5,000-line log, adding 300 links at once, and the plugin catalogue.
