@@ -101,7 +101,7 @@
   either be fully old or fully new and still start; the next update attempt must succeed. Fix
   anything that leaves a broken install.
 
-## Phase 10 - Owner review
+## Phase 10 - Owner review - DONE 5b5cd133b
 - Summarise SWEEP-1.4.2.md: counts by severity and status, the top 10 fixes in plain words, every
   "Needs owner decision" item with options, every R1 report-only item. Stop and wait for the
   owner's decisions before FINAL.
