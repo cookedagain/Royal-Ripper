@@ -4,7 +4,15 @@ bats - a corrupt or truncated zip, a SHA mismatch, a locked file mid-copy.
 After each one the install must be fully old or fully new, still start, and
 the next update attempt must succeed. The staging side is faked (fetch writes
 a real release-shaped zip locally); the copy side runs the generated
-install-update.bat for real - robocopy ships with Windows. No real network."""
+install-update.bat for real - robocopy ships with Windows. No real network.
+
+Owner follow-up (2026-12-18): a copy interrupted mid-robocopy leaves a MIXED
+install, and the app must never crash on import from one. MixedInstallTests
+builds every half-copied combination and starts it through the REAL launcher
+bat, which re-runs the copy from the staging before Python starts (robocopy
+copies a folder's own files before its subfolders, so both launcher bats and
+the app module land before ripper/ does - the rescue is present exactly when
+a partial ripper/ can exist)."""
 
 import ctypes
 import io
@@ -13,6 +21,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time as time_mod
 import tkinter as tk
@@ -57,6 +66,81 @@ def _install_untouched(inst):
         assert f.read() == OLD_TOP, "the install's app module changed"
     with open(os.path.join(inst, "ripper", "net.py"), "rb") as f:
         assert f.read() == OLD_NET, "the install's ripper module changed"
+
+
+# ---- the mixed-install trees -------------------------------------------------
+# A miniature of the real startup order (royalripper.py imports ripper.update,
+# prunes stale modules per ripper/MANIFEST.txt, then imports the GUI): two
+# versions whose ripper/ differs the way 1.4.1 -> 1.4.2 really did - a new
+# module (saver.py) that the new GUI imports, an old one (legacy.py) the new
+# MANIFEST no longer lists, and a new VERSION in ripper/paths.py.
+ENTRY_TEMPLATE = '''\
+VERSION = "%s"
+import ripper.update
+ripper.update.prune_stale_modules()
+import ripper.gui.window
+from ripper.paths import VERSION as PV
+with open("started.txt", "w") as f:
+    f.write("entry=%%s paths=%%s" %% (VERSION, PV))
+'''
+OLD_ENTRY = ENTRY_TEMPLATE % "1.4.1"
+NEW_ENTRY = ENTRY_TEMPLATE % "9.9.9"
+OLD_PATHS = 'VERSION = "1.4.1"\nBASE_DIR = "old"\n'
+NEW_PATHS = 'VERSION = "9.9.9"\nBASE_DIR = "new"\n'
+OLD_WINDOW = "from ripper.legacy import OLD\nfrom ripper.paths import BASE_DIR, VERSION\n"
+NEW_WINDOW = "from ripper.saver import NEW\nfrom ripper.paths import BASE_DIR, VERSION\n"
+OLD_MANIFEST = ("MANIFEST.txt\n__init__.py\nlegacy.py\npaths.py\nupdate.py\n"
+                "gui/__init__.py\ngui/window.py\n")
+NEW_MANIFEST = ("MANIFEST.txt\n__init__.py\npaths.py\nupdate.py\nsaver.py\n"
+                "gui/__init__.py\ngui/window.py\n")
+MINI_PRUNE = r"""import os
+
+
+def prune_stale_modules(log=lambda t: None):
+    pkg = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(pkg, "MANIFEST.txt")
+    if not os.path.isfile(manifest):
+        return
+    with open(manifest, encoding="utf-8") as f:
+        keep = {line.strip().replace("\\", "/") for line in f
+                if line.strip() and not line.startswith("#")}
+    for dirpath, _dirs, filenames in os.walk(pkg):
+        for fn in filenames:
+            if fn == "MANIFEST.txt" or not fn.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, fn), pkg).replace("\\", "/")
+            if rel not in keep:
+                os.remove(os.path.join(dirpath, fn))
+"""
+
+
+def _write_tree_file(root, rel, text):
+    path = os.path.join(root, rel.replace("/", os.sep))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _old_tree(root):
+    _write_tree_file(root, "royalripper.py", OLD_ENTRY)
+    _write_tree_file(root, "ripper/__init__.py", "")
+    _write_tree_file(root, "ripper/legacy.py", 'OLD = "the old helper"\n')
+    _write_tree_file(root, "ripper/paths.py", OLD_PATHS)
+    _write_tree_file(root, "ripper/update.py", MINI_PRUNE)
+    _write_tree_file(root, "ripper/MANIFEST.txt", OLD_MANIFEST)
+    _write_tree_file(root, "ripper/gui/__init__.py", "")
+    _write_tree_file(root, "ripper/gui/window.py", OLD_WINDOW)
+
+
+def _new_tree(root):
+    _write_tree_file(root, "royalripper.py", NEW_ENTRY)
+    _write_tree_file(root, "ripper/__init__.py", "")
+    _write_tree_file(root, "ripper/paths.py", NEW_PATHS)
+    _write_tree_file(root, "ripper/update.py", MINI_PRUNE)
+    _write_tree_file(root, "ripper/saver.py", 'NEW = "the new helper"\n')
+    _write_tree_file(root, "ripper/MANIFEST.txt", NEW_MANIFEST)
+    _write_tree_file(root, "ripper/gui/__init__.py", "")
+    _write_tree_file(root, "ripper/gui/window.py", NEW_WINDOW)
 
 
 class PrepareKillsTests(unittest.TestCase):
@@ -395,3 +479,112 @@ class WiringTests(unittest.TestCase):
                          "the app start didn't resolve the pending update")
         self.assertTrue(os.path.isfile(self.pending),
                         "an interrupted update's marker was thrown away at startup")
+
+
+class MixedInstallTests(unittest.TestCase):
+    """A copy interrupted mid-robocopy leaves a half-new install, and the app
+    must never crash on import from one. robocopy copies a folder's own files
+    before its subfolders (observed, Windows robocopy /E), so the release zip's
+    root files - both launcher bats and royalripper.py - land BEFORE ripper/:
+    every state with a partial ripper/ has the new launcher bat, and the bat
+    re-runs the copy from the staging before Python starts. Every combination
+    below is started through the REAL launcher bat; the started app module
+    reports which tree it imported via started.txt."""
+
+    def setUp(self):
+        self.inst = tempfile.mkdtemp(prefix="rr-p9-mix-")
+        self.addCleanup(self._cleanup)
+        _old_tree(self.inst)
+        staging = os.path.join(self.inst, "bin", ".app-update")
+        os.makedirs(staging, exist_ok=True)
+        _new_tree(staging)
+        with open(os.path.join(self.inst, "bin", ".update-pending.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"version": GOOD_VERSION}, f)
+        shutil.copy2(os.path.join(BASE, "RoyalRipper.bat"),
+                     os.path.join(self.inst, "RoyalRipper.bat"))
+        # a real python for the launcher's bundled-python path: a junction so
+        # bin\python\pythonw.exe really exists - the entry it starts is the test
+        r = subprocess.run(["cmd", "/c", "mklink", "/J",
+                            os.path.join(self.inst, "bin", "python"), sys.base_prefix],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _cleanup(self):
+        for j in (os.path.join(self.inst, "Extractors"),      # the bat makes this one
+                  os.path.join(self.inst, "bin", "python")):  # this test made this one
+            try:
+                os.rmdir(j)           # a junction: removes the link, not the target
+            except OSError:
+                pass
+        shutil.rmtree(self.inst, True)
+
+    def _start(self):
+        return subprocess.run(["cmd", "/c", "RoyalRipper.bat"], cwd=self.inst,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              creationflags=0x08000000, timeout=300)
+
+    def _sentinel(self, limit=30.0):
+        path = os.path.join(self.inst, "started.txt")
+        end = time_mod.monotonic() + limit
+        while time_mod.monotonic() < end:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            time_mod.sleep(0.2)
+        return None
+
+    def _assert_rescued(self):
+        text = self._sentinel()
+        self.assertTrue(text, "the app never started from the mixed install")
+        self.assertIn("paths=9.9.9", text,
+                      "the launcher didn't finish the copy before Python started")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "bin", ".update-pending.json")),
+                        "the launcher threw the pending marker away (the app resolves it)")
+        self.assertTrue(os.path.isdir(os.path.join(self.inst, "bin", ".app-update")),
+                        "the launcher tidied the staging (that's the app's job)")
+
+    def test_a_new_entry_with_old_modules_is_completed_by_the_launcher(self):
+        """The entry (a root file) landed, the ripper/ copy never started."""
+        _write_tree_file(self.inst, "royalripper.py", NEW_ENTRY)
+        self._start()
+        self._assert_rescued()
+
+    def test_an_old_entry_with_new_modules_still_starts(self):
+        """A manual unzip's order: every module is new, the entry isn't yet.
+        The old entry imports the new tree fine and the version it reports is
+        the old one - the update is simply offered again."""
+        _new_tree(self.inst)
+        _write_tree_file(self.inst, "royalripper.py", OLD_ENTRY)
+        self._start()
+        self._assert_rescued()
+
+    def test_a_half_copied_ripper_is_completed_by_the_launcher(self):
+        """The worst single-pass mix: the new gui/window.py landed but the
+        ripper/saver.py it imports didn't. Without the launcher's re-copy the
+        app dies with ModuleNotFoundError before the window ever opens."""
+        _write_tree_file(self.inst, "royalripper.py", OLD_ENTRY)
+        _write_tree_file(self.inst, "ripper/gui/window.py", NEW_WINDOW)
+        _write_tree_file(self.inst, "ripper/MANIFEST.txt", NEW_MANIFEST)
+        self._start()
+        self._assert_rescued()
+
+    def test_a_new_manifest_with_old_modules_is_rescued_before_the_prune(self):
+        """Only ripper/MANIFEST.txt landed. The startup prune deletes every
+        module the new manifest doesn't list - legacy.py here - so the still-
+        old GUI would import its own deleted helper. The launcher finishes the
+        copy first, so the prune runs against a whole new tree."""
+        _write_tree_file(self.inst, "ripper/MANIFEST.txt", NEW_MANIFEST)
+        self._start()
+        self._assert_rescued()
+
+    def test_a_normal_start_without_a_pending_update_is_untouched(self):
+        """No marker, no staging: the launcher's rescue must not touch
+        anything - the app starts on exactly the modules it shipped with."""
+        os.remove(os.path.join(self.inst, "bin", ".update-pending.json"))
+        shutil.rmtree(os.path.join(self.inst, "bin", ".app-update"))
+        self._start()
+        text = self._sentinel()
+        self.assertTrue(text, "the plain launcher didn't start the app")
+        self.assertIn("paths=1.4.1", text, "a normal start ran the wrong modules")

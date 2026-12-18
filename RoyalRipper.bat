@@ -2,6 +2,16 @@
 setlocal
 cd /d "%~dp0"
 rem RoyalRipper-bat-version: 1.4.1
+rem ---- finish an update a power cut interrupted --------------------------------
+rem An update's file copy runs after the app has closed. If it was cut short (a
+rem power cut, a locked file), the pending marker and the staging folder are
+rem still in bin: re-run the same copy before Python starts, so the app always
+rem wakes up to a whole install. The app itself then says "finished" and tidies
+rem the marker and the staging away.
+if exist "bin\.update-pending.json" if exist "bin\.app-update\" (
+  robocopy "bin\.app-update" "." /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul
+  if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
+)
 rem Royal Ripper launcher. The first run sets everything up by itself:
 rem  - uses this PC's Python if it has one with Tk, otherwise downloads a portable Python
 rem    into bin\python (nothing gets installed on the PC, so it travels on a USB stick)
