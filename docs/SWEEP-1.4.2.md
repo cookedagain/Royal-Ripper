@@ -848,3 +848,81 @@ Measured and skipped (the plan's rule: under 10% or harder to read = skip):
 
 Gates: 887 tests OK on 3.14.6 (241.8 s) and 3.12.10 (242.0 s); pyflakes clean
 both Pythons; kwarg sweep OK: 66; GUI smoke `== all good`.
+
+## Phase 9 - Update path robustness (2026-12-18, commit f5ebd4bf4)
+
+Method: `tests/suite_phase9.py` drives the real 1.4.1 updater (`ripper/update.py`) with a
+faked network (fetch writes a real release-shaped zip into the staging folder locally), and
+runs the generated `install-update.bat` for real - robocopy ships with Windows - against a
+fake install folder whose `Update RoyalRipper.bat` is a stub that leaves a sentinel file
+when the chain reaches it. The kill points are simulated the way the failures actually
+happen: the download stops halfway, the zip arrives truncated, the checksum lies, a previous
+attempt's staging couldn't be removed, a file in the install folder is held open while
+robocopy runs. After every one of them: the install's own files are byte-identical (or the
+new files are all there and the chain reached the update bat), and the next update attempt
+succeeds.
+
+Three fixes, each failing-first:
+
+- **F9-1 (crash): a leftover staging folder broke the next update attempt.**
+  `prepare_app_update` starts with `shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)` and
+  then `os.makedirs(APP_UPDATE_DIR)`. On Windows a directory that is a process's current
+  directory (the failed copy's console sitting at its `pause`) or that holds a read-only
+  file can't be fully removed - `ignore_errors` swallows it and `makedirs` then raises
+  FileExistsError, so the GUI shows "Couldn't get the update" and no further in-app update
+  works until the folder is deleted by hand. Reproduce: seed `bin/.app-update` with a
+  read-only file, run `prepare_app_update`. **Fixed**: `os.makedirs(APP_UPDATE_DIR,
+  exist_ok=True)` - the next attempt proceeds over the leftover (which rides along
+  harmlessly; the startup sweep in `window.py` removes it once an update installs).
+- **F9-2 (data loss): a power cut mid-copy left an install no update could ever fix.**
+  The copy stage (`install-update.bat`'s robocopy) runs after the app exits; a kill there
+  leaves a mixed install (some new files, some old). That is recoverable by re-running the
+  update while the local VERSION is still old (robocopy is re-runnable) - but the moment the
+  new `royalripper.py` had been copied, the local version equalled the remote one and
+  `check_app_update` offered nothing: stuck half-updated. **Fixed with a pending marker**:
+  `prepare_app_update` now writes `bin/.update-pending.json` naming the target version right
+  after the install script is written, and the next start resolves it
+  (`finish_pending_update`, wired into the window construction beside the existing staging
+  sweep): this version == target -> the copy finished, marker and staging go with one plain
+  line ("The update to v9.9.9 finished."); this version < target -> the copy was cut short,
+  the marker stays so the same update is offered again, one plain line says so ("The last
+  update to v9.9.9 didn't finish installing - Royal Ripper will offer it again."); a marker
+  older than this install is stale and goes without a word. Robocopy copies in NTFS's
+  alphabetical enumeration order - `ripper/` before `royalripper.py` - so VERSION==target
+  does mean the modules are new; the marker logic is pinned at all three corners, and the
+  wiring is pinned against the real App (Phase 7's construction harness).
+- **F9-3 (data loss): a failed exe rebuild lost the exe for good.** `Update
+  RoyalRipper.bat` deleted `RoyalRipper.exe` and then rebuilt it; a power cut (or a failed
+  PyInstaller) in between left NO exe - and because the bat decides whether to rebuild with
+  `if exist "RoyalRipper.exe"`, every later run skipped the rebuild, so the exe never came
+  back without a manual rebuild. The build itself (`build_exe`) copies the fresh exe over
+  the old one (shutil.copy2 overwrites), so the delete was purely harmful. **Fixed**: the
+  delete line is gone; a failed build leaves the old working exe in place under the bat's
+  `:failed` message.
+
+Held the line - simulated and pinned, no fix needed (the design already survives them):
+
+- kill during download (partial zip in staging), kill after unzip (complete staging), kill
+  during the script write: the install is untouched in every case (everything happens inside
+  `bin/.app-update`), and the next attempt starts from a clean staging;
+- corrupt/truncated zip: refuses with a plain message, install untouched, next attempt OK;
+- SHA mismatch: refuses ("doesn't match the published checksum"), install untouched, next
+  attempt OK;
+- disk full mid-copy: robocopy exits 8+ and the bat's `:failed` branch fires - pinned by
+  the same branch the locked-file test exercises (plain words, "Your settings and downloads
+  are untouched");
+- a locked file during copy (the antivirus case): the REAL generated bat, run against an
+  exclusively locked file - robocopy retries 5x2 s, fails with errorlevel 8, the bat prints
+  the failed message and exits 1, the locked file is untouched and the chain never reaches
+  Update RoyalRipper.bat; release the lock, run again -> the copy completes and the chain
+  reaches the update bat (the next attempt succeeds, robocopy being re-runnable).
+
+The install script's wait loop and its pid list (including the frozen exe's parent) moved
+into `_install_script(src, version, pids)` so the tests can run the REAL bat with an empty
+pid list; `prepare_app_update` passes the real pids. No behaviour change.
+
+Suite 887 -> 900 with the phase's 13 pins. Gates: 900 tests OK on 3.14.6
+(255.3 s - the first 3.14 run failed one timing-sensitive save-pacing test
+under ambient load; it passes in isolation and on the full rerun) and
+3.12.10 (255.4 s); pyflakes clean both Pythons; kwarg sweep OK: 66; GUI
+smoke `== all good`.

@@ -4124,3 +4124,73 @@ change with before/after numbers, 3 runs each, median, skip under 10%.
   logs\p8_gate312.log; sandbox + measurement scripts:
   C:\Users\oopsc\AppData\Local\Temp\opencode\p8\ (profile_build.py,
   memory_100k.py).
+
+## Phase 8 follow-up - the dark title bar at startup, verified (2026-12-18)
+
+The owner asked for proof that dropping set_titlebar_dark's startup
+update_idletasks flush didn't lose the dark title bar. Verified on this PC
+(Windows 11, build 26300): a fresh sandbox seeded dark=true through the app's
+own settings machinery (ripper.paths load_settings + _save_json), the real
+app launched (pythonw), its window enumerated by pid and screenshotted. The
+title-bar strip samples RGB(24,24,24) - dark chrome - with the new
+viewable-guard code, and RGB(32,32,36) with the old unconditional-flush
+code, both clearly dark; a light-mode control proves the sampler tells the
+difference (client band 225 = light where the dark runs read ~48).
+DwmGetWindowAttribute (DWMWA_USE_IMMERSIVE_DARK_MODE, attrs 20 and 19) reads
+back 0 in EVERY configuration - old flush, new guard, light mode - so the
+cross-process readback is not a usable oracle on this build; the pixels are.
+No restore needed, and none expected: the attribute is still set at
+construction time (only the layout flush moved), and update_idletasks cannot
+affect the DWM attribute. Scripts:
+C:\Users\oopsc\AppData\Local\Temp\opencode\p8\darkcheck.py (tagged runs
+new/old/light; SEED_DARK env selects the mode) and dark_titlebar_*.png
+beside it.
+
+## Phase 9 - Update path robustness (2026-12-18, commit XXXXXXX)
+
+Plan L97-102: kill the real 1.4.1 updater at every step, and the install
+must be fully old or fully new, still start, and the next attempt must
+succeed.
+
+- Method: tests/suite_phase9.py - the network faked (a release-shaped zip
+  written locally), the generated install-update.bat run FOR REAL (robocopy
+  ships with Windows) against a fake install folder whose Update
+  RoyalRipper.bat is a sentinel-writing stub; the locked-file case holds an
+  exclusive CreateFileW lock while robocopy runs its 5x2 s retries.
+- Three fixes, failing-first: (1) a leftover staging folder (the failed
+  copy's console parked there, or a read-only file inside) made
+  prepare_app_update raise FileExistsError on the NEXT attempt - the update
+  path was one bad update away from not updating at all; fixed with
+  makedirs(exist_ok=True). (2) A power cut mid-robocopy left a mixed
+  install, and once the new royalripper.py had landed, check_app_update
+  offered nothing ever again (local == remote) - fixed with a pending marker
+  (bin/.update-pending.json) written at prepare time and resolved at the
+  next start by finish_pending_update, wired in window.py beside the staging
+  sweep: finished -> marker and staging go with one plain line; interrupted
+  -> the marker stays so the same update is offered again, one plain line;
+  stale -> tidied silently. (3) Update RoyalRipper.bat deleted the exe
+  before rebuilding it - a failed build left NO exe and the bat's own
+  if-exist gate meant no later run would rebuild; the delete line is gone
+  (build_exe overwrites the old exe itself).
+- Held the line, pinned: kill mid-download / after unzip / mid script-write
+  (install untouched, next attempt clean), truncated zip, SHA mismatch, the
+  disk-full/:failed branch words, and the locked file (real bat, real
+  robocopy: rc 1, plain-words message, old file intact, the update bat never
+  starts; unlock and rerun -> the copy completes and the chain reaches the
+  update bat).
+- The install script text moved into _install_script(src, version, pids) so
+  tests run the real bat with no wait loop; prepare passes the real pids
+  (plus the frozen exe's parent). No behaviour change.
+- The wiring test builds the real App (Phase 7's harness) and proves the
+  marker is resolved at startup and an interrupted marker survives it.
+- Lesson: robocopy copies bytes as they are - a test fixture written in text
+  mode ("w") carries CRLF, so byte-exact assertions must write fixtures in
+  binary; and rmtree(ignore_errors=True) + makedirs() without exist_ok is a
+  trap that only fires when a previous attempt already failed, i.e. exactly
+  when it matters.
+- Gates: 900 tests OK on 3.14.6 (255.3 s; the first 3.14 run dropped one
+  timing-sensitive save-pacing test under ambient load - passes in isolation
+  and on the full rerun - and 3.12.10 was green at 255.4 s), pyflakes clean
+  both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
+  f5ebd4bf4; docs and the plan marker after. Gate logs: logs\p9_gate314.log
+  (first run), logs\p9_gate314b.log (rerun), logs\p9_gate312.log.
