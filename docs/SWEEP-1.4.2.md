@@ -615,7 +615,8 @@ rules in miniature, offset decided by the UTC instant, CRT-style standard-time
 resolution for ambiguous and skipped hours) is patched in as the queue's `time`
 module, so the arming tests don't depend on the machine's zone at all; the
 countdown tests drive `_FakeRoot` timers directly; the watchdog tests run the real
-watchdog thread against a controllable fake clock and a short python child.
+watchdog thread against a controllable fake clock and a short python child
+(15 tests after the owner's sleep follow-up, ~2 s).
 
 **One production bug came out of it, failing-first** (`_watch_progress` in
 queue.py): the growth sampler's recency floor was `item["started"] - 5` on the
@@ -668,5 +669,31 @@ Everything else passed as-is - the pins are characterisation proof:
   conversion, so a site's UTC instant and the viewer's clock never disagree
   about what day it is.)
 
-Gates: 869 tests OK on 3.14.6 (238.4 s) and 3.12.10 (238.1 s); pyflakes clean both
-Pythons; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
+**Owner follow-up (same day, commit 5973c475c): a sleep or hibernate must never count
+as a hang.**
+The first cut of the watchdog would kill a healthy row that "went quiet" only
+because the PC slept through its whole window. Now the watchdog watches its own
+pulse: a gap between two of its own ticks far longer than the tick interval
+(`WATCHDOG_SLEEP = 120` seconds - the tick itself is 5) is the PC having slept,
+not a tool hanging. The loop that notices resets EVERY running row's no-progress
+clock to "now" and logs one plain line - "The PC was asleep - downloads carry
+on." - exactly once no matter how many rows were running (the shared tick stamp
+makes the first loop to notice the waker and silences the rest; a fresh row
+re-anchors the stamp, so a long quiet spell between runs can't be misread as a
+sleep). A wall-clock step on its own - no tick gap - still resets and kills
+nothing, and the row is killed only if it then shows no progress for the FULL
+limit after waking. The 60-second countdown already extends through a sleep
+(its ticks are counted, not wall-clock - kept as was), and the watch-list hourly
+timer carries on across a sleep the same way (a missed `after` fires once on
+resume; the week-offline catch-up test pins exactly that), so neither needed a
+change - only the pins that say so. Test changes: the Phase 6 sleep test was
+rewritten to the owner's contract (survive the sleep, one wake line, then die
+only after a full silent window post-wake - the fake clock "flows" after the
+wake, the way a real monotonic does, since a standing-still fake clock makes
+every later jump look like another sleep); a new two-row test pins the
+app-wide reset and the once-only line; the short-sleep and backwards-step tests
+now also assert no wake line was logged.
+
+Gates after the follow-up: 870 tests OK on 3.14.6 (243.6 s) and 3.12.10 (238.5 s);
+pyflakes clean both Pythons; kwarg sweep OK: 66 module functions; GUI smoke
+`== all good`.

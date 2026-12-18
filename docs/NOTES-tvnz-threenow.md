@@ -3972,7 +3972,28 @@ Commits: code+tests, then docs, then the plan DONE marker (hashes below).
   627e2d06b / 594f33d03), then this phase. Phase 7 (scale and
   responsiveness) is next per the plan - one phase per session, so it starts
   in the NEXT session.
-- Gates: 869 tests OK on 3.14.6 (238.4 s) and 3.12.10 (238.1 s), pyflakes
-  clean both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
-  62d2ce889; this note and the SWEEP section in the next; then the plan DONE
-  marker.
+- Gates after the follow-up: 870 tests OK on 3.14.6 (243.6 s) and 3.12.10
+  (238.5 s), pyflakes clean both, kwarg sweep OK: 66, GUI smoke == all good.
+- **Owner follow-up (same day): a PC sleep/hibernate must never count as a
+  hang.** The first cut would kill a healthy row that went quiet because the
+  PC slept through the row's whole window. Now the watchdog watches its own
+  pulse: a gap between two of its own ticks far longer than the tick interval
+  (WATCHDOG_SLEEP = 120 s; the tick is 5) is a sleep, not a hang. The loop
+  that notices resets EVERY running row's no-progress clock to "now" and logs
+  "The PC was asleep - downloads carry on." exactly once (shared tick stamp:
+  first loop to notice is the waker, parallel rows can't double-log; a fresh
+  row re-anchors the stamp so a long idle spell between runs can't be misread
+  as a sleep). A wall-clock step alone - no tick gap - still resets and kills
+  nothing, and a row dies only after a FULL silent window post-wake. The
+  countdown already extends (kept) and the watch-list timer carries on across
+  a sleep (a missed after fires once; the week-offline test pins it) - no
+  change needed there. Tests: the long-sleep test rewritten to the owner's
+  contract (survive + one wake line + die only after a full post-wake window;
+  the fake clock "flows" after the wake the way a real monotonic does - a
+  standing-still fake clock makes every later jump look like another sleep,
+  which is how the first version of this test failed); a new two-row test
+  pins the app-wide reset + once-only line; the short-sleep and
+  backwards-step tests now also assert no wake line. Harness lesson:
+  _watch_slept must be bound wherever _watch_start is (suite_phase5
+  _FakeToolCase, suite_phase6 _watch_app) or the watchdog thread dies on its
+  first tick and the hang tests time out waiting for a kill that never comes.
