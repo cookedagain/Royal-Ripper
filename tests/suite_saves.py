@@ -36,6 +36,23 @@ def _wait_for(test, cond, timeout=10.0, step=0.01):
     return False
 
 
+def _advance_until(test, saver, clock, done, timeout=10.0):
+    """Drive the fake clock until done(). The worker's window end is set when
+    it ENTERS the window, and under load that entry can land after the test's
+    own bookkeeping (a slow first write delays the drain's return) - so one
+    advance planned in advance can leave work behind a window a frozen clock
+    would never expire. Advancing repeatedly, one interval per step, expires
+    whichever window exists right now; time only moves forward, so no write
+    can be undone or reordered."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if done():
+            return True
+        clock.advance(saver.interval)
+        time.sleep(0.01)
+    return done()
+
+
 def _recorder(test, holder, attr, record):
     """Wrap a write fn so every call appends the calling thread's name."""
     real = getattr(holder, attr)
@@ -130,8 +147,8 @@ class QueueSaveAsyncTests(SaveSandbox):
                         "the first save must land at once, outside any window")
         for n in range(1, 6):
             ripper.jobs.save_queue_async([self._row(n)])   # all inside one window
-        clock.advance(0.3)                                 # the window runs out
-        self.assertTrue(_wait_for(self, lambda: saver.pending_empty()))
+        self.assertTrue(_advance_until(self, saver, clock, saver.pending_empty),
+                        "the coalesced batch must land once the clock is pulled past it")
         self.assertEqual(saver.writes, 2,
                          "five rapid submits must coalesce into one write")
         clock.advance(0.6)        # two more windows with nothing new
@@ -153,9 +170,15 @@ class QueueSaveAsyncTests(SaveSandbox):
         ripper.jobs.save_queue_async([self._row(1)])
         self.assertTrue(_wait_for(self, lambda: _os.path.exists(ripper.jobs.QUEUE_FILE)))
         ripper.jobs.save_queue_async([self._row(2)], final=True)
+        # On the fake clock the window is never advanced: a regression (the
+        # final save waiting behind it) could only land after 30 REAL seconds,
+        # so the poll's bound sits under that - a regression still fails, while
+        # a prompt write gets 25 s of scheduler slack. (The real-clock design
+        # lost an 8 s race once under load, and the 3.12 loaded runs showed
+        # even the prompt path needs more than 8 s under 32-way saturation.)
         self.assertTrue(_wait_for(
             self, lambda: _os.path.exists(ripper.jobs.QUEUE_FILE)
-            and "x2" in _read(ripper.jobs.QUEUE_FILE), timeout=8.0),
+            and "x2" in _read(ripper.jobs.QUEUE_FILE), timeout=25.0),
             "the final save must be written promptly, not after the window")
 
     def test_the_sync_save_is_unchanged(self):
@@ -206,8 +229,8 @@ class HistoryDebounceTests(SaveSandbox):
         for n in "bcde":
             ripper.library.add_history({"url": "https://iview.abc.net.au/%s" % n,
                                         "title": TITLE})   # all inside one window
-        clock.advance(0.3)
-        self.assertTrue(_wait_for(self, lambda: saver.pending_empty()))
+        self.assertTrue(_advance_until(self, saver, clock, saver.pending_empty),
+                        "the coalesced history batch must land")
         ripper.library.flush_history()
         self.assertTrue(_os.path.exists(ripper.library.HISTORY_FILE))
         lines = [json.loads(l) for l in _read(ripper.library.HISTORY_FILE).splitlines() if l]
@@ -274,10 +297,10 @@ class LogFileDebounceTests(SaveSandbox):
         self.assertTrue(_wait_for(self, lambda: _os.path.exists(path)),
                         "the first batch must land at once")
         ripper.gui.queue.QueueMixin._write_log_file(SimpleNamespace(log_started=True), ["b"])
-        clock.advance(2.5)   # the production window runs out: the second batch lands
-        self.assertTrue(_wait_for(self, lambda: _os.path.exists(path)
-                                  and _read(path).rstrip().endswith("b")),
-                        "both batches must land")
+        self.assertTrue(_advance_until(
+            self, saver, clock,
+            lambda: _os.path.exists(path) and _read(path).rstrip().endswith("b")),
+            "both batches must land")
         text = _read(path)
         self.assertEqual(text.count("===== "), 1)
         self.assertIn("a\nb\n", text)
