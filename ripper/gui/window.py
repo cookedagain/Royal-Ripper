@@ -161,8 +161,8 @@ class WindowMixin:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self._pump)
         root.after(300, self._check_tools)
-        shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # left over from an update that's now installed
         finish_pending_update(self.log)   # say whether the last update finished, and tidy its marker
+        shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # anything the resolver left behind
         root.after(30000, self._auto_app_check)
         root.after(45000, self._auto_keys_refresh)
         auto_assign_engines(self.log)

@@ -190,13 +190,31 @@ def _install_script(src, version, pids=()):
                _bat_path(os.path.join(BASE_DIR, "Update RoyalRipper.bat")), APP_NAME, APP_REPO_URL))
 
 
+def _staged_version():
+    """The VERSION literal in the staged tree's entry module (the same two
+    shapes prepare globs), or None when there is no readable one."""
+    unpacked = os.path.join(APP_UPDATE_DIR, "new")
+    for cand in [os.path.join(unpacked, "royalripper.py")] + \
+            glob.glob(os.path.join(unpacked, "*", "royalripper.py")):
+        if os.path.isfile(cand):
+            try:
+                with open(cand, encoding="utf-8") as f:
+                    m = re.search(r'^VERSION = "([\d.]+)"', f.read(), re.M)
+            except OSError:
+                return None
+            return m.group(1) if m else None
+    return None
+
+
 def finish_pending_update(log=print):
     """Resolve the marker prepare_app_update leaves, at the next start. If
     this version is the marker's target, the copy finished: marker and
     staging go, one plain line. If the install is older, the copy was cut
     short (a power cut mid-robocopy): the marker stays so the update is
     offered again, and one plain line says so. A marker older than this
-    install is stale and goes without a word."""
+    install is stale and goes without a word. An install updated FROM 1.4.1
+    leaves no marker at all (that prepare predates it): its staged tree
+    alone says the copy just finished when the staged VERSION is this one."""
     info = _load_json(PENDING_UPDATE_FILE, {}) or {}
     target = version_tuple(info.get("version") or "")
     if not target:
@@ -205,6 +223,11 @@ def finish_pending_update(log=print):
                 os.remove(PENDING_UPDATE_FILE)   # unreadable: don't nag about it forever
             except OSError:
                 pass
+            return
+        staged = _staged_version()
+        if staged and version_tuple(staged) == version_tuple(VERSION):
+            shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # the copy made it here whole
+            log("The update to v%s finished." % VERSION)
         return
     if version_tuple(VERSION) > target:
         try:

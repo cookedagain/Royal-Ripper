@@ -578,18 +578,22 @@ class WriteTrackerTests(unittest.TestCase):
     def test_the_tracker_records_writes_in_scope_and_restores_clean(self):
         saved = list(WRITE_TRACK)
         self.addCleanup(WRITE_TRACK.__setitem__, slice(None), saved)  # restore for the Zz guard
-        # a write inside the working folder is recorded
-        probe = os.path.join(BASE, "_tracker_probe.tmp")
+        # a write inside the working folder is recorded (pid-unique names: two
+        # suite legs can run in parallel on one checkout - a shared probe file
+        # let one leg's cleanup delete the other's file mid-test)
+        probe = os.path.join(BASE, "_tracker_probe_%d.tmp" % os.getpid())
+        rel = os.path.relpath(probe, BASE).replace(os.sep, "/")
         self.addCleanup(lambda: os.path.exists(probe) and os.remove(probe))
         with open(probe, "w", encoding="utf-8") as f:
             f.write("probe")
-        self.assertIn("_tracker_probe.tmp", WRITE_TRACK)
+        self.assertIn(rel, WRITE_TRACK)
         # a write inside tests/ is not recorded (tests may write there)
-        tprobe = os.path.join(BASE, "tests", "_tracker_probe_tests.tmp")
+        tprobe = os.path.join(BASE, "tests", "_tracker_probe_tests_%d.tmp" % os.getpid())
+        trel = os.path.relpath(tprobe, BASE).replace(os.sep, "/")
         self.addCleanup(lambda: os.path.exists(tprobe) and os.remove(tprobe))
         with open(tprobe, "w", encoding="utf-8") as f:
             f.write("probe")
-        self.assertNotIn("tests/_tracker_probe_tests.tmp", WRITE_TRACK)
+        self.assertNotIn(trel, WRITE_TRACK)
         # a write outside the working folder (temp) is not recorded
         with tempfile.NamedTemporaryFile("w", suffix=".tmp", delete=False) as f:
             outside = f.name
@@ -598,7 +602,7 @@ class WriteTrackerTests(unittest.TestCase):
         # a rename is recorded under its destination
         os.rename(probe, probe + ".2")
         self.addCleanup(lambda: os.path.exists(probe + ".2") and os.remove(probe + ".2"))
-        self.assertIn("_tracker_probe.tmp.2", WRITE_TRACK)
+        self.assertIn(rel + ".2", WRITE_TRACK)
 
 
 class ZzWorkingFolderUntouchedTests(unittest.TestCase):

@@ -365,7 +365,9 @@ class InstallScriptTests(unittest.TestCase):
 class PendingUpdateTests(unittest.TestCase):
     """finish_pending_update: the marker prepare_app_update leaves is
     resolved at the next start - finished updates are tidied with one plain
-    line, interrupted ones stay pending so the update is offered again."""
+    line, interrupted ones stay pending so the update is offered again.
+    A markerless staging (an install updated FROM 1.4.1, whose prepare
+    predates the marker) is resolved from the staged tree's own VERSION."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rr-p9-pend-")
@@ -397,6 +399,31 @@ class PendingUpdateTests(unittest.TestCase):
         self.assertFalse(os.path.isfile(self.pending), "the finished marker stayed")
         self.assertFalse(os.path.isdir(self.upd), "the staging wasn't tidied")
         self.assertEqual(notes, ["The update to v9.9.9 finished."])
+
+    def test_a_markerless_staging_that_matches_this_version_says_finished(self):
+        """An install updated FROM 1.4.1 has no marker (that prepare predates
+        it): the staged tree alone says the copy just finished - same plain
+        line, staging tidied."""
+        staged = os.path.join(self.upd, "new", "RoyalRipper")
+        os.makedirs(staged)
+        with open(os.path.join(staged, "royalripper.py"), "w", encoding="utf-8") as f:
+            f.write('VERSION = "1.4.1"\n')   # setUp's VERSION: this install IS the target
+        notes = []
+        ripper.update.finish_pending_update(notes.append)
+        self.assertEqual(notes, ["The update to v1.4.1 finished."])
+        self.assertFalse(os.path.isdir(self.upd), "the staging wasn't tidied")
+
+    def test_a_markerless_staging_from_another_version_says_nothing(self):
+        """A staged tree that doesn't match this install (a stale leftover)
+        is the sweep's job, not the resolver's: no line, no tidy."""
+        staged = os.path.join(self.upd, "new", "RoyalRipper")
+        os.makedirs(staged)
+        with open(os.path.join(staged, "royalripper.py"), "w", encoding="utf-8") as f:
+            f.write('VERSION = "9.9.9"\n')
+        notes = []
+        ripper.update.finish_pending_update(notes.append)
+        self.assertEqual(notes, [])
+        self.assertTrue(os.path.isdir(self.upd), "the resolver tidied a leftover it said nothing about")
 
     def test_an_interrupted_update_keeps_its_marker_and_says_it_will_offer_again(self):
         self._marker("9.9.9")
@@ -503,6 +530,77 @@ class WiringTests(unittest.TestCase):
                         "an interrupted update's marker was thrown away at startup")
 
 
+class MarkerlessWiringTests(unittest.TestCase):
+    """The real App on an install updated FROM 1.4.1: no pending marker, but
+    the staged tree is still there (that prepare predates the marker). The
+    resolver must run before the leftover sweep, see the staged VERSION
+    matches this install and give the copy the same plain line a markered
+    one gets - otherwise a rescued mixed install starts silently."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._bin_was = [(m, m.BIN_DIR) for m in _holders("BIN_DIR")]
+        for m, _v in cls._bin_was:
+            m.BIN_DIR = r"Z:\scratch rip\bin"     # the real tools, the smoke's way
+        mb, sd, cls.popped = _fake_dialogs()
+        cls.tmp = tempfile.mkdtemp(prefix="rr-p9-wire2-")
+        cls.pending = os.path.join(cls.tmp, ".update-pending.json")   # never written
+        cls.upd = os.path.join(cls.tmp, "app-update")
+        staged = os.path.join(cls.upd, "new", "RoyalRipper")
+        os.makedirs(staged)
+        with open(os.path.join(staged, "royalripper.py"), "w", encoding="utf-8") as f:
+            f.write('VERSION = "%s"\n' % rr.VERSION)   # the copy just finished: same version
+        real = ripper.gui.window.finish_pending_update   # the wiring under test
+        cls.seen = []
+
+        def spy(log):
+            real(lambda line: cls.seen.append(line))
+
+        cls._contexts = [mock.patch.object(m, "messagebox", mb) for m in _holders("messagebox")]
+        cls._contexts += [mock.patch.object(m, "simpledialog", sd) for m in _holders("simpledialog")]
+        cls._contexts += [
+            mock.patch.object(rr.App, "_size_soon", lambda self, iid: None),
+            mock.patch.object(rr.App, "_check_tools", lambda self: None),
+            mock.patch.object(rr.App, "_auto_app_check", lambda self: None),
+            mock.patch.object(rr.App, "_auto_keys_refresh", lambda self: None),
+        ]
+        cls._contexts += [mock.patch.object(o, a, cls.pending)
+                          for o, a in _patch_owners("PENDING_UPDATE_FILE")]
+        cls._contexts += [mock.patch.object(o, a, cls.upd)
+                          for o, a in _patch_owners("APP_UPDATE_DIR")]
+        cls._contexts.append(mock.patch.object(ripper.gui.window, "finish_pending_update", spy))
+        for c in cls._contexts:
+            c.start()
+        cls.root = tk.Tk()
+        cls.root.withdraw()                       # never a window on screen
+        cls.app = rr.App(cls.root)
+        for _ in range(4):
+            cls.root.update()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            ripper.saver.close_all()
+        except Exception:
+            pass
+        cls.app.stop_flag = True
+        cls.root.update()
+        for aid in cls.root.tk.call("after", "info"):
+            cls.root.after_cancel(aid)     # park the app's own timer chains (pump, clock)
+        cls.root.destroy()
+        for c in reversed(cls._contexts):
+            c.stop()
+        for m, v in cls._bin_was:
+            m.BIN_DIR = v
+        shutil.rmtree(cls.tmp, True)
+
+    def test_the_app_says_finished_for_a_markerless_copy(self):
+        self.assertEqual(self.seen, ["The update to v%s finished." % rr.VERSION],
+                         "the markerless copy never got its plain line")
+        self.assertFalse(os.path.isdir(self.upd),
+                         "the staged tree outlived the start that resolved it")
+
+
 class MixedInstallTests(unittest.TestCase):
     """A copy interrupted mid-robocopy leaves a half-new install, and the app
     must never crash on import from one. robocopy copies a folder's own files
@@ -602,6 +700,21 @@ class MixedInstallTests(unittest.TestCase):
         _write_tree_file(self.inst, "ripper/MANIFEST.txt", NEW_MANIFEST)
         self._start()
         self._assert_rescued()
+
+    def test_a_staging_without_a_marker_is_still_rescued(self):
+        """The first rescue-carrying release updates FROM 1.4.1, whose
+        prepare predates the pending marker: the staged tree alone says the
+        copy never finished. The launcher must still re-run the copy."""
+        os.remove(os.path.join(self.inst, "bin", ".update-pending.json"))
+        self._start()
+        text = self._sentinel()
+        self.assertTrue(text, "the app never started from the mixed install")
+        self.assertIn("paths=9.9.9", text,
+                      "the launcher skipped the rescue because the marker was missing")
+        self.assertFalse(os.path.isfile(os.path.join(self.inst, "bin", ".update-pending.json")),
+                         "the launcher invented a pending marker")
+        self.assertTrue(os.path.isdir(os.path.join(self.inst, "bin", ".app-update")),
+                        "the launcher tidied the staging (that's the app's job)")
 
     def test_a_normal_start_without_a_pending_update_is_untouched(self):
         """No marker, no staging: the launcher's rescue must not touch
