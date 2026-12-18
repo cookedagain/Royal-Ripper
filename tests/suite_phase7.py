@@ -1,19 +1,21 @@
 """Phase 7 (scale and responsiveness, plan L83-87): the UI-thread watchdog -
 the Tk main thread must answer within 200 ms while a 1,000-row queue is built,
-sorted and flushed, a 50,000-entry history is searched, sorted and scrolled,
+sorted and flushed, a 100,000-entry history is searched, sorted and scrolled,
 200 watched shows are listed over a year-sized archive, a 5,000-line log lands
 in the log box, 300 links are added at once and the plugin catalogue is
-filtered. Plus the growth bounds: a year of simulated use leaves the history
-under its stated cap and the daily logs pruned to the last month. The real App
-is constructed the smoke's way (withdrawn root, recorded dialogs, stubbed size
-probe) with the auto-checkers parked, so the watchdog measures the scenario
-itself and nothing else. No real network."""
+filtered. Plus the owner's growth calls: the daily logs pruned to the last 90
+days (never a log a problem report would include), and - history is never
+compacted, old history stays - a 100,000-entry history must still load at
+startup in under a second. The real App is constructed the smoke's way
+(withdrawn root, recorded dialogs, stubbed size probe) with the auto-checkers
+parked, so the watchdog measures the scenario itself and nothing else. No real
+network."""
 
 import builtins
+import json
 import shutil
 import time as time_mod
 import tkinter as tk
-from types import SimpleNamespace
 
 from tests._common import (UiWatch, _holders, _patch_owners, mock, os,
                            ripper, rr, tempfile, unittest)
@@ -32,44 +34,42 @@ def _fake_dialogs():
 
 
 class GrowthTests(unittest.TestCase):
-    """History and logs can't grow forever: a year of simulated use stays under
-    the stated sizes - the compaction cap and the log prune, not wishes."""
+    """The owner's growth calls: the daily logs are pruned to the last 90 days
+    (and never a log a problem report would include), and history is NOT
+    compacted - old history stays - so a 100,000-entry history must still load
+    at startup in under a second."""
 
-    def test_a_year_of_downloads_leaves_history_under_its_cap(self):
-        tmp = tempfile.mkdtemp(prefix="rr-p7-hist-")
+    def test_a_100000_entry_history_loads_at_startup_in_under_a_second(self):
+        """History isn't compacted (the owner's call - old history stays): the
+        price is the startup read, and that is the budget - 100,000 entries
+        must load in under a second, and the History tab must stay under the
+        200 ms watchdog (the ScaleTests scenario runs the tab at this size)."""
+        tmp = tempfile.mkdtemp(prefix="rr-p7-hist100k-")
         self.addCleanup(shutil.rmtree, tmp, True)
         hist = os.path.join(tmp, "history.jsonl")
+        with open(hist, "wb") as f:
+            for n in range(100000):
+                f.write((json.dumps(
+                    {"time": "2026-01-01 00:00", "title": "Show episode %05d" % n,
+                     "url": "https://www.abc.net.au/iview/ep%05d" % n,
+                     "site": "abc.net.au",
+                     "files": [os.path.join(tmp, "ep%05d.mp4" % n)]},
+                    ensure_ascii=False) + "\n").encode("utf-8"))
         for o, attr in _patch_owners("HISTORY_FILE"):
             p = mock.patch.object(o, attr, hist)
             p.start()
             self.addCleanup(p.stop)
-        del ripper.library._HIST_PENDING[:]   # nothing a previous test left behind
-        saver = SimpleNamespace(submit=lambda *a, **k: None)
-        p = mock.patch.object(ripper.library, "_history_saver", lambda: saver)
-        p.start()
-        self.addCleanup(p.stop)
-        for day in range(365):                # a heavy year: 40 downloads a day
-            for k in range(40):
-                n = day * 40 + k
-                ripper.library.add_history({
-                    "time": "2026-01-01 00:00", "title": "Show episode %05d" % n,
-                    "url": "https://www.abc.net.au/iview/ep%05d" % n,
-                    "site": "abc.net.au",
-                    "files": [os.path.join(tmp, "ep%05d.mp4" % n)]})
-            ripper.library._write_history_pending()  # the saver's write fn, driven directly
-        cap = ripper.library.HISTORY_CAP + ripper.library.HISTORY_SLACK + 45
-        with open(hist, "rb") as f:
-            lines = sum(1 for _ in f)
-        self.assertLessEqual(lines, cap,
-                             "a year of use grew the history past the stated cap (%d lines)" % lines)
-        self.assertLessEqual(os.path.getsize(hist), 5 * 1024 * 1024,
-                             "a year of use grew the history file past 5 MB")
+        del ripper.library._HIST_PENDING[:]        # nothing a previous test left behind
+        ripper.library._HIST_CACHE["key"] = None   # a cold read, the way a start-up is
+        t0 = time_mod.monotonic()
         entries = ripper.library.load_history()
-        self.assertLessEqual(len(entries), cap)
-        self.assertEqual(entries[-1].get("url"), "https://www.abc.net.au/iview/ep%05d" % (365 * 40 - 1),
-                         "the newest entry didn't survive the compaction")
+        took = time_mod.monotonic() - t0
+        self.assertEqual(len(entries), 100000)
+        self.assertLess(took, 1.0,
+                        "loading 100,000 history entries took %.2f s at startup" % took)
 
-    def test_a_year_of_daily_logs_is_pruned_to_the_last_month(self):
+    def test_a_year_of_daily_logs_is_pruned_to_the_last_90_days(self):
+        """The owner's Phase 0 decision: the daily logs are kept for 90 days."""
         tmp = tempfile.mkdtemp(prefix="rr-p7-logs-")
         self.addCleanup(shutil.rmtree, tmp, True)
         for o, attr in _patch_owners("LOG_DIR"):
@@ -79,14 +79,45 @@ class GrowthTests(unittest.TestCase):
         now = time_mod.time()
         for d in range(365):
             day = time_mod.strftime("%Y-%m-%d", time_mod.localtime(now - d * 86400))
-            with open(os.path.join(tmp, "royalripper-%s.txt" % day), "w", encoding="utf-8") as f:
+            path = os.path.join(tmp, "royalripper-%s.txt" % day)
+            with open(path, "w", encoding="utf-8") as f:
                 f.write("day %d\n" % d)
+            os.utime(path, (now - d * 86400, now - d * 86400))  # true ages, so
+            # the report floor's "3 newest by mtime" is deterministic: the
+            # three newest are today's neighbours, inside the keep window.
         ripper.gui.queue._prune_old_logs(now=now)
         left = os.listdir(tmp)
         self.assertLessEqual(len(left), ripper.gui.queue.LOG_KEEP_DAYS + 1,
-                             "the old daily logs weren't pruned to the last month: %s" % left[:5])
+                             "the old daily logs weren't pruned to the last 90 days: %s" % left[:5])
         self.assertIn("royalripper-%s.txt" % time_mod.strftime("%Y-%m-%d", time_mod.localtime(now)),
                       left, "today's log went with the old ones")
+        self.assertIn("royalripper-%s.txt" % time_mod.strftime(
+            "%Y-%m-%d", time_mod.localtime(now - 60 * 86400)),
+            left, "a 60-day-old log was pruned - the keep is 90 days, not 30")
+
+    def test_a_problem_reports_logs_are_never_pruned(self):
+        """The problem report zips the 3 newest daily logs by mtime
+        (checkup.make_problem_report): the prune must keep those even if the
+        keep window were set tighter than that."""
+        tmp = tempfile.mkdtemp(prefix="rr-p7-report-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for o, attr in _patch_owners("LOG_DIR"):
+            p = mock.patch.object(o, attr, tmp)
+            p.start()
+            self.addCleanup(p.stop)
+        now = time_mod.time()
+        for d in range(10):
+            day = time_mod.strftime("%Y-%m-%d", time_mod.localtime(now - d * 86400))
+            path = os.path.join(tmp, "royalripper-%s.txt" % day)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("day %d\n" % d)
+            os.utime(path, (now - d * 86400, now - d * 86400))  # mtimes like the real days
+        ripper.gui.queue._prune_old_logs(keep_days=0, now=now)
+        left = sorted(os.listdir(tmp))
+        self.assertEqual(left, sorted(
+            "royalripper-%s.txt" % time_mod.strftime("%Y-%m-%d", time_mod.localtime(now - d * 86400))
+            for d in range(3)),
+            "the problem report's 3 newest logs must survive any keep window: %s" % left)
 
     def test_the_log_write_prunes_once_a_session(self):
         tmp = tempfile.mkdtemp(prefix="rr-p7-logwrite-")
@@ -95,9 +126,13 @@ class GrowthTests(unittest.TestCase):
             p = mock.patch.object(o, attr, tmp)
             p.start()
             self.addCleanup(p.stop)
-        for stale in ("royalripper-2020-01-01.txt", "royalripper-2020-06-01.txt"):
-            with open(os.path.join(tmp, stale), "w", encoding="utf-8") as f:
-                f.write("old\n")
+        now = time_mod.time()
+        for d in range(1, 7):    # six stale logs; d = 1 is the newest of them
+            path = os.path.join(tmp, "royalripper-2020-01-%02d.txt" % (10 + d))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("old %d\n" % d)
+            m = now - (500 + d) * 86400.0
+            os.utime(path, (m, m))
         p = mock.patch.object(ripper.gui.queue, "_LOGS_PRUNED", False)
         p.start()
         self.addCleanup(p.stop)
@@ -107,8 +142,10 @@ class GrowthTests(unittest.TestCase):
         ripper.gui.queue._append_log_lines()
         self.assertTrue(ripper.gui.queue._LOGS_PRUNED,
                         "the first log write of a session didn't prune")
-        self.assertEqual([n for n in os.listdir(tmp) if n.startswith("royalripper-2020")], [],
-                         "the old logs survived a session start")
+        left = sorted(n for n in os.listdir(tmp) if n.startswith("royalripper-2020"))
+        self.assertEqual(left, ["royalripper-2020-01-11.txt", "royalripper-2020-01-12.txt"],
+                         "the prune must keep the 2 newest stale logs (the report's "
+                         "3rd slot is today's own log) and drop the rest: %s" % left)
         with open(os.path.join(tmp, "royalripper-%s.txt" % time_mod.strftime("%Y-%m-%d")),
                   encoding="utf-8") as f:
             self.assertIn("a test block", f.read())
@@ -178,15 +215,15 @@ class ScaleTests(unittest.TestCase):
             self.ui.run(lambda: app._flush({}, rows), "flush 400 row updates")
         self.assertEqual(len(app.items), 1000)
 
-    def test_a_history_of_50000_entries_stays_responsive(self):
+    def test_a_history_of_100000_entries_stays_responsive(self):
         app = self.app
         app.history = [{"time": "2026-01-01 00:00", "title": "Show episode %05d" % n,
                         "site": "abc.net.au",
                         "url": "https://www.abc.net.au/iview/ep%05d" % n,
                         "files": [os.path.join(tempfile.gettempdir(), "rr-p7", "ep%05d.mp4" % n)]}
-                       for n in range(50000)]
+                       for n in range(100000)]
         with self.ui:
-            self.ui.run(app._fill_history, "fill the history tab from 50,000 entries")
+            self.ui.run(app._fill_history, "fill the history tab from 100,000 entries")
             for term in ("episode 000", "abc.net.au", "zzz nothing matches"):
                 self.ui.run(lambda t=term: app.h_term.set(t), "search history for %r" % term)
             self.ui.run(lambda: app.h_term.set(""), "clear the history search")
@@ -195,7 +232,7 @@ class ScaleTests(unittest.TestCase):
             self.ui.run(lambda: app.h_tree.yview_moveto(0.5), "scroll the history")
         self.assertEqual(len(app.h_tree.get_children()), 2000,
                          "the history display cap didn't hold")
-        self.assertEqual(app.h_count.get(), "50000 download(s)")
+        self.assertEqual(app.h_count.get(), "100000 download(s)")
 
     def test_200_watched_shows_stay_responsive(self):
         app = self.app

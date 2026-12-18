@@ -50,8 +50,12 @@ from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_
 _LOG_SAVER = None
 _LOG_LOCK = threading.Lock()
 _LOG_PENDING = []    # log blocks waiting for the saver's next append
-LOG_KEEP_DAYS = 30   # daily log files older than this are pruned, once a session
+LOG_KEEP_DAYS = 90   # daily logs older than this are pruned, once a session
+                     # (the owner's Phase 0 decision: 90 days, not 30)
+REPORT_LOGS = 3      # a problem report zips the 3 newest daily logs
+                     # (checkup.make_problem_report) - the prune never takes one
 _LOGS_PRUNED = False  # this session already pruned the old daily logs
+_LOG_NAME = re.compile(r"^royalripper-(\d{4}-\d{2}-\d{2})\.txt$")
 
 
 def _log_saver():
@@ -92,23 +96,35 @@ def _append_log_lines(_poke=None):
 
 def _prune_old_logs(keep_days=None, now=None):
     """The daily log files would pile up forever: delete the ones older than
-    LOG_KEEP_DAYS days. Runs on the log saver's thread once a session; today's
-    file always stays, and anything that isn't a dated royalripper log is left
-    alone. |now| is injectable so tests don't wait a month."""
+    LOG_KEEP_DAYS days (the owner's decision: 90). Runs on the log saver's
+    thread once a session; anything that isn't a dated royalripper log is left
+    alone, and the REPORT_LOGS newest dated logs always stay - they are the
+    ones a problem report zips (checkup.make_problem_report takes the 3 newest
+    by mtime), so a report can never lose its logs to the prune. |keep_days|
+    and |now| are injectable so tests don't wait a month."""
     keep = LOG_KEEP_DAYS if keep_days is None else keep_days
     now = time.time() if now is None else now
     cut = time.strftime("%Y-%m-%d", time.localtime(now - max(0, keep) * 86400))
     try:
-        names = os.listdir(LOG_DIR)
+        names = [n for n in os.listdir(LOG_DIR) if _LOG_NAME.match(n)]
     except OSError:
         return
+
+    def newest_last(name):
+        try:
+            return (os.path.getmtime(os.path.join(LOG_DIR, name)), name)
+        except OSError:
+            return (0.0, name)
+
+    keep_names = set(sorted(names, key=newest_last)[-REPORT_LOGS:])
     for name in names:
-        m = re.match(r"^royalripper-(\d{4}-\d{2}-\d{2})\.txt$", name)
-        if m and m.group(1) < cut:
-            try:
-                os.remove(os.path.join(LOG_DIR, name))
-            except OSError:
-                pass  # best effort - whatever survived goes next session
+        m = _LOG_NAME.match(name)
+        if name in keep_names or not (m and m.group(1) < cut):
+            continue
+        try:
+            os.remove(os.path.join(LOG_DIR, name))
+        except OSError:
+            pass  # best effort - whatever survived goes next session
 
 # The ways yt-dlp says it couldn't read the browser's cookies (the same family
 # ripper.logs maps to plain words) - these are worth one private-copy retry for Firefox.
