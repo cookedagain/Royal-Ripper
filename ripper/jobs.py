@@ -428,7 +428,7 @@ def _audio_langs(path):
     return out
 
 
-def mux_pack(ffmpeg, media, subs, out, meta):
+def mux_pack(ffmpeg, media, subs, out, meta, on_start=None):
     """Mux like the Rip Pack: video + audio (each track keeping its own language,
     English where the source doesn't say), subtitles tagged and titled, forced
     subtitles flagged forced, none switched on by default. Streams are copied, never re-encoded.
@@ -464,12 +464,11 @@ def mux_pack(ffmpeg, media, subs, out, meta):
     if mp4:
         a += ["-movflags", "+faststart"]
     a.append(tmp)
-    p = subprocess.run(a, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       creationflags=NO_WINDOW)
-    if p.returncode != 0 or not os.path.isfile(tmp):
+    code, so, se = run_row_tool(a, on_start=on_start)
+    if code != 0 or not os.path.isfile(tmp):
         if os.path.exists(tmp):
             os.remove(tmp)
-        raise RuntimeError("ffmpeg couldn't mux the file: " + (p.stderr.strip().splitlines() or ["?"])[-1])
+        raise RuntimeError("ffmpeg couldn't mux the file: " + (se.strip().splitlines() or ["?"])[-1])
     _replace_when_free(tmp, out)
 
 
@@ -489,6 +488,23 @@ def run_capture(args, log, set_proc):
     code = p.wait()
     t.join(5)
     return code, out
+
+
+def run_row_tool(args, on_start=None):
+    """Run one of the row's own tools (a mux or an encode) with its output captured.
+    The process is handed to on_start the moment it exists - the queue registers it,
+    so Stop, Pause and the hang watchdog can end it - and the tool's TIMING is the
+    row watchdog's business (file growth with a long stall limit): a fixed timeout
+    here would kill a legitimate long encode or a slow-disk mux.
+    -> (returncode, stdout, stderr)."""
+    p = popen(args, stderr=subprocess.PIPE)
+    if on_start:
+        try:
+            on_start(p)
+        except Exception:
+            pass
+    out, err = p.communicate()
+    return p.returncode, out or "", err or ""
 
 
 # ------------------------------------------------------------ size before downloading (1.4.1 task 10)
@@ -1233,7 +1249,7 @@ def _mkv_tags(meta):
     return '<?xml version="1.0" encoding="UTF-8"?>\n<Tags>%s</Tags>\n' % "".join(blocks) if blocks else None
 
 
-def mux_mkvmerge(mkvmerge, media, subs, out, meta):
+def mux_mkvmerge(mkvmerge, media, subs, out, meta, on_start=None):
     """The Rip Pack's mkvmerge mux: video (und) + English audio, subtitles tagged and titled,
     forced ones flagged forced, none on by default, HD video tagged BT.709. Raises RuntimeError."""
     tmp = out[:-4] + ".mrtmp.mkv"
@@ -1272,15 +1288,14 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta):
               "--track-name", "0:%s" % (("Forced " if forced else "") + name),
               "--default-track-flag", "0:no", "--forced-display-flag", "0:%s" % ("yes" if forced else "no"), f]
     try:
-        r = subprocess.run(a, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           creationflags=NO_WINDOW)
+        code, so, se = run_row_tool(a, on_start=on_start)
     finally:
         if tag_file and os.path.exists(tag_file):
             os.remove(tag_file)
-    if r.returncode not in (0, 1) or not os.path.isfile(tmp):  # 1 = finished with warnings
+    if code not in (0, 1) or not os.path.isfile(tmp):  # 1 = finished with warnings
         if os.path.exists(tmp):
             os.remove(tmp)
-        err = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("Error")] or ["exit %d" % r.returncode]
+        err = [l for l in (so + se).splitlines() if l.startswith("Error")] or ["exit %d" % code]
         raise RuntimeError("mkvmerge couldn't mux the file: " + err[-1])
     _replace_when_free(tmp, out)
 
@@ -1893,9 +1908,13 @@ def record_live(url, seconds, out, o, on_progress, set_proc, log, stopped=lambda
         if stopped():
             raise RuntimeError("stopped")
         raise RuntimeError(tail[-1] if tail else "nothing was recorded")
-    r = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i", ts, "-map", "0",
-                        "-c", "copy", out], capture_output=True, text=True, creationflags=NO_WINDOW)
-    if r.returncode == 0 and os.path.isfile(out):
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i", ts, "-map", "0",
+                            "-c", "copy", out], capture_output=True, text=True, timeout=1800,
+                           creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        r = None  # a hung tidy must not kill the recording - the .ts is kept below
+    if r and r.returncode == 0 and os.path.isfile(out):
         os.remove(ts)
         return out
     log("Couldn't tidy the recording into MKV, kept it as .ts")

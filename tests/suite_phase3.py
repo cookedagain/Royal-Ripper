@@ -302,7 +302,8 @@ class SaveFolderPause(unittest.TestCase):
             _save_serial=serial, _save_serial_path="")
         for name in ("_next", "_save_folder_problem", "_pause_for_save_folder",
                      "_record_save_volume", "_apply_pause", "_arm_auto_retry",
-                     "_worker_loop", "_bump"):
+                     "_worker_loop", "_bump",
+                     "_watch_start", "_watch_stage", "_watch_stop", "_watch_progress"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
         return app, posted, logged, dialogs, notes
 
@@ -419,6 +420,7 @@ class GoneFolderRowFlow(unittest.TestCase):
         app._run_ytdlp = rr.App._run_ytdlp.__get__(app, rr.App)
         app._run_ytdlp_once = rr.App._run_ytdlp_once.__get__(app, rr.App)
         app._set_proc = rr.App._set_proc.__get__(app, rr.App)
+        app._watch_stage = rr.App._watch_stage.__get__(app, rr.App)
         app._save_folder_problem = rr.App._save_folder_problem.__get__(app, rr.App)
         app._pause_for_save_folder = rr.App._pause_for_save_folder.__get__(app, rr.App)
         app.ui = rr.App.ui.__get__(app)
@@ -456,6 +458,8 @@ class GoneFolderRowFlow(unittest.TestCase):
         app = SimpleNamespace(stop_flag=False, q=SimpleNamespace(put=lambda *a: None),
                               log=logged.append, item_lines=[])
         app._recipe_finish = rr.App._recipe_finish.__get__(app, rr.App)
+        app._set_proc = rr.App._set_proc.__get__(app, rr.App)
+        app._watch_stage = rr.App._watch_stage.__get__(app, rr.App)
         app._save_folder_problem = rr.App._save_folder_problem.__get__(app, rr.App)
         app._pause_for_save_folder = rr.App._pause_for_save_folder.__get__(app, rr.App)
         app.ui = lambda fn: fn()

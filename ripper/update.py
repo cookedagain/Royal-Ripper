@@ -252,13 +252,13 @@ def headless_update(full=False, log=print):
             log("Updating yt-dlp (%s) ..." % ("nightly" if ripper.paths.USE_NIGHTLY else "stable"))
             cmd = [exe, "--update-to", "nightly" if ripper.paths.USE_NIGHTLY else "stable"]
             r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               creationflags=NO_WINDOW)
+                               timeout=600, creationflags=NO_WINDOW)
             text = (r.stdout + r.stderr).strip()
             if r.returncode != 0 and "CERTIFICATE_VERIFY_FAILED" in text and not ripper.net.USE_SYSTEM_CERTS:
                 log("Security check blocked (antivirus HTTPS scanning?) - retrying with Windows' certificate checks ...")
                 ripper.net.set_use_system_certs(True)
                 r = subprocess.run(cmd + tls_args(), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   creationflags=NO_WINDOW)
+                                   timeout=600, creationflags=NO_WINDOW)
                 text = (r.stdout + r.stderr).strip()
             for line in text.splitlines()[-3:]:
                 log("  " + line)

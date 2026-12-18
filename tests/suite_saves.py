@@ -114,13 +114,20 @@ class QueueSaveAsyncTests(SaveSandbox):
 
     def test_a_final_save_skips_the_pacing_window(self):
         saver = ripper.jobs._queue_saver()
-        saver.interval = 5.0  # a long window the final save must not wait behind
+        self.addCleanup(setattr, saver, "interval", saver.interval)
+        # A long window the final save must not wait behind. The wait's bound and the
+        # window are sized together: a regression (waiting behind the window) only
+        # shows up after a full interval, while a prompt write needs slack for
+        # machine load - the 3.0 s bound lost that race under load (2026-12-17's
+        # one-off full-suite failure). Prompt < 8 s vs windowed > 30 s keeps the
+        # teeth and swallows the load.
+        saver.interval = 30.0
         ripper.jobs.save_queue_async([self._row(1)])
         self.assertTrue(_wait_for(self, lambda: _os.path.exists(ripper.jobs.QUEUE_FILE)))
         ripper.jobs.save_queue_async([self._row(2)], final=True)
         self.assertTrue(_wait_for(
             self, lambda: _os.path.exists(ripper.jobs.QUEUE_FILE)
-            and "x2" in _read(ripper.jobs.QUEUE_FILE), timeout=3.0),
+            and "x2" in _read(ripper.jobs.QUEUE_FILE), timeout=8.0),
             "the final save must be written promptly, not after the window")
 
     def test_the_sync_save_is_unchanged(self):

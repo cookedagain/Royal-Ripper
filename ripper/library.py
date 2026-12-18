@@ -215,7 +215,7 @@ def save_thumbnail(url, dest, log=lambda t: None):
             if not ffmpeg:
                 raise RuntimeError("needs ffmpeg to convert it")
             subprocess.run([ffmpeg, "-y", "-v", "error", "-i", tmp, "-frames:v", "1", "-q:v", "2", dest],
-                           capture_output=True, creationflags=NO_WINDOW)
+                           capture_output=True, timeout=120, creationflags=NO_WINDOW)
             if not os.path.isfile(dest):
                 raise RuntimeError("couldn't convert it to JPEG")
         return dest

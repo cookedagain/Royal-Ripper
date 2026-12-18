@@ -1443,21 +1443,25 @@ class TrackLanguagesTests(unittest.TestCase):
                                       {"codec_type": "audio", "tags": {"language": "und"}}]),
                   extra: self._probe([{"codec_type": "audio", "tags": {"language": "en"}}])}
         calls = []
-        real_run, real_tool = rr.subprocess.run, ripper.jobs.tool_path
+        real_run, real_tool, real_popen = rr.subprocess.run, ripper.jobs.tool_path, ripper.jobs.popen
 
         def fake_run(a, **k):
-            calls.append(list(a))
             if a[0] == "ffprobe":
                 return self._Res(stdout=probes.get(a[-1], "{}"))
-            open(a[-1], "wb").close()  # the mux "succeeds"
-            return self._Res()
+            raise AssertionError("only ffprobe may run here")
 
-        rr.subprocess.run, ripper.jobs.tool_path = fake_run, (
-            lambda name: "ffprobe" if name == "ffprobe" else None)
+        def fake_popen(a, **k):
+            calls.append(list(a))
+            open(a[-1], "wb").close()  # the mux "succeeds"
+            return SimpleNamespace(args=list(a), returncode=0,
+                                   communicate=lambda: ("", ""), poll=lambda: 0)
+
+        rr.subprocess.run, ripper.jobs.tool_path, ripper.jobs.popen = fake_run, (
+            lambda name: "ffprobe" if name == "ffprobe" else None), fake_popen
         try:
             ripper.jobs.mux_pack("ffmpeg", [video, extra], [], out, {})
         finally:
-            rr.subprocess.run, ripper.jobs.tool_path = real_run, real_tool
+            rr.subprocess.run, ripper.jobs.tool_path, ripper.jobs.popen = real_run, real_tool, real_popen
         mux = calls[-1]
         self.assertEqual(mux[mux.index("-metadata:s:a:0") + 1], "language=mi")
         self.assertEqual(mux[mux.index("-metadata:s:a:1") + 1], "language=eng")  # und falls back
@@ -1469,18 +1473,19 @@ class TrackLanguagesTests(unittest.TestCase):
         video = os.path.join(d, "video.mp4"); open(video, "wb").close()
         out = os.path.join(d, "final.mp4")
         calls = []
-        real_run, real_tool = rr.subprocess.run, ripper.jobs.tool_path
+        real_tool, real_popen = ripper.jobs.tool_path, ripper.jobs.popen
 
-        def fake_run(a, **k):
+        def fake_popen(a, **k):
             calls.append(list(a))
             open(a[-1], "wb").close()
-            return self._Res()
+            return SimpleNamespace(args=list(a), returncode=0,
+                                   communicate=lambda: ("", ""), poll=lambda: 0)
 
-        rr.subprocess.run, ripper.jobs.tool_path = fake_run, (lambda name: None)
+        ripper.jobs.tool_path, ripper.jobs.popen = (lambda name: None), fake_popen
         try:
             ripper.jobs.mux_pack("ffmpeg", [video], [], out, {})
         finally:
-            rr.subprocess.run, ripper.jobs.tool_path = real_run, real_tool
+            ripper.jobs.tool_path, ripper.jobs.popen = real_tool, real_popen
         mux = calls[-1]
         i = mux.index("-metadata:s:a")
         self.assertEqual(mux[i + 1], "language=eng")  # the old blanket stamp, kept as fallback
@@ -1489,7 +1494,8 @@ class TrackLanguagesTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         media = os.path.join(d, "video.mp4"); open(media, "wb").close()
         out = os.path.join(d, "final.mkv")
-        real_run, real_tracks, real_tool = rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path
+        real_run, real_tracks, real_tool, real_popen = (
+            rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path, ripper.jobs.popen)
         ripper.jobs._mkv_tracks = lambda m, f: [{"id": 0, "type": "video"},
                                        {"id": 1, "type": "audio"},
                                        {"id": 2, "type": "audio"}]
@@ -1498,18 +1504,22 @@ class TrackLanguagesTests(unittest.TestCase):
 
         def fake_run(a, **k):
             calls.append(list(a))
-            if a[0] == "ffprobe":
-                return self._Res(stdout=self._probe([
-                    {"codec_type": "audio", "tags": {"language": "mi"}},
-                    {"codec_type": "audio"}]))
-            open(a[a.index("-o") + 1], "wb").close()  # mkvmerge "succeeds"
-            return self._Res()
+            return self._Res(stdout=self._probe([
+                {"codec_type": "audio", "tags": {"language": "mi"}},
+                {"codec_type": "audio"}]))
 
-        rr.subprocess.run = fake_run
+        def fake_popen(a, **k):
+            calls.append(list(a))
+            open(a[a.index("-o") + 1], "wb").close()  # mkvmerge "succeeds"
+            return SimpleNamespace(args=list(a), returncode=0,
+                                   communicate=lambda: ("", ""), poll=lambda: 0)
+
+        rr.subprocess.run, ripper.jobs.popen = fake_run, fake_popen
         try:
             ripper.jobs.mux_mkvmerge("mkvmerge", [media], [], out, {})
         finally:
-            rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path = real_run, real_tracks, real_tool
+            rr.subprocess.run, ripper.jobs._mkv_tracks, ripper.jobs.tool_path, ripper.jobs.popen = (
+                real_run, real_tracks, real_tool, real_popen)
         langs = [calls[-1][i + 1] for i, x in enumerate(calls[-1]) if x == "--language"]
         self.assertEqual(langs, ["0:und", "1:mi", "2:en"])
 
@@ -2729,7 +2739,7 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             log=lambda t: calls.append(("log", t)),
             _capture=capture, _run_ytdlp=fake_ytdlp)
         for name in ("_run_recipe", "_recipe_prepare", "_recipe_run",
-                     "_recipe_verify", "_recipe_finish",
+                     "_recipe_verify", "_recipe_finish", "_watch_stage", "_set_proc",
                      "_journal_note", "_journal_phase",
                      "_clear_work_video", "_only_new", "_below_minimum",
                      "_site_changed_resolve", "_save_folder_problem",
@@ -2739,7 +2749,7 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
                 (ripper.gui.queue, "recipe_for", lambda url: ("example.com", {"name": "FakeRecipe"})),
                 (ripper.gui.queue, "tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
                 (ripper.gui.queue, "video_height", lambda path: 1080),
-                (ripper.gui.queue, "mux_pack", lambda ff, tracks, subs, out, meta: (
+                (ripper.gui.queue, "mux_pack", lambda ff, tracks, subs, out, meta, on_start=None: (
                     calls.append(("mux", [os.path.basename(t) for t in tracks],
                                   list(subs), out, dict(meta))),
                     open(out, "wb").close())[1]),
@@ -2881,7 +2891,7 @@ class QueueControlTests(unittest.TestCase):
                   "_move_selected", "_download_next", "_pause_selected", "_resume_selected",
                   "_apply_pause", "_paused_result", "_partial_stems", "_retry_selected",
                   "_retry_one", "remove_selected", "_pause_state", "_stop_live_clicked",
-                  "_encode_item", "stop_live", "_set_proc"):
+                  "_encode_item", "_watch_stage", "stop_live", "_set_proc"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 
@@ -3179,7 +3189,7 @@ class CookieFallbackTests(unittest.TestCase):
                               q=SimpleNamespace(put=lambda *a: None))
         app.log = lambda t: (logs.append(t), lines.append(t))
         app.item_lines = lines
-        for m in ("_run_ytdlp", "_run_ytdlp_once", "_set_proc"):
+        for m in ("_run_ytdlp", "_run_ytdlp_once", "_set_proc", "_watch_stage"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app
 

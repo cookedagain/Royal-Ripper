@@ -92,6 +92,23 @@ COOKIE_READ = re.compile(r"could not find .*cookies|failed to decrypt with dpapi
 # window (with a big Cancel button) before the Windows command runs.
 WHEN_DONE_SECONDS = 60
 
+# The hang watchdog: a download tool that prints nothing new AND grows no file for
+# WATCHDOG_DOWN seconds is hung - its process tree is killed and the row fails with
+# plain words, and the queue carries on. The mux/encode steps can be silent by
+# nature, so their stall limit is the longer WATCHDOG_MUX, judged by file growth
+# alone. (These are module constants, not Settings: tests shrink them via plain
+# app attributes - watchdog_down / watchdog_mux / watchdog_tick / watch_clock.)
+WATCHDOG_DOWN = 600
+WATCHDOG_MUX = 1800
+WATCHDOG_TICK = 5.0
+
+
+def _watch_minutes(seconds):
+    """600 -> '10 minutes', 90 -> '90 seconds' - for the plain words."""
+    if seconds >= 120:
+        return "%g minutes" % (seconds / 60.0)
+    return "%g seconds" % seconds
+
 
 class QueueMixin:
     def _enqueue(self, url, o, label=None, extra=None, probe=True):
@@ -1253,68 +1270,72 @@ class QueueMixin:
                 result, errors, *extra = self._run_item(exe, iid, item)
                 return result, errors, (extra[0] if extra else None)
 
+            wd = self._watch_start(iid, item)
             try:
-                result, errors, label = attempt()
-                if result == "Failed" and self.cert_failed and not ripper.net.USE_SYSTEM_CERTS and not self.stop_flag:
-                    self._use_system_certs()
-                    self.log("Retrying with Windows' certificate checks ...")
+                try:
                     result, errors, label = attempt()
-                    if result == "Failed" and self.cert_failed:
-                        self.log("Still failing the security check. If the error says 'expired' or "
-                                 "'not yet valid', fix this PC's date and time. Otherwise turn off "
-                                 "your antivirus's HTTPS/web scanning for a moment and try again.")
-                text = "\n".join(self.item_lines or [])
-                if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
-                    self.log("A file was briefly locked (often the antivirus finishing its scan) - "
-                             "trying the download once more; it resumes where it left off.")
-                    result, errors, label = attempt()
-                elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
-                    self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
-                    for _ in range(24):
-                        if self.stop_flag:
-                            break
-                        time.sleep(0.5)
-                    result, errors, label = attempt()
-                elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
-                      and SBS_REGISTERED_TEXT.search(text)
-                      and item["opts"].get("cookies", "None") != "None"):
-                    self.log("SBS says this needs a signed-in account even though cookies were sent "
-                             "(the saved session may have expired) - trying once without them ...")
-                    saved_cookies = item["opts"].get("cookies", "None")
-                    item["opts"]["cookies"] = "None"
-                    result, errors, label = attempt()
-                    item["opts"]["cookies"] = saved_cookies
-                if result == "Done" and not self.stop_flag:
-                    bad = verify_media(item.get("files") or [], self.log)
-                    if bad and not self.stop_flag:
-                        self.log("%s may be incomplete - downloading once more ..." %
-                                 ", ".join(os.path.basename(b) for b in bad))
+                    if result == "Failed" and self.cert_failed and not ripper.net.USE_SYSTEM_CERTS and not self.stop_flag:
+                        self._use_system_certs()
+                        self.log("Retrying with Windows' certificate checks ...")
                         result, errors, label = attempt()
-                        if result == "Done" and verify_media(item.get("files") or [], self.log):
-                            result = "Failed"
-                            label = ("The downloaded file doesn't check out (it may be incomplete) "
-                                     "- Retry to try again")
-                if result == "Done" and not self.stop_flag:
-                    result, label = self._encode_item(iid, item, label)
-                if result == "Done":
-                    self._write_sidecars(item)
-                if result == "Done":
-                    self._check_item_subs(item)
-                if result == "Done" and not self.stop_flag:
-                    result, label = self._decode_verify(iid, item, label)
-                if result == "Done":
-                    self._write_receipt(item)
-                if result == "Done":
-                    self._fingerprint_item(item)  # what the site delivered, for the site-changed compare
-            except Exception as e:  # e.g. the save folder's drive was unplugged
-                self.log("Couldn't download %s: %s" % (item["url"], e))
-                if is_virus_block(e):
-                    self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
-                result, errors = "Failed", 0
-                if not self.stop_flag:  # don't burn through the rest on a gone save drive
-                    gone = self._save_folder_problem(item["opts"]["outdir"])
-                    if gone:
-                        self._pause_for_save_folder(iid, item, gone)
+                        if result == "Failed" and self.cert_failed:
+                            self.log("Still failing the security check. If the error says 'expired' or "
+                                     "'not yet valid', fix this PC's date and time. Otherwise turn off "
+                                     "your antivirus's HTTPS/web scanning for a moment and try again.")
+                    text = "\n".join(self.item_lines or [])
+                    if result == "Failed" and not self.stop_flag and FILELOCK_TEXT.search(text):
+                        self.log("A file was briefly locked (often the antivirus finishing its scan) - "
+                                 "trying the download once more; it resumes where it left off.")
+                        result, errors, label = attempt()
+                    elif result == "Failed" and not self.stop_flag and NET_RETRY_TEXT.search(text):
+                        self.log("That looks like a network hiccup - waiting a moment and trying once more ...")
+                        for _ in range(24):
+                            if self.stop_flag:
+                                break
+                            time.sleep(0.5)
+                        result, errors, label = attempt()
+                    elif (result == "Failed" and not self.stop_flag and "sbs.com.au" in item["url"].lower()
+                          and SBS_REGISTERED_TEXT.search(text)
+                          and item["opts"].get("cookies", "None") != "None"):
+                        self.log("SBS says this needs a signed-in account even though cookies were sent "
+                                 "(the saved session may have expired) - trying once without them ...")
+                        saved_cookies = item["opts"].get("cookies", "None")
+                        item["opts"]["cookies"] = "None"
+                        result, errors, label = attempt()
+                        item["opts"]["cookies"] = saved_cookies
+                    if result == "Done" and not self.stop_flag:
+                        bad = verify_media(item.get("files") or [], self.log)
+                        if bad and not self.stop_flag:
+                            self.log("%s may be incomplete - downloading once more ..." %
+                                     ", ".join(os.path.basename(b) for b in bad))
+                            result, errors, label = attempt()
+                            if result == "Done" and verify_media(item.get("files") or [], self.log):
+                                result = "Failed"
+                                label = ("The downloaded file doesn't check out (it may be incomplete) "
+                                         "- Retry to try again")
+                    if result == "Done" and not self.stop_flag:
+                        result, label = self._encode_item(iid, item, label)
+                    if result == "Done":
+                        self._write_sidecars(item)
+                    if result == "Done":
+                        self._check_item_subs(item)
+                    if result == "Done" and not self.stop_flag:
+                        result, label = self._decode_verify(iid, item, label)
+                    if result == "Done":
+                        self._write_receipt(item)
+                    if result == "Done":
+                        self._fingerprint_item(item)  # what the site delivered, for the site-changed compare
+                except Exception as e:  # e.g. the save folder's drive was unplugged
+                    self.log("Couldn't download %s: %s" % (item["url"], e))
+                    if is_virus_block(e):
+                        self.ui(lambda e=e: self.antivirus_dialog(reason=str(e)))
+                    result, errors = "Failed", 0
+                    if not self.stop_flag:  # don't burn through the rest on a gone save drive
+                        gone = self._save_folder_problem(item["opts"]["outdir"])
+                        if gone:
+                            self._pause_for_save_folder(iid, item, gone)
+            finally:
+                self._watch_stop(iid, wd)
             self.proc = None
             result = self._apply_pause(item, result)
             item["status"] = result
@@ -1374,6 +1395,7 @@ class QueueMixin:
         for n, f in enumerate(files, 1):
             if self.stop_flag:
                 return "Stopped", label
+            self._watch_stage(iid, "mux")  # silent step: the watchdog's longer limit
             name = os.path.basename(f)
             before = os.path.getsize(f)
             self.log("Re-encoding %s (%s) ..." % (name, encoder_name(o)))
@@ -1412,6 +1434,105 @@ class QueueMixin:
         self.proc = p
         if self.stop_flag:  # Stop was pressed while this was starting
             kill_tree(p)
+
+    # ---- the hang watchdog (one per running row)
+    def _watch_start(self, iid, item):
+        """Watch this row's tools while they run: a tool that prints nothing new AND
+        grows no file for WATCHDOG_DOWN seconds (WATCHDOG_MUX for the silent mux and
+        encode steps) is hung - its process tree is killed and the row fails with
+        plain words, and the queue carries on. Live recordings are exempt: a live
+        stream's quiet spells aren't a hang. Returns the stop event, or None when
+        there is nothing to watch."""
+        if item.get("live") or not getattr(self, "watchdog_down", WATCHDOG_DOWN):
+            return None
+        clock = getattr(self, "watch_clock", time.monotonic)
+        acts = self.__dict__.setdefault("_watch_acts", {})
+        act = acts[iid] = {"out": clock(), "stage": "tool", "files": None}
+        if not self.__dict__.get("_watch_hook"):
+            # One shared log hook for the whole app, installed on the first watched
+            # row: every tool line is logged on that row's own worker thread, so the
+            # row id from thread-local picks the right clock - two or three rows at
+            # once never refresh each other. It stays installed (it no-ops once no
+            # row is watched): unwinding it mid-run would drop a running row's
+            # refreshes and read a quiet row as hung.
+            real_log, tls = self.log, QueueMixin._tls
+
+            def logged(t, _acts=acts, _clock=clock, _real=real_log, _tls=tls):
+                a = _acts.get(getattr(_tls, "row", None))
+                if a is not None:
+                    a["out"] = _clock()  # new output IS progress
+                return _real(t)
+            self.log = logged
+            self._watch_hook = True
+        tick = getattr(self, "watchdog_tick", WATCHDOG_TICK)
+        ev = threading.Event()
+
+        def run():
+            down = getattr(self, "watchdog_down", WATCHDOG_DOWN)
+            while not ev.wait(tick):
+                if self.stop_flag:
+                    return
+                limit = getattr(self, "watchdog_mux", WATCHDOG_MUX) \
+                    if act["stage"] == "mux" else down
+                if self._watch_progress(item, act, limit, clock):
+                    continue
+                procs = [p for p in list((self.__dict__.get("_row_procs") or {})
+                                         .get(iid) or ()) if p.poll() is None]
+                if not procs:
+                    continue  # between tools - a wait or a probe, nothing hung
+                args = getattr(procs[0], "args", None)
+                tool = os.path.basename(args[0]) \
+                    if isinstance(args, (list, tuple)) and args else "the tool"
+                self.log("Couldn't finish: %s stopped responding - it was stopped "
+                         "after %s with no progress; Retry to try again."
+                         % (tool, _watch_minutes(limit)))
+                for p in procs:
+                    kill_tree(p)
+                act["out"] = clock()  # the next tool (say, a fallback mux) gets its own full window
+        threading.Thread(target=run, name="watchdog", daemon=True).start()
+        return ev
+
+    def _watch_stage(self, iid, stage):
+        """Tell this row's watchdog which kind of step is running: downloads get the
+        shorter stall limit, the silent mux/encode steps the longer one."""
+        act = (self.__dict__.get("_watch_acts") or {}).get(iid)
+        if act:
+            act["stage"] = stage
+
+    def _watch_progress(self, item, act, limit, clock):
+        """Has anything moved since the last look? New output already refreshes
+        act["out"]; so does any file in the save folder newer than this row that has
+        grown or changed (yt-dlp's .part files, the mux's .mrtmp, the encoder's
+        .mrenc). Keeps the sampler's snapshot in act["files"]. -> True when it moved."""
+        now = clock()
+        if now - act["out"] < limit:
+            return True
+        outdir = item["opts"].get("outdir") or ""
+        started = item.get("started", 0) - 5
+        snap, fresh, grew = act["files"], {}, False
+        for root, dirs, files in os.walk(outdir):
+            for f in files:
+                path = os.path.join(root, f)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                if st.st_mtime < started:
+                    continue
+                fresh[path] = (st.st_size, st.st_mtime)
+                if snap is None or snap.get(path) != (st.st_size, st.st_mtime):
+                    grew = True
+        act["files"] = fresh
+        if grew:
+            act["out"] = now  # growth is progress: the stall clock restarts
+        return grew
+
+    def _watch_stop(self, iid, wd):
+        """The row is done: stop its watchdog."""
+        if not wd:
+            return
+        wd.set()
+        self.__dict__.get("_watch_acts", {}).pop(iid, None)
 
     def _queue_after(self, iid, urls):
         """Insert URLs into the queue right after this row (done on the window's thread)."""
@@ -1711,6 +1832,7 @@ class QueueMixin:
 
     def _run_ytdlp_once(self, args, iid, o, title=None):
         """Run a yt-dlp download, feeding progress and stages to the queue row. -> (code, errors)"""
+        self._watch_stage(iid, "tool")  # the watchdog's short stall limit applies here
         errors, tail, told, phase, parts, last_post = 0, "", None, None, 0, 0.0
         smooth = SmoothProgress()
         try:
@@ -2218,6 +2340,7 @@ class QueueMixin:
                                         if self.stop_flag:
                                             code = 1
                                             break
+                                self._watch_stage(iid, "tool")
                                 code = run_nm3u8_captured(args, nm_log, on_pct, self._set_proc,
                                                           on_tracks)
                                 if code != 0:
@@ -2229,6 +2352,7 @@ class QueueMixin:
                                     break
                         else:
                             self._journal_note(item, route="N_m3u8DL-RE")
+                            self._watch_stage(iid, "tool")
                             code = run_nm3u8(args, nm_log, on_pct, self._set_proc, on_tracks)
             else:
                 self._journal_note(item, route="yt-dlp")
@@ -2378,6 +2502,7 @@ class QueueMixin:
             self.log("ffmpeg is needed to finish %s downloads (Tools > Get ffmpeg)." % st.r["name"])
             return "Failed", 1
         st.status("Muxing", pct="")
+        self._watch_stage(iid, "mux")  # silent step: the watchdog's longer, growth-only limit
         meta = {}
         if st.o["meta"]:
             meta = {"title": st.info.get("episode") or st.info.get("title"), "show": st.info.get("series"),
@@ -2401,13 +2526,13 @@ class QueueMixin:
         try:
             if mkvmerge:
                 try:
-                    mux_mkvmerge(mkvmerge, tracks, st.subs, new_final, meta)
+                    mux_mkvmerge(mkvmerge, tracks, st.subs, new_final, meta, on_start=self._set_proc)
                     self.log("Muxed with mkvmerge")
                 except RuntimeError as e:
                     self.log("%s - using ffmpeg instead" % e)
-                    mux_pack(ffmpeg, tracks, st.subs, new_final, meta)
+                    mux_pack(ffmpeg, tracks, st.subs, new_final, meta, on_start=self._set_proc)
             else:
-                mux_pack(ffmpeg, tracks, st.subs, new_final, meta)
+                mux_pack(ffmpeg, tracks, st.subs, new_final, meta, on_start=self._set_proc)
         except RuntimeError as e:
             self.log(str(e))
             return "Failed", 1

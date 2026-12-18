@@ -7,6 +7,7 @@ touched are the local ones under RR_TEST_BIN (ffprobe / ffmpeg), skipped when
 absent. No real network, and nothing survives the run as a zombie.
 """
 
+import queue as pyqueue
 import subprocess
 import sys
 import threading
@@ -52,6 +53,16 @@ if mode == "garbage":          # non-UTF-8 bytes on stdout
     sys.stdout.buffer.write(b"\xff\xfehello\n")
     sys.stdout.buffer.flush()
     sys.exit(0)
+if mode == "creep":            # silent, but its file keeps growing - never "hung"
+    path = os.environ["RR_CREEP_FILE"]
+    while True:
+        with open(path, "ab") as f:
+            f.write(b"x" * 1024)
+        time.sleep(0.05)
+if mode == "noisy":            # chatty forever - new output is progress too
+    while True:
+        print("[download]   1.0% of ~ 1.00MiB at 100.00KiB/s ETA 00:10", flush=True)
+        time.sleep(0.1)
 if mode == "zerofile":         # exits 0 but the only file it saved is 0 bytes
     for i, a in enumerate(args):
         if a == "--print-to-file":
@@ -87,14 +98,16 @@ def _make_app(outdir, urls, calls):
                              delete=lambda i: None),
         proc=None, item_lines=None, item_log=None,
         _save_serial=None, _save_serial_path="")
-    for name in ("_next", "_worker_loop", "_bump", "_apply_pause", "_arm_auto_retry",
-                 "_auto_retry_due", "_requeue_row", "_save_folder_problem",
-                 "_pause_for_save_folder", "_record_save_volume", "_weather_wait",
+    for name in ("_next", "_worker_loop", "_worker", "_bump", "_apply_pause",
+                 "_arm_auto_retry", "_auto_retry_due", "_requeue_row",
+                 "_save_folder_problem", "_pause_for_save_folder",
+                 "_record_save_volume", "_weather_wait",
                  "_encode_item", "_write_sidecars", "_check_item_subs",
                  "_decode_verify", "_write_receipt", "_fingerprint_item",
                  "_run_item", "_run_item_with", "_run_ytdlp", "_run_ytdlp_once",
                  "_set_proc", "_kill_all", "_pause_selected", "_paused_result",
-                 "_partial_stems", "_recipe_finish", "stop"):
+                 "_partial_stems", "_recipe_finish", "_watch_start", "_watch_stage",
+                 "_watch_stop", "_watch_progress", "stop"):
         setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
 
     def log(text):  # mirrors the window's App.log funnel: full log + the kept lines
@@ -138,12 +151,44 @@ class _FakeToolCase(unittest.TestCase):
         calls = []
         return calls, _make_app(self.outdir, urls, calls)
 
+    @staticmethod
+    def _reap(procs):
+        for p in procs:
+            if p.poll() is None:
+                ripper.tools.kill_tree(p)
+
     def _run(self, mode, urls=("https://example.com/e1",)):
         """Run the real worker loop to the end with this fake behaviour."""
         calls, app = self._app(urls)
         ripper.gui.queue.popen = _intercept(mode, self.script)
         app._worker_loop(self.exe)
         return app, calls
+
+    def _tiny_media(self, ffmpeg, d):
+        out = os.path.join(d, "tiny.mkv")
+        r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                            "-f", "lavfi", "-i", "testsrc=duration=0.4:size=128x72:rate=10",
+                            "-f", "lavfi", "-i", "sine=duration=0.4",
+                            "-c:v", "libx264", "-c:a", "aac", "-shortest", out],
+                           capture_output=True, creationflags=ripper.paths.NO_WINDOW)
+        return out if r.returncode == 0 and os.path.isfile(out) else None
+
+    def _recipe(self, d, tiny):
+        """A minimal recipe state pointing at the tiny real media file."""
+        return SimpleNamespace(
+            r={"name": "Test"}, url="https://example.com/e1",
+            o=dict(ripper.paths.DEFAULTS, outdir=d, use_mkvmerge=True, archive=False,
+                   meta=True, thumb=False),
+            final=os.path.join(d, "Tiny Show - S01E01.mkv"), media=[tiny], subs=[],
+            work=os.path.join(d, "work"),
+            info={"title": "Tiny", "series": "Tiny Show"},
+            status=lambda *a, **k: None)  # the row's stage updates, ignored here
+
+    def _recipe_finish(self, st):
+        calls, app = self._app()
+        result = app._recipe_finish("yt-dlp", "i1", {"site_compare": False}, st)
+        self.calls, self.calls_text = calls, "\n".join(calls)
+        return result
 
 
 class ExitZeroNoFiles(_FakeToolCase):
@@ -213,12 +258,6 @@ class HungTool(_FakeToolCase):
         self.assertTrue(procs, "the hung tool never got tracked")
         self.addCleanup(self._reap, procs)
         return app, calls, t, procs
-
-    @staticmethod
-    def _reap(procs):
-        for p in procs:
-            if p.poll() is None:
-                ripper.tools.kill_tree(p)
 
     def test_stop_kills_a_hung_tool_and_its_children(self):
         pidfile = os.path.join(self.outdir, "childpid")
@@ -313,26 +352,6 @@ class ZeroByteAndMux(_FakeToolCase):
         self.assertEqual(item["status"], "Failed")
         self.assertIn("doesn't check out", item["shown"])
 
-    def _tiny_media(self, ffmpeg, d):
-        out = os.path.join(d, "tiny.mkv")
-        r = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                            "-f", "lavfi", "-i", "testsrc=duration=0.4:size=128x72:rate=10",
-                            "-f", "lavfi", "-i", "sine=duration=0.4",
-                            "-c:v", "libx264", "-c:a", "aac", "-shortest", out],
-                           capture_output=True, creationflags=ripper.paths.NO_WINDOW)
-        return out if r.returncode == 0 and os.path.isfile(out) else None
-
-    def _recipe(self, d, tiny):
-        """A minimal recipe state pointing at the tiny real media file."""
-        return SimpleNamespace(
-            r={"name": "Test"}, url="https://example.com/e1",
-            o=dict(ripper.paths.DEFAULTS, outdir=d, use_mkvmerge=True, archive=False,
-                   meta=True, thumb=False),
-            final=os.path.join(d, "Tiny Show - S01E01.mkv"), media=[tiny], subs=[],
-            work=os.path.join(d, "work"),
-            info={"title": "Tiny", "series": "Tiny Show"},
-            status=lambda *a, **k: None)  # the row's stage updates, ignored here
-
     def test_mux_falls_back_to_ffmpeg_when_mkvmerge_is_missing(self):
         ffmpeg = _real_tool("ffmpeg")
         if not ffmpeg:
@@ -365,8 +384,199 @@ class ZeroByteAndMux(_FakeToolCase):
             ["ffmpeg is needed to finish Test downloads (Tools > Get ffmpeg)."]),
             "ffmpeg is missing - Settings > Tools & engines > Reinstall")
 
-    def _recipe_finish(self, st):
+
+class Watchdog(_FakeToolCase):
+    """The plan's check, part 1: hangs are DETECTED, not just killable. A tool with
+    no new output AND no file growth for the limit is killed and the row fails with
+    plain words, the queue carries on, and the when-done action still fires. The
+    limits and the clock are plain attributes, so these run in seconds."""
+
+    def _fast_watch(self, app, down=30, mux=60):
+        app.watchdog_down = down
+        app.watchdog_mux = mux
+        app.watchdog_tick = 0.05
+        app.watch_clock = lambda: time_mod.monotonic() * 40  # 1 real second = 40 fake ones
+
+    def test_a_hung_tool_is_killed_the_row_says_why_and_the_queue_goes_on(self):
+        calls, app = self._app(("https://example.com/e1", "https://example.com/e2"))
+        self._fast_watch(app)
+        fired = []
+        app._when_done_begin = fired.append  # the window's hook, stubbed
+        app.q = pyqueue.Queue()
+        modes = iter(("hang", "archive"))  # row 1 hangs, row 2 completes normally
+
+        def fake(args, stderr=subprocess.STDOUT):
+            return subprocess.Popen([sys.executable, self.script, next(modes, "archive")]
+                                    + list(args), stdout=subprocess.PIPE, stderr=stderr,
+                                    stdin=subprocess.DEVNULL, encoding="utf-8",
+                                    errors="replace", bufsize=1,
+                                    creationflags=ripper.paths.NO_WINDOW)
+        ripper.gui.queue.popen = fake
+        t = threading.Thread(target=app._worker, args=(self.exe,), daemon=True)
+        t.start()
+        t.join(60)
+        self.assertFalse(t.is_alive(), "the queue never came back from the hung tool")
+        i1, i2 = app.items["i1"], app.items["i2"]
+        self.assertEqual(i1["status"], "Failed")
+        self.assertIn("stopped responding", i1["shown"])
+        self.assertIn("Retry to try again", i1["shown"])
+        self.assertEqual(i2["status"], "Done", "the queue carried on to the next row")
+        for procs in (app.__dict__.get("_row_procs") or {}).values():
+            for p in procs:
+                self.assertIsNotNone(p.poll(), "a tool outlived its row")
+        finished = False
+        while True:  # the window's pump: ("finished",) + not stopped -> when-done
+            try:
+                m = app.q.get_nowait()
+            except pyqueue.Empty:
+                break
+            if m[0] == "finished":
+                finished = True
+                if not app.stop_flag:
+                    app._when_done_begin("Sleep")
+        self.assertTrue(finished, "the queue never said it finished")
+        self.assertEqual(fired, ["Sleep"], "the when-done action must still fire")
+
+    def test_growth_keeps_a_silent_tool_alive(self):
         calls, app = self._app()
-        result = app._recipe_finish("yt-dlp", "i1", {"site_compare": False}, st)
-        self.calls, self.calls_text = calls, "\n".join(calls)
-        return result
+        self._fast_watch(app, down=10)  # fires after 0.25s real without growth
+        creep = os.path.join(self.outdir, "creeping.part")
+        os.environ["RR_CREEP_FILE"] = creep
+        self.addCleanup(os.environ.pop, "RR_CREEP_FILE", None)
+        ripper.gui.queue.popen = _intercept("creep", self.script)
+        t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
+        t.start()
+        time_mod.sleep(1.2)  # several ticks; the part file grew the whole time
+        self.assertNotIn("stopped responding", "\n".join(calls))
+        live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
+                for p in procs if p.poll() is None]
+        self.assertTrue(live, "the growing tool was killed anyway")
+        app.stop()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self._reap(live)
+
+    def test_new_output_keeps_a_quiet_tool_alive(self):
+        calls, app = self._app()
+        self._fast_watch(app, down=10)
+        ripper.gui.queue.popen = _intercept("noisy", self.script)
+        t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
+        t.start()
+        time_mod.sleep(1.2)
+        self.assertNotIn("stopped responding", "\n".join(calls))
+        live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
+                for p in procs if p.poll() is None]
+        self.assertTrue(live, "the chatty tool was killed anyway")
+        app.stop()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self._reap(live)
+
+    def test_a_live_recording_never_gets_the_watchdog(self):
+        calls, app = self._app()
+        self._fast_watch(app, down=10)
+        app.items["i1"]["live"] = True
+        ripper.gui.queue.popen = _intercept("hang", self.script)
+        t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
+        t.start()
+        time_mod.sleep(1.0)  # well past the limit: a live row must still be recording
+        self.assertFalse(app.__dict__.get("_watch_acts"), "a live row got a watchdog")
+        live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
+                for p in procs if p.poll() is None]
+        self.assertTrue(live, "the live recording was killed anyway")
+        app.stop()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self._reap(live)
+
+    def test_a_hung_mux_is_killed_after_the_longer_limit(self):
+        ffmpeg = _real_tool("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("no local ffmpeg")
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        tiny = self._tiny_media(ffmpeg, d)
+        if not tiny:
+            self.skipTest("ffmpeg couldn't make a test file")
+        saved_popen = ripper.jobs.popen
+        saved_tp = ripper.gui.queue.tool_path
+
+        def hung(args, stderr=subprocess.STDOUT):
+            p = subprocess.Popen([sys.executable, self.script, "hang"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL)
+            p.args = list(args)  # so the plain words name the tool that was asked for
+            return p
+        ripper.jobs.popen = hung
+        self.addCleanup(setattr, ripper.jobs, "popen", saved_popen)
+        ripper.gui.queue.tool_path = lambda name: _real_tool(name) or saved_tp(name)
+        self.addCleanup(setattr, ripper.gui.queue, "tool_path", saved_tp)
+        calls, app = self._app()
+        self._fast_watch(app, down=10 ** 9, mux=30)  # only the mux limit can fire here
+        st = self._recipe(d, tiny)
+        wd = app._watch_start("i1", {"opts": st.o, "started": time_mod.time() - 60})
+        self.addCleanup(app._watch_stop, "i1", wd)
+        box = []
+
+        def work():
+            ripper.gui.queue.QueueMixin._tls.row = "i1"  # as _worker_loop does when it claims a row
+            box.append(app._recipe_finish("yt-dlp", "i1", {"site_compare": False}, st))
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        t.join(20)
+        self.assertFalse(t.is_alive(), "the hung mux was never killed")
+        self.assertEqual(box[0], ("Failed", 1))
+        self.assertIn("stopped responding", "\n".join(calls))
+        self.assertEqual(ripper.logs.friendly_error(
+            ["Couldn't finish: ffmpeg stopped responding - it was stopped after 30 minutes "
+             "with no progress; Retry to try again."]),
+            "the tool stopped responding - it was stopped after 30 minutes with no "
+            "progress; Retry to try again")
+        for p in list((app.__dict__.get("_row_procs") or {}).get("i1") or ()):
+            self.assertIsNotNone(p.poll(), "the mux tool survived the watchdog")
+
+
+class SubprocessTimeouts(unittest.TestCase):
+    """The plan's item 2 (the Phase 1 F1-5 list, fresh census): every subprocess.run
+    in the shipped code names a timeout, except the row tools whose timing the hang
+    watchdog owns (a fixed timeout there would kill a legitimate long encode) and
+    the vtt->srt call inside royalripper.py's R1 block (report-only)."""
+
+    ALLOW = {
+        ("ripper/jobs.py", "mux_pack"),
+        ("ripper/jobs.py", "mux_mkvmerge"),
+        ("royalripper.py", "fetch_text_tracks"),  # R1 (L76-L2636): needs the owner's go
+    }
+
+    def test_every_subprocess_run_names_a_timeout(self):
+        import ast
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bad = []
+        paths = [os.path.join(root, "royalripper.py")]
+        for base, dirs, files in os.walk(os.path.join(root, "ripper")):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            paths += [os.path.join(base, f) for f in files if f.endswith(".py")]
+        for path in paths:
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=rel)
+            stack = []
+
+            def visit(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    stack.append(node.name)
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "run"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "subprocess"
+                        and not any(k.arg == "timeout" for k in node.keywords)):
+                    name = stack[-1] if stack else ""
+                    if (rel, name) not in self.ALLOW:
+                        bad.append("%s:%d (%s)" % (rel, node.lineno, name or "module level"))
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+                if stack and stack[-1] == getattr(node, "name", object()):
+                    stack.pop()
+            visit(tree)
+        self.assertEqual(bad, [],
+                         "subprocess.run without a timeout (or without a listed reason)")
+

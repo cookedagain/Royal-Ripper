@@ -202,6 +202,7 @@ class LoginConfigLifetimeTests(unittest.TestCase):
                               _set_proc=lambda p: setattr(app, "proc", p))
         app.ui = rr.App.ui.__get__(app)
         app._run_ytdlp_once = rr.App._run_ytdlp_once.__get__(app)  # the wrapper retries from it
+        app._watch_stage = rr.App._watch_stage.__get__(app)
         args = ripper.sites.login_args("user@example.com", "secret-pw") + ["--", "https://example"]
         saved_popen = ripper.gui.queue.popen
         ripper.gui.queue.popen = lambda a, **k: FakeProc()

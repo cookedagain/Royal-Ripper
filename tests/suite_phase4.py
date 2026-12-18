@@ -538,7 +538,8 @@ class OutagePacing(unittest.TestCase):
                      "_save_folder_problem", "_pause_for_save_folder",
                      "_record_save_volume", "_weather_wait", "_encode_item",
                      "_write_sidecars", "_check_item_subs", "_decode_verify",
-                     "_write_receipt", "_fingerprint_item"):
+                     "_write_receipt", "_fingerprint_item",
+                     "_watch_start", "_watch_stage", "_watch_stop", "_watch_progress"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
         return app, posted, logged, timers
 

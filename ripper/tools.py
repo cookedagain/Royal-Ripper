@@ -312,8 +312,11 @@ def install_mkvmerge(log):
         verify_download(tmp, "https://mkvtoolnix.download/windows/releases/%s/sha256sums.txt" % ver,
                         os.path.basename(url), log, "MKVToolNix")
         shutil.rmtree(out, ignore_errors=True)
-        r = subprocess.run([tool_path("7zr"), "x", "-y", "-o" + out, tmp], capture_output=True, text=True,
-                           creationflags=NO_WINDOW)
+        try:
+            r = subprocess.run([tool_path("7zr"), "x", "-y", "-o" + out, tmp], capture_output=True, text=True,
+                               timeout=600, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError("mkvmerge's download couldn't be unpacked: %s" % e)
         found = glob.glob(os.path.join(out, "*", "mkvmerge.exe")) + glob.glob(os.path.join(out, "mkvmerge.exe"))
         if not found:
             raise RuntimeError("mkvmerge.exe wasn't in the download (%s)" % (r.stderr or r.stdout).strip()[-200:])
@@ -1087,14 +1090,21 @@ def build_exe(log):
     if sys.version_info < (3, 8):
         raise RuntimeError("Python 3.8 or newer is needed to build")
     py = _build_python(log)
-    check = subprocess.run([py, "-c", "import tkinter; tkinter.Tcl()"], capture_output=True,
-                           creationflags=NO_WINDOW)
+    try:
+        check = subprocess.run([py, "-c", "import tkinter; tkinter.Tcl()"], capture_output=True,
+                               timeout=120, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError("the build Python's Tkinter check didn't finish (%s). %s" % (e, TK_HINT))
     if check.returncode != 0:  # PyInstaller would quietly produce an exe that can't open a window
         raise RuntimeError("the build Python has no working Tkinter, so the app couldn't show its "
                            "window. " + TK_HINT)
-    check = subprocess.run([py, "-c", "import pywidevine"], capture_output=True,
-                           creationflags=NO_WINDOW)
-    if check.returncode != 0:  # the protected route (7plus) needs it bundled
+    try:
+        check = subprocess.run([py, "-c", "import pywidevine"], capture_output=True,
+                               timeout=120, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("  Couldn't ask the build Python about pywidevine (%s) - trying to install it." % e)
+        check = None
+    if check is None or check.returncode != 0:  # the protected route (7plus) needs it bundled
         try:
             _pip_step(py, [], "pywidevine", _PYWIDEVINE_PINS, log)
         except (RuntimeError, OSError):
@@ -1168,8 +1178,11 @@ def kill_tree(proc):
     if proc.poll() is not None:
         return
     if IS_WIN:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                       capture_output=True, creationflags=NO_WINDOW)
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=30, creationflags=NO_WINDOW)
+        except Exception:
+            pass  # the kill is best effort - Stop/Pause must never go down with it
         return
     try:
         pgid = os.getpgid(proc.pid)
