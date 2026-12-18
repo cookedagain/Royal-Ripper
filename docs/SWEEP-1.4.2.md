@@ -697,3 +697,63 @@ now also assert no wake line was logged.
 Gates after the follow-up: 870 tests OK on 3.14.6 (243.6 s) and 3.12.10 (238.5 s);
 pyflakes clean both Pythons; kwarg sweep OK: 66 module functions; GUI smoke
 `== all good`.
+
+## Phase 7 - Scale and responsiveness (2026-12-18, commit caaa9c3e1)
+
+The UI-thread watchdog (`UiWatch` in tests/_common.py): a heartbeat `after`
+callback re-arms itself on the Tk thread; `run()`/`pump()` bracket each
+operation and the heartbeat records any gap between two of its own beats that
+outlasts the 200 ms limit - exactly a stretch in which the window couldn't
+answer an event (a slow callback, a blocking call inside one). `__exit__`
+raises naming the slow operations, so a test fails on the stall itself, not on
+some later symptom; no monitor thread is needed because the test thread IS the
+Tk thread here. Its own pins: a healthy window passes, a 300 ms operation is
+caught by name, a stall inside the pump (a slow scheduled callback) is caught,
+and the limit keeps headroom.
+
+Ran against the real App, constructed the smoke's way (withdrawn root, recorded
+dialogs, stubbed size probe, the auto-checkers parked so the watchdog measures
+the scenario itself and nothing else):
+
+- a 1,000-row queue built, sorted, summarised, 400 row updates flushed - no
+  stall (the per-row move sort is fast enough at this size);
+- a 50,000-entry history: fill (the 2,000-row display cap holds), three
+  searches, clear, sort of the shown rows, scroll - no stall (the search
+  rescans all 50,000 entries per keystroke and still stays under the limit);
+- 200 watched shows listed over a 20,000-line archive - no stall on a warm
+  cache, but the leaving-soon fill read the archive once per row (1,201 opens
+  for one fill). Found and fixed failing-first with a structural pin (count
+  the opens, <= 2 per fill): `_fill_leaving` now takes the archive set its
+  caller already read - one read per fill, not one per row;
+- a 5,000-line log flushed into the log box (appends already off-thread; the
+  box trims at 3,000 lines) - no stall;
+- 300 links added at once (validate, enqueue, settings write, summary) - no
+  stall;
+- the plugin catalogue filtered per keystroke over 400 rows - no stall.
+
+Blocking-call audit around the window: log appends and the history/queue saves
+already run on their saver threads; the plugins' GitHub fetch already runs in
+the background; `save_settings` writes the small settings file on the UI path
+(an atomic replace, milliseconds); Stop/Pause's `kill_tree` taskkill stays
+synchronous on purpose (Stop must be sure the tree is dead before the row
+retries; bounded at 30 s, normally tens of ms). Nothing else blocking was
+found by the scenarios.
+
+Growth bounds, both red first (the pieces didn't exist), then green:
+
+- `history.jsonl` was append-only forever. Now `HISTORY_CAP = 10000` /
+  `HISTORY_SLACK = 1000`: once the file holds more than 11,000 entries, the
+  history saver's thread rewrites it atomically (a kill mid-rewrite leaves the
+  old file) down to the newest 10,000 lines - raw bytes moved, nothing
+  re-parsed. A year of 40-downloads-a-day use ends at 11,045 lines and under
+  5 MB, newest entry intact;
+- the daily logs `royalripper-YYYY-MM-DD.txt` piled up forever. Now the log
+  saver's thread prunes them once a session to the last `LOG_KEEP_DAYS = 30`
+  days - today's file and anything not a dated royalripper log untouched. A
+  year of daily files prunes to 31;
+- the plugin cache and the scaling diagnostic are whole-file rewrites - bounded
+  by nature, nothing to add.
+
+Gates: 883 tests OK on 3.14.6 (244.8 s) and 3.12.10 (243.9 s); pyflakes clean both
+Pythons (the changed gui modules included); kwarg sweep OK: 66 module
+functions; GUI smoke `== all good`.

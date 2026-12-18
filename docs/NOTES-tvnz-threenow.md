@@ -3997,3 +3997,57 @@ Commits: code+tests, then docs, then the plan DONE marker (hashes below).
   _watch_slept must be bound wherever _watch_start is (suite_phase5
   _FakeToolCase, suite_phase6 _watch_app) or the watchdog thread dies on its
   first tick and the hang tests time out waiting for a kill that never comes.
+
+## Phase 7 - Scale and responsiveness (2026-12-18, commit caaa9c3e1)
+
+Plan L83-87: a UI-thread watchdog for tests, the six scale scenarios, blocking
+calls fixed, growth bounded with a year-of-use test.
+
+- `UiWatch` (tests/_common.py, in __all__): a heartbeat after-callback on the
+  Tk thread plus per-operation brackets; __exit__ asserts no gap between two
+  of the heartbeat's own beats passed the 200 ms limit, naming the operations.
+  No monitor thread: the test thread IS the Tk thread, so the heartbeat's own
+  timestamps are the whole measurement. `run()` re-anchors the beat right
+  before the operation, so test-side prep between operations doesn't count as
+  a stall, and fn must not pump the window itself or its stall is measured
+  short. __exit__ cancels the pending beat so a destroyed root prints no Tcl
+  noise.
+- ScaleTests constructs the real App the smoke's way (withdrawn root, fake
+  messagebox/simpledialog on every holder module, _size_soon stubbed, BIN_DIR
+  swept to the stub bin) and parks the auto-checkers (_check_tools,
+  _auto_app_check, _auto_keys_refresh): in the suite's RR_BASE_DIR temp base
+  they would start a tool download and open a setup window at
+  construction+300 ms. Teardown mirrors close_app's order (saver.close_all
+  first, then stop_flag), cancels the app's pending afters, then destroys.
+- Verdict: every scenario is already under 200 ms on this machine - the
+  1,000-row queue (build/sort/summary/400-row flush), the 50,000-entry history
+  (fill, three searches, clear, sort, scroll; the 2,000-row display cap
+  holds), 200 watched shows, the 5,000-line log flush, 300 links at once, the
+  400-plugin catalogue. The one production find was structural, not a measured
+  stall: _fill_leaving called in_archive(aid) per leaving row - one full
+  archive read per row (1,201 opens for 200 shows over a year-sized archive).
+  Fixed with the caller's archive_set() result passed down; a structural pin
+  counts the opens (<= 2 per fill) and suite_queue's fakes already patch
+  archive_set while nothing pins in_archive, so nothing else moved.
+- Growth: history.jsonl is now compacted by the history saver's thread once it
+  passes HISTORY_CAP + HISTORY_SLACK (10,000 + 1,000) - an atomic rewrite to
+  the newest 10,000 lines (raw bytes, nothing re-parsed), cache key
+  invalidated. The trigger is an appended-lines counter checked every ~1,000
+  new lines, and the count is read fresh from the file when a pass is due, so
+  it can't drift (Clear history and other writers self-correct it). The daily
+  logs are pruned once a session by the log saver's thread to the last
+  LOG_KEEP_DAYS (30) days, dated royalripper names only. The year test drives
+  the real write path: 40 downloads/day x 365 ends at <= 11,045 lines and
+  <= 5 MB with the newest entry intact; 365 daily log files prune to 31.
+- Red-first: the two growth bounds (AttributeError red, then green), and the
+  archive-opens pin (1,201 opens against the old code, <= 2 after).
+- Lessons: a `ui.run(lambda t=term: ...)` label must use the loop variable,
+  not the lambda's default (NameError inside the run); _flush's row-update
+  dicts key by the tree's column ids (lowercase "status"), not the heading
+  text; tkinter names after-callbacks <id><funcname>, so the app's _pump
+  chain prints a benign invalid-command-name if it outlives destroy - cancel
+  the root's afters before destroying.
+- Gates: 883 tests OK on 3.14.6 (244.8 s) and 3.12.10 (243.9 s), pyflakes
+  clean both (the changed gui modules included), kwarg sweep OK: 66, GUI
+  smoke == all good. Code+tests commit caaa9c3e1; docs and the plan marker
+  after.
