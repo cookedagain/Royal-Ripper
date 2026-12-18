@@ -787,3 +787,64 @@ The owner approved Phase 7 with three changes before Phase 8:
 
 Gates: 884 tests OK on 3.14.6 (245.5 s) and 3.12.10 (244.3 s); pyflakes clean both
 Pythons; kwarg sweep OK: 66; GUI smoke `== all good`.
+
+## Phase 8 - Optimisation (2026-12-18, commit 5acdc369b)
+
+Method: the Phase 0 sandbox and runner, unchanged (`make_sandbox.py` +
+`baseline.py`, pythonw, `RR_BASE_DIR` in the sandbox, 3 cold starts, median) -
+a fresh **before** on today's code, since Phases 1-7 already moved the
+baseline: **1.67 s** median to "Ready." (56.4 MB WS / 36.7 MB private).
+
+Attribution of the 1.67 s: warm imports 0.525 s (of which `ripper.paths`
+module body 169 ms - `platform.machine()` measured 178 ms standalone: on
+Windows `platform.uname` walks WMI), `tk.Tk()` 0.168 s, construction 0.436 s
+profiled - of which `apply_theme` -> `set_titlebar_dark` ->
+`update_idletasks` **0.268 s** (a forced synchronous geometry pass over the
+159 widgets just built) and `_build` 0.134 s - plus interpreter boot and the
+`after(300)` window the tool check waits for before logging "Ready.".
+
+Two changes cleared the 10% bar; both in `ripper/` (R1 untouched):
+
+- `ripper.paths`: the startup ARM check reads
+  `PROCESSOR_ARCHITEW6432`/`PROCESSOR_ARCHITECTURE` - the exact expression
+  CPython's own `platform.uname` uses on Windows (verified in
+  C:\Python314\Lib\platform.py L877-878) - instead of calling
+  `platform.machine()` (~178 ms). Other systems keep `platform.machine()`.
+  ~10.7% of the before number.
+- `ripper.jobs.set_titlebar_dark`: the `update_idletasks()` layout flush now
+  runs only for a **viewable** window. At startup the root isn't mapped yet,
+  so the flush forced the whole pending widget-tree geometry pass
+  synchronously (~268 ms) before "Ready." - the title bar takes the DWM
+  attribute at its first paint anyway. Theme toggles on shown windows keep
+  the old flush exactly. ~16% attributed.
+
+**After: 1.371 s median** (1.365 / 1.371 / 1.512) = **17.9% faster** cold
+start (0.30 s saved); memory also 54.0 MB WS / 36.3 MB private (from
+56.4 / 36.7). Suite 884 -> 887 with the two behaviour pins
+(`tests/suite_phase8.py`: `_arm_arch` answers the WOW64-precedence env
+cases; the flush runs only for a viewable window).
+
+Measured and skipped (the plan's rule: under 10% or harder to read = skip):
+
+- idle CPU: Phase 0 measured 0.10% of one core, already event-driven - no
+  polling loop to convert. Not touched.
+- memory with a large history: a sandbox seeded with a 100,000-entry
+  history (20.9 MB file) starts to "Ready." in 2.12 s and holds **147.6 MB
+  WS / 129.9 MB private** (~94 MB over the empty install, ~1 KB per parsed
+  entry). The only real lever is a lighter in-memory form or a shared-keys
+  parse - both slow the parse the owner just budgeted at 1 s for 100k
+  (measured 0.62 s), for a gain that's marginal and a readability cost.
+  Skipped with the number recorded.
+- re-reading unchanged files: history is already cached behind an
+  (path, mtime) key; the archive is read once per fill (Phase 7); settings
+  and stamps are read once at start. Nothing hot re-reads a file per row or
+  per tick.
+- hot regexes: the hot per-line scrub table in `ripper/logs.py` is compiled
+  once at module level, as are the other steady-state patterns; the
+  remaining literal `re.` calls sit in cold paths and ride `re`'s own
+  pattern cache - a compile-once sweep measured as a no-op, skipped.
+- lazy imports of the urllib chain (http.client/email/ssl, ~56 ms, 3.4%)
+  and lazy tab builds (~60 ms, 3.6%): both under the bar.
+
+Gates: 887 tests OK on 3.14.6 (241.8 s) and 3.12.10 (242.0 s); pyflakes clean
+both Pythons; kwarg sweep OK: 66; GUI smoke `== all good`.

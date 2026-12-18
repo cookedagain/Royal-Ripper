@@ -4077,3 +4077,50 @@ Owner approved Phase 7 with three changes before Phase 8:
 - Gates: 884 tests OK on 3.14.6 (245.5 s) and 3.12.10 (244.3 s), pyflakes
   clean both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
   a0daa391c; docs after.
+
+## Phase 8 - Optimisation (2026-12-18, commit 5acdc369b)
+
+Plan L91-95: cold start, idle CPU, memory, re-reads, hot regexes - every
+change with before/after numbers, 3 runs each, median, skip under 10%.
+
+- Fresh "before" on today's code (Phases 1-7 already moved Phase 0's 1.90 s):
+  1.67 s median to "Ready." in the rebuilt Phase 0 sandbox, same runner.
+- Attribution: warm imports 525 ms (ripper.paths module body 169 ms of it);
+  tk.Tk() 168 ms; construction 436 ms profiled, of which
+  apply_theme -> set_titlebar_dark -> update_idletasks 268 ms and _build
+  134 ms; the rest interpreter boot + the after(300) tool-check window.
+- platform.machine() measured 178 ms standalone on this machine (Windows
+  platform.uname walks WMI). ripper.paths now reads
+  PROCESSOR_ARCHITEW6432 / PROCESSOR_ARCHITECTURE - byte-for-byte the
+  expression CPython's platform.py uses on Windows (checked
+  C:\Python314\Lib\platform.py L877-878, incl. the WOW64 precedence) - and
+  keeps platform.machine() on other systems. ~10.7% of the before number.
+- set_titlebar_dark's update_idletasks flushed the pending geometry of the
+  159 widgets _build had just created, synchronously, ~268 ms, before the
+  window even existed on screen. Now it flushes only when
+  win.winfo_viewable() - startup skips it (the title bar takes the DWM
+  attribute at its first paint), theme toggles on shown windows keep it.
+  ~16% attributed. Both changes are in ripper/, R1 untouched.
+- After: 1.371 s median = 17.9% faster (0.30 s). Memory also down a touch
+  (54.0/36.3 MB from 56.4/36.7).
+- Measured and skipped, with numbers: idle CPU 0.10% (Phase 0, already
+  event-driven); 100k-entry history holds 147.6 MB WS / 129.9 MB private
+  (~1 KB/entry) and no lever beats 10% without slowing the parse the owner
+  just budgeted (0.62 s measured vs 1 s); re-reads already covered
+  (mtime-keyed history cache, once-per-fill archive after Phase 7); hot
+  regexes already compiled once (logs.py scrub table), the rest ride re's
+  cache; urllib import chain 56 ms (3.4%) and lazy tab builds ~60 ms (3.6%)
+  under the bar.
+- Pins (tests/suite_phase8.py, 3 tests): _arm_arch answers amd64/arm64/
+  WOW64-precedence/absent exactly as platform would; the titlebar flush
+  runs for a shown window and is skipped for a hidden one.
+- Lesson: -X importtime's "self" column includes pyc compilation on a fresh
+  sandbox - always rerun warm before believing a module-body cost; and a
+  268 ms update_idletasks inside a theme call is really the whole tree's
+  layout bill, only worth paying when the window is actually on screen.
+- Gates: 887 tests OK on 3.14.6 (241.8 s) and 3.12.10 (242.0 s), pyflakes
+  clean both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
+  5acdc369b; docs and the plan marker after. Gate logs: logs\p8_gate314.log /
+  logs\p8_gate312.log; sandbox + measurement scripts:
+  C:\Users\oopsc\AppData\Local\Temp\opencode\p8\ (profile_build.py,
+  memory_100k.py).
