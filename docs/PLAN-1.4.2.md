@@ -74,7 +74,7 @@
 - Check: hangs are detected and killed (no zombie processes left after Stop, Pause, Remove or
   closing the app - verify by process list), outputs are validated before a row says Done.
 
-## Phase 6 - Time and scheduling - DONE 62d2ce889
+## Phase 6 - Time and scheduling - DONE 5973c475c
 - Fake clocks for: DST start/end in Australia/Sydney during a scheduled "Start at", midnight
   rollover, the PC clock jumping forward/back, sleep/resume in the middle of a download and of the
   60-second countdown, watch-list daily check after a week offline, leaving-soon dates across time
