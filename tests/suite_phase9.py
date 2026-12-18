@@ -187,6 +187,28 @@ class PrepareKillsTests(unittest.TestCase):
             {"zip": "https://example/RoyalRipper-%s.zip" % GOOD_VERSION,
              "version": GOOD_VERSION}, lambda t: None)
 
+    def test_the_launcher_rescue_re_runs_the_same_copy_prepare_staged(self):
+        """The launcher bat's interrupted-update rescue must robocopy the SAME
+        folder the generated install bat copies - the zip's tree inside
+        bin/.app-update. prepare extracts to .app-update/new, which holds the
+        zip's own RoyalRipper/ folder, so the copy's source is one level of
+        'new' plus that folder deeper than the staging root: staged wrong, the
+        rescue copies to the wrong place and a half-copied install still dies
+        on import (the bug the old matrix's too-shallow staging masked)."""
+        script = self._prepare(self._good_fetch, self._good_checksum)
+        src = None
+        for line in open(script, encoding="utf-8"):
+            if "robocopy" in line:
+                src = line.split('"')[1]   # the first quoted path is the copy's source
+                break
+        self.assertTrue(src, "the generated install bat copies nothing")
+        want = os.path.join(self.upd, "new", "RoyalRipper")
+        self.assertEqual(os.path.normcase(src), os.path.normcase(want),
+                         "prepare stages the new tree somewhere else than assumed")
+        bat = open(os.path.join(BASE, "RoyalRipper.bat"), encoding="utf-8").read()
+        self.assertIn('robocopy "bin\\.app-update\\new\\RoyalRipper" "."', bat,
+                      "the launcher's rescue doesn't re-run prepare's own copy")
+
     def test_a_leftover_locked_staging_does_not_break_the_next_attempt(self):
         """A previous attempt left bin/.app-update behind with a file that
         couldn't be removed (the failed copy's console was still open there).
@@ -487,16 +509,18 @@ class MixedInstallTests(unittest.TestCase):
     before its subfolders (observed, Windows robocopy /E), so the release zip's
     root files - both launcher bats and royalripper.py - land BEFORE ripper/:
     every state with a partial ripper/ has the new launcher bat, and the bat
-    re-runs the copy from the staging before Python starts. Every combination
-    below is started through the REAL launcher bat; the started app module
-    reports which tree it imported via started.txt."""
+    re-runs the copy from prepare's staging (bin/.app-update/new/RoyalRipper -
+    the zip's own folder inside the unpack dir, what the install bat copies)
+    before Python starts. Every combination below is started through the REAL
+    launcher bat; the started app module reports which tree it imported via
+    started.txt."""
 
     def setUp(self):
         self.inst = tempfile.mkdtemp(prefix="rr-p9-mix-")
         self.addCleanup(self._cleanup)
         _old_tree(self.inst)
-        staging = os.path.join(self.inst, "bin", ".app-update")
-        os.makedirs(staging, exist_ok=True)
+        staging = os.path.join(self.inst, "bin", ".app-update", "new", "RoyalRipper")
+        os.makedirs(staging, exist_ok=True)   # where prepare_app_update really leaves it
         _new_tree(staging)
         with open(os.path.join(self.inst, "bin", ".update-pending.json"), "w",
                   encoding="utf-8") as f:
