@@ -1508,7 +1508,11 @@ class QueueMixin:
         if now - act["out"] < limit:
             return True
         outdir = item["opts"].get("outdir") or ""
-        started = item.get("started", 0) - 5
+        # the floor never sits in the future: if the wall clock steps backwards
+        # mid-row (NTP or a manual change), files written after the step carry
+        # mtimes behind the row's start - they must still be seen, or a silently
+        # working tool would be read as hung and killed
+        started = min(item.get("started", 0), time.time()) - 5
         snap, fresh, grew = act["files"], {}, False
         for root, dirs, files in os.walk(outdir):
             for f in files:
