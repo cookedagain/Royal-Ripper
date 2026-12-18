@@ -4051,3 +4051,29 @@ calls fixed, growth bounded with a year-of-use test.
   clean both (the changed gui modules included), kwarg sweep OK: 66, GUI
   smoke == all good. Code+tests commit caaa9c3e1; docs and the plan marker
   after.
+
+## Phase 7 owner changes (2026-12-18, commit a0daa391c)
+
+Owner approved Phase 7 with three changes before Phase 8:
+
+- Sleep fix confirmed in place (5973c475c; the rewritten Phase 6 sleep tests
+  sit at suite_phase6 L321 and L357) - nothing to do.
+- Log keep is 90 days (the owner's Phase 0 decision), and the prune now keeps
+  the REPORT_LOGS (3) newest dated logs by mtime no matter the window,
+  because checkup.make_problem_report zips exactly those - a problem report
+  can never lose its logs to the prune. Tests: the year test asserts a
+  60-day-old log survives; a new pin prunes with keep_days=0 and expects
+  exactly the report's three; the once-per-session wiring test now uses six
+  stale logs with utimed mtimes. Two first-draft test bugs fixed on the way:
+  the keep_days=0 pin compared a sorted actual against an unsorted expected,
+  and the wiring test forgot the floor's 3rd slot is today's own log (so only
+  the 2 newest stale survive, not 3).
+- History compaction removed (owner: user-visible deletion, never asked for;
+  ~1.2 MB/year makes it unnecessary). The owner's replacement budget: a
+  100,000-entry history (19.8 MB) loads at startup in under 1 s - measured
+  0.617 s on 3.14 - and the History tab at 100,000 entries stays under the
+  200 ms watchdog (fill, three searches, clear, sort, scroll all pass). No
+  "needs owner decision" items came out of it.
+- Gates: 884 tests OK on 3.14.6 (245.5 s) and 3.12.10 (244.3 s), pyflakes
+  clean both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
+  a0daa391c; docs after.

@@ -757,3 +757,33 @@ Growth bounds, both red first (the pieces didn't exist), then green:
 Gates: 883 tests OK on 3.14.6 (244.8 s) and 3.12.10 (243.9 s); pyflakes clean both
 Pythons (the changed gui modules included); kwarg sweep OK: 66 module
 functions; GUI smoke `== all good`.
+
+## Owner changes after Phase 7 (2026-12-18, commit a0daa391c)
+
+The owner approved Phase 7 with three changes before Phase 8:
+
+1. Sleep-is-not-a-hang confirmed in place - commit `5973c475c`, with the
+   rewritten Phase 6 sleep tests (suite_phase6 `test_a_sleep_is_never_a_hang_
+   until_the_row_wastes_its_window` L321 and `test_two_rows_wake_together_and_
+   the_line_is_logged_once` L357). No new work.
+2. Log prune keeps **90 days** (the owner's Phase 0 decision), not 30 - and it
+   can never take a log a problem report would include:
+   `checkup.make_problem_report` zips the 3 newest daily logs by mtime
+   (checkup.py L349), so `_prune_old_logs` now always keeps the 3 newest dated
+   logs (`REPORT_LOGS = 3`) whatever the keep window - a report's third slot
+   is often today's own log, so a tight window leaves today's + the 2 newest
+   old logs. Tests: the year-of-use test asserts a 60-day-old log survives;
+   a new pin prunes with `keep_days=0` and expects exactly the report's 3;
+   the once-per-session wiring test uses six stale logs with true mtimes.
+3. History compaction **removed** (owner: deleting old history is a
+   user-visible behaviour change and wasn't asked for; history grows ~1.2 MB
+   a year and 50,000 entries already ran without stalls).
+   `HISTORY_CAP`/`HISTORY_SLACK`/`_hist_compact` are gone, nothing re-parses
+   or deletes. In its place the owner's load budget: a 100,000-entry history
+   (19.8 MB on disk) must load at startup in under 1 second - measured
+   **0.62 s** - and the History tab at 100,000 entries stays under the
+   200 ms watchdog (fill, three searches, clear, sort, scroll). The scale
+   scenario now runs at 100,000 entries and passes.
+
+Gates: 884 tests OK on 3.14.6 (245.5 s) and 3.12.10 (244.3 s); pyflakes clean both
+Pythons; kwarg sweep OK: 66; GUI smoke `== all good`.
