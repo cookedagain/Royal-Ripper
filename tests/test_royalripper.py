@@ -31,6 +31,7 @@ from tests import (    suite_protected,
     suite_phase6,
     suite_phase7,
     suite_phase8,
+    suite_phase9,
 )
 
 
@@ -39,6 +40,6 @@ def load_tests(loader, tests, pattern):
                 suite_gui, suite_queue, suite_updates, suite_logins, suite_release,
                 suite_gaps, suite_presets, suite_state, suite_saves, suite_locks,
                 suite_phase3, suite_phase4, suite_phase5, suite_phase6, suite_phase7,
-                suite_phase8):
+                suite_phase8, suite_phase9):
         tests.addTests(loader.loadTestsFromModule(mod))
     return tests

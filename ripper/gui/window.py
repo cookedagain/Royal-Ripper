@@ -17,7 +17,7 @@ from ripper.nz import set_nz_proxy
 from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings, write_atomic
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, supported_link
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
-from ripper.update import APP_REPO_URL, APP_UPDATE_DIR
+from ripper.update import APP_REPO_URL, APP_UPDATE_DIR, finish_pending_update
 
 
 # The three actions that live at the bottom of the Presets dropdown (Task 6) -
@@ -162,6 +162,7 @@ class WindowMixin:
         root.after(100, self._pump)
         root.after(300, self._check_tools)
         shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # left over from an update that's now installed
+        finish_pending_update(self.log)   # say whether the last update finished, and tidy its marker
         root.after(30000, self._auto_app_check)
         root.after(45000, self._auto_keys_refresh)
         auto_assign_engines(self.log)

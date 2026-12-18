@@ -67,6 +67,7 @@ APP_REPO_URL = "https://github.com/" + APP_REPO
 APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to each release
 LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
 APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
+PENDING_UPDATE_FILE = os.path.join(BIN_DIR, ".update-pending.json")
 
 
 def version_tuple(v):
@@ -126,7 +127,8 @@ def prepare_app_update(info, log=print):
     if not info.get("zip"):
         raise RuntimeError("this release has no Royal Ripper zip attached")
     shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)
-    os.makedirs(APP_UPDATE_DIR)
+    os.makedirs(APP_UPDATE_DIR, exist_ok=True)  # a leftover the sweep couldn't finish (the
+    # failed copy's console was still open there) must not break the next attempt
     zpath = os.path.join(APP_UPDATE_DIR, "release.zip")
     log("Downloading Royal Ripper v%s ..." % info["version"])
     fetch(info["zip"], zpath, log)
@@ -154,24 +156,72 @@ def prepare_app_update(info, log=print):
     pids = {os.getpid()}
     if getattr(sys, "frozen", False):
         pids.add(os.getppid())  # a one-file exe runs as two processes; the outer one holds the exe open
-    wait = "".join(':wait%d\r\ntasklist /fi "PID eq %d" 2>nul | find " %d " >nul\r\n'
-                   'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait%d)\r\n' % (p, p, p, p) for p in pids)
     script = os.path.join(APP_UPDATE_DIR, "install-update.bat")
     with open(script, "w", encoding="utf-8", newline="") as f:
-        f.write("@echo off\r\ntitle %s update to v%s\r\necho Installing %s v%s - waiting for %s to close ...\r\n"
-                % (APP_NAME, info["version"], APP_NAME, info["version"], APP_NAME) + wait +
-                'robocopy "%s" "%s" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul\r\n'
-                "if errorlevel 8 goto failed\r\n"
-                'cd /d "%s"\r\n'
-                'start "" cmd /c call "%s"\r\n'
-                "exit /b 0\r\n"
-                ":failed\r\n"
-                "echo.\r\necho Couldn't copy the new files into the %s folder (is a file open somewhere?).\r\n"
-                "echo Your settings and downloads are untouched. Get the zip from the releases page instead:\r\n"
-                "echo %s/releases/latest\r\npause\r\nexit /b 1\r\n"
-                % (_bat_path(src), _bat_path(BASE_DIR), _bat_path(BASE_DIR),
-                   _bat_path(os.path.join(BASE_DIR, "Update RoyalRipper.bat")), APP_NAME, APP_REPO_URL))
+        f.write(_install_script(src, info["version"], pids))
+    # from here the update is "pending": if the copy is cut short (a power cut
+    # mid-robocopy), the next start can tell an unfinished install from a
+    # finished one and offer the same version again
+    _save_json(PENDING_UPDATE_FILE, {"version": info["version"]})
     return script
+
+
+def _install_script(src, version, pids=()):
+    """The bat that installs a prepared update once the app has closed: wait
+    for the given pids to exit, robocopy the new files over the install
+    folder, then start "Update RoyalRipper.bat". A copy that can't finish (a
+    file locked, the disk full) says so in plain words and leaves the old
+    install alone - robocopy is re-runnable, so the next attempt finishes it.
+    Tests pass no pids to run it at once."""
+    wait = "".join(':wait%d\r\ntasklist /fi "PID eq %d" 2>nul | find " %d " >nul\r\n'
+                   'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait%d)\r\n' % (p, p, p, p) for p in pids)
+    return ("@echo off\r\ntitle %s update to v%s\r\necho Installing %s v%s - waiting for %s to close ...\r\n"
+            % (APP_NAME, version, APP_NAME, version, APP_NAME) + wait +
+            'robocopy "%s" "%s" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul\r\n'
+            "if errorlevel 8 goto failed\r\n"
+            'cd /d "%s"\r\n'
+            'start "" cmd /c call "%s"\r\n'
+            "exit /b 0\r\n"
+            ":failed\r\n"
+            "echo.\r\necho Couldn't copy the new files into the %s folder (is a file open somewhere?).\r\n"
+            "echo Your settings and downloads are untouched. Get the zip from the releases page instead:\r\n"
+            "echo %s/releases/latest\r\npause\r\nexit /b 1\r\n"
+            % (_bat_path(src), _bat_path(BASE_DIR), _bat_path(BASE_DIR),
+               _bat_path(os.path.join(BASE_DIR, "Update RoyalRipper.bat")), APP_NAME, APP_REPO_URL))
+
+
+def finish_pending_update(log=print):
+    """Resolve the marker prepare_app_update leaves, at the next start. If
+    this version is the marker's target, the copy finished: marker and
+    staging go, one plain line. If the install is older, the copy was cut
+    short (a power cut mid-robocopy): the marker stays so the update is
+    offered again, and one plain line says so. A marker older than this
+    install is stale and goes without a word."""
+    info = _load_json(PENDING_UPDATE_FILE, {}) or {}
+    target = version_tuple(info.get("version") or "")
+    if not target:
+        if os.path.isfile(PENDING_UPDATE_FILE):
+            try:
+                os.remove(PENDING_UPDATE_FILE)   # unreadable: don't nag about it forever
+            except OSError:
+                pass
+        return
+    if version_tuple(VERSION) > target:
+        try:
+            os.remove(PENDING_UPDATE_FILE)
+        except OSError:
+            pass
+        return   # stale: this install is already newer than the pending update
+    if version_tuple(VERSION) < target:
+        log("The last update to v%s didn't finish installing - Royal Ripper will offer it "
+            "again." % info["version"])
+        return
+    try:
+        os.remove(PENDING_UPDATE_FILE)
+    except OSError:
+        pass
+    shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # the staging is no longer needed
+    log("The update to v%s finished." % info["version"])
 
 
 # ------------------------------------------------------------ app updates and migration

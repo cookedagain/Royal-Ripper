@@ -57,7 +57,6 @@ if errorlevel 1 goto failed
 if not defined REBUILD goto finish
 echo.
 echo Rebuilding RoyalRipper.exe (a few minutes) ...
-if exist "RoyalRipper.exe" del /q "RoyalRipper.exe"
 %PY% royalripper.py --build
 if errorlevel 1 goto failed
 
