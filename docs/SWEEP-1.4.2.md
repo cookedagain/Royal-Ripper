@@ -602,3 +602,71 @@ Verified 3x green under the same load that killed the old bound.
 Gates after the follow-ups: 855 tests OK on 3.14.6 (237.0 s) and 3.12.10 (235.7 s);
 pyflakes clean both (royalripper.py + tests + the whole ripper/ tree, 28 files);
 kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
+
+## Phase 6 - Time and scheduling (2026-12-18, commit 62d2ce889)
+
+The plan's scenario list, pinned with fake clocks in the new `tests/suite_phase6.py`
+(14 tests, ~1 s): a DST change in Australia/Sydney during a scheduled "Start at",
+midnight rollover, the PC clock jumping, sleep/resume mid-download and mid-60-second
+countdown, the watch-list daily check after a week offline, leaving-soon dates
+across time zones, expired items - nothing fires twice, nothing fires never,
+countdowns can't be skipped. Everything runs on fakes: a `_FakeZone` (AEST/AEDT
+rules in miniature, offset decided by the UTC instant, CRT-style standard-time
+resolution for ambiguous and skipped hours) is patched in as the queue's `time`
+module, so the arming tests don't depend on the machine's zone at all; the
+countdown tests drive `_FakeRoot` timers directly; the watchdog tests run the real
+watchdog thread against a controllable fake clock and a short python child.
+
+**One production bug came out of it, failing-first** (`_watch_progress` in
+queue.py): the growth sampler's recency floor was `item["started"] - 5` on the
+wall clock. If the PC's clock steps BACKWARDS mid-row (an NTP correction or a
+manual change), every file written after the step carries an mtime behind the
+row's start - permanently invisible to the sampler, so a silently working mux or
+encoder (no output lines, growth its only progress signal) would be read as hung
+and killed at the first look past the limit. Fix: the floor is now
+`min(started, time.time()) - 5` - it can never sit in the future, so post-step
+files are seen, while pre-row junk in the save folder still doesn't count as
+progress on the first look. Red first (`test_a_clock_step_backwards_cannot_blind_
+the_growth_check` killed the grower at clock+35), green after; suite_phase5's 18
+watchdog pins stayed green.
+
+Everything else passed as-is - the pins are characterisation proof:
+- Timed start (`TimedStartClockTests`): arming across the Sydney spring change
+  (Sat 23:30 AEST -> Sun 03:30) arms 3 h, not 4 (the skipped hour is not waited
+  through); across the fall change (Sat 23:30 AEDT -> Sun 02:30) it arms 4 h, not
+  3 (the repeated hour is lived twice); both come from the code already resolving
+  the target through `time.mktime` with isdst left to the CRT - the pin is that
+  wall time, not a seconds-per-clock-hour delta, is what gets armed. "Tomorrow
+  00:05" from 23:58 arms 7 minutes (mday+1 normalisation), and the label says
+  "00:05 tomorrow". A clock jump after arming can't make the start fire twice or
+  never: the armed delay is a promise, firing pops the timer state, and nothing
+  is left to fire again.
+- When-done countdown (`WhenDoneResumeTests`): the 60-second countdown is a
+  number counted down by 1-second ticks, not a wall-clock deadline - a sleep in
+  the middle (no ticks for half an hour) just extends the wait, the Cancel
+  window survives, the power command fires exactly once at the end, and a fresh
+  countdown after a post-gap cancel still runs its full length once.
+- Watchdog under sleep (`WatchdogResumeTests`): a sleep SHORTER than the limit
+  never kills a healthy row (the stall clock is under the limit when the ticks
+  resume); a sleep PAST the limit with no output and no file growth kills the
+  tool's tree and says so in plain words - which is the honest reading, since
+  the row genuinely made no progress for longer than a full window.
+- Watch list (`WatchListCatchUpTests`): a stamp a week old (the PC off, or the
+  app closed) checks exactly once, never twice the same day, and the hourly
+  loop re-arms either way; an episode whose air day arrived while offline is
+  picked up on the next hourly pass even with a fresh stamp and the daily
+  engine off; an empty watch list, a busy tools moment, or a missing yt-dlp all
+  stay quiet but keep the loop alive (nothing fires never).
+- Leaving soon (`LeavingSoonClockTests`): seven real days across either Sydney
+  change still read "in 7 days" - calendar-day counting in the viewer's zone,
+  never blocks of 24 hours (a naive seconds-floor would say "in 6 days" across
+  the spring change on this machine); the label's day part is always the same
+  conversion the Leaves column shows. An entry whose leaving date has passed is
+  out of the leaving-soon panel whatever the window says, the window's far edge
+  is inclusive, and its label reads "gone". ("Across time zones" is pinned as
+  the zone-consistent day arithmetic: both timestamps go through the same local
+  conversion, so a site's UTC instant and the viewer's clock never disagree
+  about what day it is.)
+
+Gates: 869 tests OK on 3.14.6 (238.4 s) and 3.12.10 (238.1 s); pyflakes clean both
+Pythons; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.

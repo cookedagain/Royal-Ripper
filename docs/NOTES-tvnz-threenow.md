@@ -3928,3 +3928,51 @@ Three things in one session, in order.
   sweep OK: 66, GUI smoke == all good. Commit e5ad6fc78 (code+tests); SWEEP
   section and this note in the next commit; then the plan DONE marker, and
   Phase 5 is closed.
+
+## 2026-12-18 (later) - sweep-1.4.2: Phase 6 time and scheduling
+
+Plan L77-81, one phase in this session after closing Phase 5's follow-ups.
+Commits: code+tests, then docs, then the plan DONE marker (hashes below).
+
+- New tests/suite_phase6.py, 14 tests, ~1 s, registered in the entry point.
+  Fake clocks throughout: a _FakeZone (AEST/AEDT rules in miniature, offset
+  decided by the UTC instant so the fall-back hour is lived twice, CRT-style
+  standard-time resolution for the spring gap) patched in as the queue's time
+  module - the arming tests don't depend on the machine's zone; _FakeRoot
+  timers driven by hand for the countdown; the real watchdog thread against a
+  controllable fake clock plus a short python child (RR_GATE file) for the
+  sleep/resume tests.
+- ONE production bug found, failing-first: _watch_progress's recency floor was
+  started - 5 on the wall clock. A wall-clock step BACKWARDS mid-row (NTP fix,
+  manual change) put every file written after the step behind the row's start
+  - permanently invisible to the sampler - so a silent mux/encoder whose only
+  progress signal is file growth would be read as hung and killed at the first
+  look past the limit. Fix: floor = min(started, time.time()) - 5 (never in
+  the future; pre-row junk still doesn't count on the first look). The test
+  was red (grower killed at clock+35), then green; suite_phase5's 18 watchdog
+  pins stayed green.
+- Everything else was characterisation and passed as-is, which is the point:
+  arming across Sydney's spring change arms 3 h not 4 (mktime + isdst to the
+  CRT resolves wall time); across the fall change 4 h not 3; "tomorrow 00:05"
+  from 23:58 arms 7 min and says so; a clock jump after arming can't fire
+  twice or never (the delay is a promise; firing pops the state). The 60 s
+  when-done countdown is tick-counted, so a sleep mid-countdown extends the
+  wait, Cancel survives the gap, the power command fires exactly once.
+  Watchdog under sleep: shorter than the limit never kills a healthy row;
+  past the limit with no output and no growth kills with the plain words.
+  Watch list: a week-old stamp checks exactly once, never twice the same day;
+  an air day that arrived offline is picked up even with a fresh stamp and
+  the daily engine off; empty list / busy tools / no yt-dlp stay quiet but
+  the hourly loop never dies. Leaving soon: 7 real days across either Sydney
+  change still read "in 7 days" (calendar days in the viewer's zone, not
+  24-hour blocks - a seconds-floor would say 6 across the spring change
+  here); expired entries leave the panel whatever the window, far edge
+  inclusive, label says "gone".
+- Session shape: Phase 5 follow-ups closed (items 1-3, commits e5ad6fc78 /
+  627e2d06b / 594f33d03), then this phase. Phase 7 (scale and
+  responsiveness) is next per the plan - one phase per session, so it starts
+  in the NEXT session.
+- Gates: 869 tests OK on 3.14.6 (238.4 s) and 3.12.10 (238.1 s), pyflakes
+  clean both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
+  62d2ce889; this note and the SWEEP section in the next; then the plan DONE
+  marker.
