@@ -31,12 +31,18 @@ Then the rest of the report.
 ## Quality gates (run before claiming anything works)
 From the tree you actually changed (dev = `Z:\Royal-Ripper`), on BOTH Python 3.14
 (`C:/Python314/python.exe`) and Python 3.12.10 (`C:/Python312/python.exe`):
-1. `python -m unittest tests.test_royalripper` — 536 tests, ~3.5 min. (pytest is NOT installed.)
-2. `python -m pyflakes royalripper.py tests/test_royalripper.py` (plus every `tests/suite_*.py`).
-3. Kwarg sweep: `python logs/rel120/_kwarg_sweep.py royalripper.py` — expect "OK: 65 module functions".
-4. GUI smoke: `python docs/_gui_smoke121.py` — verdict `== all good`; window withdrawn, dialogs recorded.
-5. Protected block: `SplitGuards.test_protected_block_hash_matches_the_pre_split_text` (SHA256 `d7cd4ce4...`) green.
-6. Working-folder guard: `ZzWorkingFolderUntouchedTests` (last test in the suite) green.
+1. `python -m unittest tests.test_royalripper` — ~900 tests, ~4.5 min. (pytest is NOT installed.)
+2. `python -m unittest tests.suite_perf` — the perf gate, run ALONE (idle machine): the
+   wall-clock budget tests (100k-history load under a second, the 200 ms UI-watchdog scale
+   scenarios, the UiWatch headroom check) live there since the owner's 2026-12-18 call, NOT
+   inside the main suite — they measure the app, not the machine, so a loaded machine
+   starves them by design. The main suite itself must stay green under load (verified at
+   one spinner per logical core, both Pythons).
+3. `python -m pyflakes royalripper.py tests/test_royalripper.py` (plus every `tests/suite_*.py`).
+4. Kwarg sweep: `python logs/rel120/_kwarg_sweep.py royalripper.py` — expect "OK: 66 module functions".
+5. GUI smoke: `python docs/_gui_smoke121.py` - verdict `== all good`; window withdrawn, dialogs recorded.
+6. Protected block: `SplitGuards.test_protected_block_hash_matches_the_pre_split_text` (SHA256 `d7cd4ce4...`) green.
+7. Working-folder guard: `ZzWorkingFolderUntouchedTests` (last test in the suite) green.
 
 **RR_TEST_BIN** — the ffmpeg-dependent tests (decode-verify, sidecars) run against the
 folder named by `RR_TEST_BIN` (e.g. the runtime copy's `bin`, with `ffmpeg.exe`/`ffprobe.exe`);

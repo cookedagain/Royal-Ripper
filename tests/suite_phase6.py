@@ -286,11 +286,42 @@ class WatchdogResumeTests(unittest.TestCase):
         p.args = [sys.executable, "-c", code or self.GATE_CODE]  # what the words name
         return p
 
-    def _wait_ticks(self, clock, n, limit=10.0):
+    def _wait_ticks(self, clock, n, limit=60.0):
+        """Wait for the watchdog thread to have ticked n times. The bound is a
+        wait, not a budget: under a machine full of spinners each 0.05 s tick
+        sleep can stretch to seconds, and the verdicts here are about what the
+        watchdog does, never about how fast."""
         end = time_mod.monotonic() + limit
         while clock["calls"] < n and time_mod.monotonic() < end:
             time_mod.sleep(0.01)
         return clock["calls"] >= n
+
+    def _advance_on_growth(self, app, clock, path, total=70.0, step=35.0, bound=120.0):
+        """Move the fake clock forward only across growth the sampler hasn't
+        seen yet (a file grown past its own last snapshot) and only a watchdog
+        tick apart - so no look can ever find a full quiet limit with nothing
+        new, whatever the machine is doing (the trap that killed this test
+        under load). -> the amount advanced."""
+        end = time_mod.monotonic() + bound
+        gated = clock["calls"]
+        advanced = 0.0
+        while advanced < total and time_mod.monotonic() < end:
+            act = app._watch_acts.get("i1")
+            snap = act["files"] if act else None
+            try:
+                st = os.stat(path)
+                key = (st.st_size, st.st_mtime)
+            except OSError:
+                key = None
+            unseen = act is not None and key is not None \
+                and (snap is None or snap.get(path) != key)
+            if unseen and clock["calls"] > gated:
+                gated = clock["calls"]
+                clock["t"] += step
+                advanced += step
+            else:
+                time_mod.sleep(0.005)
+        return advanced
 
     def test_a_short_sleep_does_not_kill_a_healthy_row(self):
         app, item, logs, clock = self._watch_app(down=30)
@@ -316,7 +347,7 @@ class WatchdogResumeTests(unittest.TestCase):
             self.assertEqual(p.poll(), 0)
         finally:
             app._watch_stop("i1", ev)
-        self.assertTrue(ev.wait(2), "the watchdog thread never came back")
+        self.assertTrue(ev.wait(30), "the watchdog thread never came back")
 
     def test_a_sleep_is_never_a_hang_until_the_row_wastes_its_window(self):
         """The PC sleeping is not the tool hanging: waking from a sleep far past
@@ -338,7 +369,7 @@ class WatchdogResumeTests(unittest.TestCase):
             # awake: from here the clock flows the way a real monotonic does,
             # and the row only dies if it now sits silent for a full window
             clock["flow"] = time_mod.monotonic()
-            end = time_mod.monotonic() + 10
+            end = time_mod.monotonic() + 60
             while not any("stopped responding" in l for l in logs) \
                     and time_mod.monotonic() < end:
                 time_mod.sleep(0.02)
@@ -352,7 +383,7 @@ class WatchdogResumeTests(unittest.TestCase):
                 ["The PC was asleep - downloads carry on."])  # still exactly one
         finally:
             app._watch_stop("i1", ev)
-        self.assertTrue(ev.wait(2), "the watchdog thread never came back")
+        self.assertTrue(ev.wait(30), "the watchdog thread never came back")
 
     def test_two_rows_wake_together_and_the_line_is_logged_once(self):
         """The wake is app-wide: every running row's no-progress clock restarts,
@@ -414,28 +445,27 @@ class WatchdogResumeTests(unittest.TestCase):
         """The wall clock steps back an hour mid-row (NTP or a manual change):
         files written after that carry mtimes behind the row's start - they must
         still count, or a silently working mux would be read as hung and killed
-        the first time the sampler looked at the folder."""
+        the first time the sampler looked at the folder. The clock moves only
+        when this test moves it, and only across growth the sampler hasn't
+        seen yet, so a loaded machine can't starve the tool into a false hang."""
         code = self.GROW_CODE
         app, logs, clock, gate, p, ev = self._watch_row(
             item_over={"started": time_mod.time() + 3600}, code=code)
         try:
             self.assertTrue(self._wait_ticks(clock, 3), "the watchdog never ticked")
-            clock["t"] += 35   # past the 30 s limit: now the folder must speak
-            self.assertTrue(self._wait_ticks(clock, 6), "the sampler stopped looking")
+            moved = self._advance_on_growth(app, clock, os.environ["RR_GROW_FILE"],
+                                            total=70.0)   # two past-the-limit steps
+            self.assertEqual(moved, 70.0, "the sampler stopped looking")
             self.assertFalse(any("stopped responding" in l for l in logs),
                              "a clock step backwards blinded the growth check")
             self.assertFalse(any("The PC was asleep" in l for l in logs),
                              "a wall-clock step alone was taken for a sleep")
-            clock["t"] += 35   # and again, later: growth keeps being credited
-            self.assertTrue(self._wait_ticks(clock, 9), "the sampler stopped looking")
-            self.assertFalse(any("stopped responding" in l for l in logs))
-            self.assertFalse(any("The PC was asleep" in l for l in logs))
             open(gate, "wb").close()
-            p.wait(10)
+            p.wait(30)
             self.assertEqual(p.poll(), 0)
         finally:
             app._watch_stop("i1", ev)
-        self.assertTrue(ev.wait(2), "the watchdog thread never came back")
+        self.assertTrue(ev.wait(30), "the watchdog thread never came back")
 
 
 class WatchListCatchUpTests(unittest.TestCase):

@@ -385,17 +385,74 @@ class ZeroByteAndMux(_FakeToolCase):
             "ffmpeg is missing - Settings > Tools & engines > Reinstall")
 
 
+class _FakeClock:
+    """The watchdog's clock under the test's hand: nothing moves unless the
+    test advances it, so no verdict depends on how fast the machine really
+    runs. (These tests used a scaled real clock - monotonic() * 40 - and a
+    loaded machine still broke them: the fake seconds kept flowing while the
+    starved tool stopped making progress, so a healthy row read as hung.)
+    calls counts reads, so a test can require a watchdog tick between two of
+    its own advances."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.now
+
+    def advance(self, dt):
+        self.now += dt
+
+
 class Watchdog(_FakeToolCase):
     """The plan's check, part 1: hangs are DETECTED, not just killable. A tool with
     no new output AND no file growth for the limit is killed and the row fails with
     plain words, the queue carries on, and the when-done action still fires. The
-    limits and the clock are plain attributes, so these run in seconds."""
+    limits and the clock are plain attributes: the clock is a _FakeClock the test
+    advances by hand, so a verdict never depends on real elapsed time."""
 
     def _fast_watch(self, app, down=30, mux=60):
         app.watchdog_down = down
         app.watchdog_mux = mux
         app.watchdog_tick = 0.05
-        app.watch_clock = lambda: time_mod.monotonic() * 40  # 1 real second = 40 fake ones
+        app.watchdog_sleep = 10 ** 9   # the test's big advances are never a PC sleep
+        self.clock = _FakeClock()
+        app.watch_clock = self.clock
+
+    def _advance_until(self, done, limit, bound=60.0):
+        """Advance the fake clock a full limit per round until done() lands or
+        the real-time bound passes: the clock moves only when the test moves
+        it, so a loaded machine stretches the waits but never changes the
+        verdict."""
+        end = time_mod.monotonic() + bound
+        while not done():
+            if time_mod.monotonic() > end:
+                return False
+            self.clock.advance(limit + 10.0)
+            time_mod.sleep(0.05)   # one tick's worth of a chance to act on it
+        return True
+
+    def _advance_on_progress(self, evidence, limit, total, bound=90.0):
+        """Pile up `total` fake seconds of quiet while the tool keeps working:
+        each quarter-limit advance is taken only while the sampler still has
+        unseen progress waiting (evidence(): a file grown past its last
+        snapshot, or a log line newer than the last) and a tick has run since
+        the previous advance. A look then either comes too early (the window
+        is not up yet) or finds the waiting progress - a full quiet limit with
+        nothing new can never be seen, whatever the machine is doing."""
+        end = time_mod.monotonic() + bound
+        gated = self.clock.calls
+        advanced = 0.0
+        while advanced < total and time_mod.monotonic() < end:
+            if evidence() and self.clock.calls > gated:
+                gated = self.clock.calls
+                self.clock.advance(limit / 4.0)
+                advanced += limit / 4.0
+            else:
+                time_mod.sleep(0.01)
+        return advanced >= total
 
     def test_a_hung_tool_is_killed_the_row_says_why_and_the_queue_goes_on(self):
         calls, app = self._app(("https://example.com/e1", "https://example.com/e2"))
@@ -414,6 +471,9 @@ class Watchdog(_FakeToolCase):
         ripper.gui.queue.popen = fake
         t = threading.Thread(target=app._worker, args=(self.exe,), daemon=True)
         t.start()
+        self.assertTrue(
+            self._advance_until(lambda: any("stopped responding" in c for c in calls), 30),
+            "the watchdog never killed the hung tool")
         t.join(60)
         self.assertFalse(t.is_alive(), "the queue never came back from the hung tool")
         i1, i2 = app.items["i1"], app.items["i2"]
@@ -439,18 +499,31 @@ class Watchdog(_FakeToolCase):
 
     def test_growth_keeps_a_silent_tool_alive(self):
         calls, app = self._app()
-        self._fast_watch(app, down=10)  # fires after 0.25s real without growth
+        self._fast_watch(app, down=10)  # a full fake limit of silence must not kill
         creep = os.path.join(self.outdir, "creeping.part")
         os.environ["RR_CREEP_FILE"] = creep
         self.addCleanup(os.environ.pop, "RR_CREEP_FILE", None)
         ripper.gui.queue.popen = _intercept("creep", self.script)
         t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
         t.start()
-        time_mod.sleep(1.2)  # several ticks; the part file grew the whole time
-        self.assertNotIn("stopped responding", "\n".join(calls))
+
+        def fresh_growth():
+            act = (app.__dict__.get("_watch_acts") or {}).get("i1")
+            if act is None:
+                return False                # the watchdog isn't watching yet
+            try:
+                st = os.stat(creep)
+            except OSError:
+                return False
+            snap = act["files"]             # the sampler's own last snapshot
+            return snap is None or snap.get(creep) != (st.st_size, st.st_mtime)
+
+        survived = self._advance_on_progress(fresh_growth, 10, total=40.0)
         live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
                 for p in procs if p.poll() is None]
-        self.assertTrue(live, "the growing tool was killed anyway")
+        self.assertTrue(survived and live,
+                        "the growing tool was killed anyway (survived=%s)" % survived)
+        self.assertNotIn("stopped responding", "\n".join(calls))
         app.stop()
         t.join(30)
         self.assertFalse(t.is_alive())
@@ -462,11 +535,20 @@ class Watchdog(_FakeToolCase):
         ripper.gui.queue.popen = _intercept("noisy", self.script)
         t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
         t.start()
-        time_mod.sleep(1.2)
-        self.assertNotIn("stopped responding", "\n".join(calls))
+        seen = [0]
+
+        def fresh_lines():
+            if len(calls) > seen[0]:        # a line the sampler hasn't stamped yet
+                seen[0] = len(calls)
+                return True
+            return False
+
+        survived = self._advance_on_progress(fresh_lines, 10, total=40.0)
         live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
                 for p in procs if p.poll() is None]
-        self.assertTrue(live, "the chatty tool was killed anyway")
+        self.assertTrue(survived and live,
+                        "the chatty tool was killed anyway (survived=%s)" % survived)
+        self.assertNotIn("stopped responding", "\n".join(calls))
         app.stop()
         t.join(30)
         self.assertFalse(t.is_alive())
@@ -479,11 +561,16 @@ class Watchdog(_FakeToolCase):
         ripper.gui.queue.popen = _intercept("hang", self.script)
         t = threading.Thread(target=app._worker_loop, args=(self.exe,), daemon=True)
         t.start()
-        time_mod.sleep(1.0)  # well past the limit: a live row must still be recording
+        end = time_mod.monotonic() + 30
+        live = []
+        while time_mod.monotonic() < end:   # state wait: the row is really running
+            live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
+                    for p in procs if p.poll() is None]
+            if live:
+                break
+            time_mod.sleep(0.05)
+        self.assertTrue(live, "the live recording never started running")
         self.assertFalse(app.__dict__.get("_watch_acts"), "a live row got a watchdog")
-        live = [p for procs in (app.__dict__.get("_row_procs") or {}).values()
-                for p in procs if p.poll() is None]
-        self.assertTrue(live, "the live recording was killed anyway")
         app.stop()
         t.join(30)
         self.assertFalse(t.is_alive())
@@ -522,6 +609,8 @@ class Watchdog(_FakeToolCase):
             box.append(app._recipe_finish("yt-dlp", "i1", {"site_compare": False}, st))
         t = threading.Thread(target=work, daemon=True)
         t.start()
+        self.assertTrue(self._advance_until(lambda: bool(box), 30, bound=60.0),
+                        "the hung mux was never killed")
         t.join(20)
         self.assertFalse(t.is_alive(), "the hung mux was never killed")
         self.assertEqual(box[0], ("Failed", 1))
