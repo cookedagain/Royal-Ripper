@@ -574,6 +574,32 @@ def _history_saver():
     return _HIST_SAVER
 
 
+HISTORY_CAP = 10000     # entries a compaction pass keeps - about a year of heavy use
+HISTORY_SLACK = 1000    # the file may grow this far past the cap before a pass runs
+_HIST_ADDED = 0         # entries appended since the last compaction check
+
+
+def _hist_compact():
+    """The history file is append-only, so a year of heavy use would grow it
+    without bound: once it holds more than HISTORY_CAP + HISTORY_SLACK entries,
+    one pass rewrites it down to its newest HISTORY_CAP entries - atomically, so
+    a kill mid-rewrite leaves the old file intact. Runs on the history saver's
+    thread right after an append (never the window's); the line count is read
+    fresh each time, so the trigger can't drift."""
+    try:
+        with open(HISTORY_FILE, "rb") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    if len(lines) <= HISTORY_CAP + HISTORY_SLACK:
+        return
+    try:
+        write_atomic(HISTORY_FILE, b"".join(lines[-HISTORY_CAP:]).decode("utf-8", "replace"))
+    except (OSError, UnicodeError):
+        return
+    _HIST_CACHE["key"] = None   # the file just changed under the cache's feet
+
+
 def add_history(entry):
     """Append to the history through the saver thread: the line is built here
     (cheap, no I/O) and the append is debounced - about one disk write every
@@ -613,6 +639,11 @@ def _write_history_pending(_poke=None):
     with _HIST_LOCK:
         del _HIST_PENDING[:len(lines)]  # exactly the lines just written; newer ones stay
     _HIST_CACHE["key"] = None  # the lines are on disk now; the next read starts from the file
+    global _HIST_ADDED
+    _HIST_ADDED += len(lines)
+    if _HIST_ADDED >= HISTORY_SLACK:  # cheap trigger: read the whole file only
+        _HIST_ADDED = 0               # once per ~HISTORY_SLACK new entries
+        _hist_compact()
 
 def unseen_episodes(urls, history=None):
     """The queue-only-new preference: which of a show's episode addresses the

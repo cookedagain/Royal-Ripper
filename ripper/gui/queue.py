@@ -50,6 +50,8 @@ from royalripper import seven_renditions, _slice_crawl, drm_suspect, fetch_dash_
 _LOG_SAVER = None
 _LOG_LOCK = threading.Lock()
 _LOG_PENDING = []    # log blocks waiting for the saver's next append
+LOG_KEEP_DAYS = 30   # daily log files older than this are pruned, once a session
+_LOGS_PRUNED = False  # this session already pruned the old daily logs
 
 
 def _log_saver():
@@ -68,6 +70,7 @@ def _append_log_lines(_poke=None):
     """The log saver's write fn: every pending block appended in one open.
     Blocks only leave the list once they're on disk - a failed write keeps them
     for the next flush."""
+    global _LOGS_PRUNED
     with _LOG_LOCK:
         blocks = _LOG_PENDING[:]
     if not blocks:
@@ -82,6 +85,30 @@ def _append_log_lines(_poke=None):
         return
     with _LOG_LOCK:
         del _LOG_PENDING[:len(blocks)]  # exactly the blocks just written; newer ones stay
+    if not _LOGS_PRUNED:   # first write of a session: the old daily logs go, on this
+        _LOGS_PRUNED = True  # saver thread - never the window's (see _prune_old_logs)
+        _prune_old_logs()
+
+
+def _prune_old_logs(keep_days=None, now=None):
+    """The daily log files would pile up forever: delete the ones older than
+    LOG_KEEP_DAYS days. Runs on the log saver's thread once a session; today's
+    file always stays, and anything that isn't a dated royalripper log is left
+    alone. |now| is injectable so tests don't wait a month."""
+    keep = LOG_KEEP_DAYS if keep_days is None else keep_days
+    now = time.time() if now is None else now
+    cut = time.strftime("%Y-%m-%d", time.localtime(now - max(0, keep) * 86400))
+    try:
+        names = os.listdir(LOG_DIR)
+    except OSError:
+        return
+    for name in names:
+        m = re.match(r"^royalripper-(\d{4}-\d{2}-\d{2})\.txt$", name)
+        if m and m.group(1) < cut:
+            try:
+                os.remove(os.path.join(LOG_DIR, name))
+            except OSError:
+                pass  # best effort - whatever survived goes next session
 
 # The ways yt-dlp says it couldn't read the browser's cookies (the same family
 # ripper.logs maps to plain words) - these are worth one private-copy retry for Firefox.

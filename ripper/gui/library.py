@@ -179,21 +179,25 @@ class LibraryMixin:
                 w.get("name", ""), w["url"], w.get("match", ""), last,
                 w.get("found") or "never", watch_next_text(w, daily, age), w.get("got", 0)))
         self._resort("watch")
-        self._fill_leaving()
+        self._fill_leaving(got)
 
-    def _fill_leaving(self):
+    def _fill_leaving(self, got=None):
         """The leaving-soon list under the watch list: episodes of watched shows the site
         drops within the setting's days and that haven't been downloaded yet, soonest
         first. The store is what the watch checks record - a show the site gives no
-        dates for simply never appears."""
+        dates for simply never appears. |got| is the archive set the caller already
+        read: one read per fill, not one per row - a year-sized archive read once
+        for every leaving row is a blocking call the scale sweep caught."""
         if not hasattr(self, "l_tree"):
             return
         self.l_tree.delete(*self.l_tree.get_children())
+        if got is None:
+            got = archive_set()
         rows = []
         for w in self.watch:
             name = w.get("name") or w["url"]
             for r in expiring_soon(w.get("leaving") or [], self.v["expiring_days"].get()):
-                if in_archive(r.get("aid")):
+                if r.get("aid") in got:
                     continue  # already downloaded - it isn't going anywhere
                 rows.append((r["expires"], name, r))
         rows.sort(key=lambda p: p[0])

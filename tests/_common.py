@@ -52,6 +52,7 @@ __all__ = [
     'SEASON_PAGE',
     'SHOW_PAGE',
     'SimpleNamespace',
+    'UiWatch',
     '_mk_init',
     '_mk_seg',
     '_mk_sub_init',
@@ -321,6 +322,87 @@ SEASON_PAGE = (
     r'\"items\":[{\"urlCode\":\"tpv261207hralg\",\"title\":\"Ep.37\",\"subTitle\":\"Sun 07 Dec\"},'
     r'{\"urlCode\":\"tpv261202mopye\",\"title\":\"Ep.33\",\"subTitle\":\"Wed 02 Dec\"}]}'
 )
+class UiWatch:
+    """The UI-thread watchdog for tests (plan 1.4.2 phase 7): fail when the Tk
+    main thread goes longer than `limit` seconds (default 0.2) without
+    processing events. A heartbeat `after` callback keeps re-arming itself on
+    the Tk thread; run()/pump() bracket each operation and the heartbeat
+    records any gap between two of its own beats that outlasts the limit -
+    exactly a stretch in which the window couldn't answer an event (a slow
+    callback, a blocking call inside one). __exit__ raises an AssertionError
+    naming the slow operations, so a test fails on the stall itself instead of
+    some later symptom. Used as a context manager:
+
+        with UiWatch(root) as ui:
+            ui.run(app.add_urls, "add 300 links")
+    """
+
+    def __init__(self, root, limit=0.2):
+        self.root = root
+        self.limit = limit
+        self.stalls = []          # (label, seconds) - one per stalled stretch
+        self._beat_last = 0.0
+        self._label = "ui"
+        self._watching = False
+        self._alive = True
+
+    def _beat(self):
+        """The heartbeat: runs on the Tk thread, whenever the window answers
+        events. The gap between two beats is what the watchdog judges."""
+        if not self._alive:
+            return
+        now = time.monotonic()
+        if self._watching and now - self._beat_last > self.limit:
+            self.stalls.append((self._label, now - self._beat_last))
+        self._beat_last = now
+        try:
+            self._after_id = self.root.after(5, self._beat)
+        except Exception:
+            self._alive = False   # the window died mid-watch
+
+    def __enter__(self):
+        self._alive = True
+        self._after_id = None
+        self._beat()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        self._alive = False
+        self._watching = False
+        aid, self._after_id = getattr(self, "_after_id", None), None
+        if aid is not None:           # stop the heartbeat before the window dies:
+            try:                      # a pending beat would print a Tcl error
+                self.root.after_cancel(aid)
+            except Exception:
+                pass
+        if et is None and self.stalls:
+            worst = max(g for _l, g in self.stalls)
+            shown = "; ".join("%s %.0f ms" % (l, g * 1000) for l, g in self.stalls[:4])
+            raise AssertionError("the UI thread stalled past %.0f ms (%.0f ms worst): %s%s"
+                                 % (self.limit * 1000, worst * 1000, shown,
+                                    " ..." if len(self.stalls) > 4 else ""))
+
+    def _bracket(self, label, work, settle):
+        self._label = label
+        self._watching = True
+        self._beat_last = time.monotonic()
+        work()
+        end = time.monotonic() + settle
+        while time.monotonic() < end:
+            self.root.update()    # the first heartbeat here closes (and judges) the gap
+        self._watching = False
+
+    def run(self, fn, label=None, settle=0.03):
+        """One UI operation on the Tk thread. fn must not pump the window itself
+        (no update()/mainloop() inside) or its stall is measured short."""
+        self._bracket(label or (getattr(fn, "__name__", "") or "step"), fn, settle)
+
+    def pump(self, seconds, label="pump"):
+        """A stretch of pumping the window (queued messages, afters) - watched
+        the same way, so one slow callback inside the pump is caught too."""
+        self._bracket(label, lambda: None, settle=seconds)
+
+
 SHOW_PAGE = (
     r'{\"tabSeasons\":{\"episodes\":{\"seasonOptions\":[{\"slug\":\"season-2026\",\"label\":\"Season 2026\",'
     r'\"episodeCount\":37,\"urlCode\":\"ss261006jfxzk\"},{\"slug\":\"season-2025\",\"label\":\"Season 2025\",'
