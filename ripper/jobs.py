@@ -1983,7 +1983,10 @@ def set_titlebar_dark(win, dark):
         return
     try:
         import ctypes
-        win.update_idletasks()
+        if win.winfo_viewable():  # only a shown window needs the layout flush:
+            win.update_idletasks()  # at startup it forced the whole widget
+            # tree's geometry pass synchronously - ~270 ms of the cold start
+            # - and the title bar takes the attribute at its first paint anyway
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
         val = ctypes.c_int(1 if dark else 0)
         for attr in (20, 19):

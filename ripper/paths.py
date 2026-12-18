@@ -14,7 +14,6 @@ everyone outside this module reads it as ripper.paths.USE_NIGHTLY.
 import json
 import locale
 import os
-import platform
 import re
 import shlex
 import sys
@@ -25,7 +24,19 @@ VERSION = "1.4.1"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
-ARM = platform.machine().lower() in ("arm64", "aarch64", "armv8l")
+def _arm_arch():
+    """The CPU architecture, lowercase. On Windows platform.machine() costs
+    ~170 ms at startup (WMI behind platform.uname) and the very same answer is
+    one environment read - the exact expression platform.py itself uses; only
+    other systems ask platform."""
+    if IS_WIN:
+        return (os.environ.get("PROCESSOR_ARCHITEW6432")
+                or os.environ.get("PROCESSOR_ARCHITECTURE") or "").lower()
+    import platform
+    return platform.machine().lower()
+
+
+ARM = _arm_arch() in ("arm64", "aarch64", "armv8l")
 EXE = ".exe" if IS_WIN else ""
 NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: no console flashing up on Windows
 
