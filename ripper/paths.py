@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
@@ -365,21 +366,29 @@ def write_atomic(path, text):
     """The one way state files are written: a temp file in the same folder, flush +
     fsync, then os.replace - a kill or power cut at any moment leaves the old file
     intact. The .new temp is deterministically named, so the next save overwrites
-    the one a kill left behind instead of littering."""
+    the one a kill left behind instead of littering. A reader holding the target
+    (the app's own panels read these files while the saver replaces them) makes
+    os.replace fail once on Windows; the swap is retried for about a second
+    instead of losing the save."""
     tmp = path + ".new"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    try:
-        os.replace(tmp, path)
-    except OSError:
-        try:  # a handled failure leaves no temp behind - the old file is untouched
-            os.remove(tmp)
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
         except OSError:
-            pass
-        raise
+            if time.monotonic() >= deadline:
+                try:  # a handled failure leaves no temp behind - the old file is untouched
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.02)  # the reader closes within milliseconds; wait it out
 
 
 def read_saved_text(path, raw):

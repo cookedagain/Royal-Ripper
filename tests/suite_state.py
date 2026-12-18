@@ -8,6 +8,7 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 import inspect
+import threading
 
 from tests._common import (  # noqa: F401
     json,
@@ -178,6 +179,49 @@ class AtomicWriteTests(StateSandbox):
             ripper.paths._save_json(path, {"a": 1})      # the writer swallows it, like before
         self.assertEqual(_read_bytes(path), b"OLD")
         self.assertFalse(_os.path.exists(path + ".new"))
+
+    def test_a_momentary_reader_cannot_fail_the_write(self):
+        # a reader holding the target when the swap fires (the app's own panels
+        # read these files while the saver thread replaces them) makes os.replace
+        # fail once on Windows - the loaded runs showed such a save being lost
+        # silently, the file keeping its old content. The write must ride the
+        # lock out instead of losing the save.
+        path = _os.path.join(self.base, "state.json")
+        _wrote(path, "OLD")
+        real = _os.replace
+        calls = []
+
+        def reader_holds_it_once(src, dst):
+            calls.append(1)
+            if len(calls) == 1:
+                raise PermissionError(5, "held by a reader")
+            return real(src, dst)
+
+        with mock.patch("os.replace", side_effect=reader_holds_it_once):
+            ripper.paths.write_atomic(path, "NEW")
+        self.assertEqual(len(calls), 2, "the swap must be retried, not given up")
+        self.assertEqual(_read_bytes(path), b"NEW")
+
+    def test_a_real_reader_holding_the_file_at_the_swap(self):
+        path = _os.path.join(self.base, "state.json")
+        _wrote(path, "OLD")
+        errors = []
+
+        def writer():
+            try:
+                ripper.paths.write_atomic(path, "NEW")
+            except OSError as e:                       # the old code lost the save here
+                errors.append(e)
+
+        with open(path) as reader:                     # holds the target open on Windows
+            t = threading.Thread(target=writer)
+            t.start()
+            time.sleep(0.05)                           # the swap fires while it's held
+            reader.close()                             # the reader goes away; a retry lands
+        t.join(5)
+        self.assertEqual(errors, [],
+                         "a concurrent reader must not make a state save fail")
+        self.assertEqual(_read_bytes(path), b"NEW")
 
     def test_fsync_lands_before_the_swap(self):
         order = []
