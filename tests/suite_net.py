@@ -1,4 +1,6 @@
 """net tests (split out of tests/test_royalripper.py, step 13)."""
+import inspect
+import threading
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
@@ -73,6 +75,38 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(args[i + 1], "http://127.0.0.1:8080")
         self.assertNotIn("--proxy", ripper.jobs.build_args("yt-dlp", "https://7plus.com.au/x",
                                                   dict(ripper.paths.DEFAULTS)))
+
+    def test_the_table_is_swapped_whole_never_half_emptied(self):
+        """F1-7, the owner's call: the map is built and assigned in one step.
+        clear()+update() left a window between the two calls where a request in
+        flight read an empty table and went out unproxied."""
+        src = inspect.getsource(ripper.net.set_proxies)
+        self.assertNotIn(".clear()", src,
+                         "set_proxies must swap the table whole, not clear it and refill it")
+
+    def test_a_request_mid_swap_never_loses_its_proxy(self):
+        ripper.net.set_proxies("sbs.com.au http://10.0.0.1:1")
+        stop = threading.Event()
+        misses = []
+
+        def reader():
+            while not stop.is_set():
+                if rr.proxy_for("https://www.sbs.com.au/show/x") is None:
+                    misses.append("a mid-swap request saw no proxy at all")
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        try:
+            for _ in range(500):
+                ripper.net.set_proxies("sbs.com.au http://10.0.0.2:2")
+                ripper.net.set_proxies("sbs.com.au http://10.0.0.1:1")
+        finally:
+            stop.set()
+            t.join(5)
+        self.assertEqual(misses, [],
+                         "a request during a table swap must see the old table or "
+                         "the new one whole, never an empty half")
+        self.assertEqual(rr.proxy_for("https://www.sbs.com.au/x"), "http://10.0.0.1:1")
 
 class SecurityTests(unittest.TestCase):
     """Regression tests for the hardening added in 1.1.3 (no network, no window)."""

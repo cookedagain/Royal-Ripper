@@ -54,7 +54,9 @@ _PROXY_MAP = {}
 
 
 def set_proxies(text):
-    """Replace the proxy table from Settings text. -> (entries kept, problem lines)."""
+    """Replace the proxy table from Settings text. -> (entries kept, problem lines).
+    The new table is built aside and assigned in one step (F1-7): a request that
+    lands mid-swap reads the old table complete or the new one, never an empty half."""
     m, problems = {}, []
     for n, line in enumerate((text or "").splitlines(), 1):
         line = line.strip()
@@ -72,9 +74,9 @@ def set_proxies(text):
             problems.append("line %d: the proxy needs a scheme (http:// or socks5://)" % n)
             continue
         m[host] = proxy
-    _PROXY_MAP.clear()
-    _PROXY_MAP.update(m)
-    return len(m), problems
+    global _PROXY_MAP
+    _PROXY_MAP = m  # swapped whole in one step: a request mid-swap sees the old
+    return len(m), problems  # table complete or the new one, never an empty half
 
 
 def proxy_for(url):
