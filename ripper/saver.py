@@ -23,14 +23,17 @@ SAVE_INTERVAL = 2.0  # the pacing ceiling the queue/history/log savers keep
 
 
 class Saver:
-    """One background writer: latest-wins payloads, paced writes, flushable."""
+    """One background writer: latest-wins payloads, paced writes, flushable.
+    The pacing clock is injectable (clock=): tests advance it by hand so no
+    test outcome depends on how fast the machine really waits."""
 
-    def __init__(self, write, interval=2.0, name="saves", start=True):
+    def __init__(self, write, interval=2.0, name="saves", start=True, clock=None):
         self.write = write
         self.interval = interval
         self.name = name
         self.writes = 0          # payloads written (tests and diagnostics)
         self.last_error = None   # the write fn's last exception, if any
+        self._clock = clock or time.monotonic  # tests pace with a fake clock
         self._cond = threading.Condition()
         self._pending = _NONE
         self._final = False      # the pending payload skips the pacing window
@@ -117,13 +120,13 @@ class Saver:
         """True when the pacing window was cut short (a flush, a final submit or
         close arrived), False when it simply ran out - either way the loop goes
         looking for work again, so a busy saver writes about once per interval."""
-        end = time.monotonic() + self.interval
+        end = self._clock() + self.interval
         while True:
             with self._cond:
                 if self._closed or self._flushing or self._final:
                     self._flushing = False
                     return True
-                left = end - time.monotonic()
+                left = end - self._clock()
                 if left <= 0:
                     return False
                 self._cond.wait(left)
