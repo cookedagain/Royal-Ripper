@@ -256,16 +256,25 @@ class WatchdogResumeTests(unittest.TestCase):
         "    time.sleep(0.02)\n")
 
     def _watch_app(self, down=30):
-        logs, clock = [], {"t": 0.0, "calls": 0}
+        logs = []
+        clock = {"t": 0.0, "calls": 0, "flow": None}
+
+        def the_clock():
+            clock["calls"] += 1
+            flow = clock["flow"]
+            # standing still until a test sets flow; then it runs at 40 fake
+            # seconds per real second, the way a real monotonic clock flows
+            return clock["t"] if flow is None \
+                else clock["t"] + (time_mod.monotonic() - flow) * 40.0
+
         app = SimpleNamespace(stop_flag=False, log=logs.append, logs=logs,
                               watchdog_down=down, watchdog_mux=down * 2,
-                              watchdog_tick=0.05,
-                              watch_clock=lambda: clock.__setitem__(
-                                  "calls", clock["calls"] + 1) or clock["t"])
+                              watchdog_sleep=50, watchdog_tick=0.05,
+                              watch_clock=the_clock)
         outdir = tempfile.mkdtemp(prefix="wd6-")
         self.addCleanup(shutil.rmtree, outdir, True)
         item = {"opts": {"outdir": outdir}}
-        for m in ("_watch_start", "_watch_stop", "_watch_progress"):
+        for m in ("_watch_start", "_watch_stop", "_watch_progress", "_watch_slept"):
             setattr(app, m, getattr(rr.App, m).__get__(app))
         return app, item, logs, clock
 
@@ -299,6 +308,8 @@ class WatchdogResumeTests(unittest.TestCase):
             self.assertTrue(self._wait_ticks(clock, 6),
                             "no tick ran while the slept-through clock was owed")
             self.assertFalse(any("stopped responding" in l for l in logs))
+            self.assertFalse(any("The PC was asleep" in l for l in logs),
+                             "a short gap was mistaken for a sleep")
             self.assertIsNone(p.poll(), "a short sleep killed a healthy tool")
             open(gate, "wb").close()   # the PC woke and the tool carried on
             p.wait(10)
@@ -307,31 +318,74 @@ class WatchdogResumeTests(unittest.TestCase):
             app._watch_stop("i1", ev)
         self.assertTrue(ev.wait(2), "the watchdog thread never came back")
 
-    def test_a_long_sleep_past_the_limit_kills_the_tool_with_plain_words(self):
-        app, item, logs, clock = self._watch_app(down=30)
-        gate = os.path.join(item["opts"]["outdir"], "gate")
-        p = self._gated_tool(gate)
-        self.addCleanup(self._ensure_dead, p)
-        saved_row = getattr(ripper.gui.queue.QueueMixin._tls, "row", None)
-        self.addCleanup(setattr, ripper.gui.queue.QueueMixin._tls, "row", saved_row)
-        ripper.gui.queue.QueueMixin._tls.row = "i1"
-        app._row_procs = {"i1": [p]}
-        ev = app._watch_start("i1", item)
+    def test_a_sleep_is_never_a_hang_until_the_row_wastes_its_window(self):
+        """The PC sleeping is not the tool hanging: waking from a sleep far past
+        the limit resets the row's stall clock and logs one plain line, and the
+        row is only killed if it then shows no progress for the full limit
+        after waking."""
+        app, logs, clock, gate, p, ev = self._watch_row(down=30)
         try:
             self.assertTrue(self._wait_ticks(clock, 3), "the watchdog never ticked")
-            clock["t"] += 100   # the PC slept 100 fake-seconds: past the 30 s limit
+            clock["t"] += 100   # the PC slept: far past the 30 s limit
+            self.assertTrue(self._wait_ticks(clock, 6), "no tick ran after the sleep")
+            self.assertFalse(any("stopped responding" in l for l in logs),
+                             "the sleep itself was judged a hang")
+            self.assertEqual(
+                [l for l in logs if "The PC was asleep - downloads carry on." in l],
+                ["The PC was asleep - downloads carry on."],  # exactly one line
+                "the wake was not announced, or was announced more than once")
+            self.assertIsNone(p.poll(), "the sleeping tool was killed anyway")
+            # awake: from here the clock flows the way a real monotonic does,
+            # and the row only dies if it now sits silent for a full window
+            clock["flow"] = time_mod.monotonic()
             end = time_mod.monotonic() + 10
             while not any("stopped responding" in l for l in logs) \
                     and time_mod.monotonic() < end:
                 time_mod.sleep(0.02)
             self.assertTrue(any("stopped responding" in l for l in logs),
-                            "a sleep past the limit was never judged a hang")
+                            "no progress for a full window after waking went unpunished")
             self.assertTrue(any("with no progress; Retry to try again." in l
                                 for l in logs))
-            self.assertEqual(p.wait(10), 1, "the hung tool's tree was not killed")
+            self.assertNotEqual(p.wait(10), 0, "the hung tool's tree was not killed")
+            self.assertEqual(
+                [l for l in logs if "The PC was asleep" in l],
+                ["The PC was asleep - downloads carry on."])  # still exactly one
         finally:
             app._watch_stop("i1", ev)
         self.assertTrue(ev.wait(2), "the watchdog thread never came back")
+
+    def test_two_rows_wake_together_and_the_line_is_logged_once(self):
+        """The wake is app-wide: every running row's no-progress clock restarts,
+        and the plain line is logged once no matter how many rows were running."""
+        app, item, logs, clock = self._watch_app(down=30)
+        saved_row = getattr(ripper.gui.queue.QueueMixin._tls, "row", None)
+        self.addCleanup(setattr, ripper.gui.queue.QueueMixin._tls, "row", saved_row)
+        ripper.gui.queue.QueueMixin._tls.row = "i1"
+        row_procs, evs = {}, {}
+        for iid in ("i1", "i2"):
+            row_procs[iid] = [self._gated_tool(
+                os.path.join(item["opts"]["outdir"], "gate" + iid))]
+        app._row_procs = row_procs
+        for iid in ("i1", "i2"):
+            evs[iid] = app._watch_start(iid, dict(item))
+        try:
+            self.assertTrue(self._wait_ticks(clock, 4), "the watchdogs never ticked")
+            clock["t"] += 100   # the PC slept past the limit with both rows running
+            self.assertTrue(self._wait_ticks(clock, 7), "no tick ran after the sleep")
+            asleep = [l for l in logs if "The PC was asleep" in l]
+            self.assertEqual(len(asleep), 1, asleep)
+            for iid in ("i1", "i2"):   # every running row got its fresh window
+                self.assertEqual(app._watch_acts[iid]["out"], clock["t"],
+                                 "row %s was still judged on the sleep" % iid)
+            self.assertTrue(all(p.poll() is None for p in row_procs.values()
+                                for p in p), "a sleeping row was killed anyway")
+            self.assertFalse(any("stopped responding" in l for l in logs))
+        finally:
+            for iid, ev in evs.items():
+                app._watch_stop(iid, ev)
+            for ps in row_procs.values():
+                for p in ps:
+                    self._ensure_dead(p)
 
     @staticmethod
     def _ensure_dead(p):
@@ -370,9 +424,12 @@ class WatchdogResumeTests(unittest.TestCase):
             self.assertTrue(self._wait_ticks(clock, 6), "the sampler stopped looking")
             self.assertFalse(any("stopped responding" in l for l in logs),
                              "a clock step backwards blinded the growth check")
+            self.assertFalse(any("The PC was asleep" in l for l in logs),
+                             "a wall-clock step alone was taken for a sleep")
             clock["t"] += 35   # and again, later: growth keeps being credited
             self.assertTrue(self._wait_ticks(clock, 9), "the sampler stopped looking")
             self.assertFalse(any("stopped responding" in l for l in logs))
+            self.assertFalse(any("The PC was asleep" in l for l in logs))
             open(gate, "wb").close()
             p.wait(10)
             self.assertEqual(p.poll(), 0)

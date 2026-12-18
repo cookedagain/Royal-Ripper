@@ -107,7 +107,7 @@ def _make_app(outdir, urls, calls):
                  "_run_item", "_run_item_with", "_run_ytdlp", "_run_ytdlp_once",
                  "_set_proc", "_kill_all", "_pause_selected", "_paused_result",
                  "_partial_stems", "_recipe_finish", "_watch_start", "_watch_stage",
-                 "_watch_stop", "_watch_progress", "stop"):
+                 "_watch_slept", "_watch_stop", "_watch_progress", "stop"):
         setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
 
     def log(text):  # mirrors the window's App.log funnel: full log + the kept lines

@@ -96,10 +96,14 @@ WHEN_DONE_SECONDS = 60
 # WATCHDOG_DOWN seconds is hung - its process tree is killed and the row fails with
 # plain words, and the queue carries on. The mux/encode steps can be silent by
 # nature, so their stall limit is the longer WATCHDOG_MUX, judged by file growth
-# alone. (These are module constants, not Settings: tests shrink them via plain
-# app attributes - watchdog_down / watchdog_mux / watchdog_tick / watch_clock.)
+# alone. A gap between the watchdog's OWN ticks far longer than the tick interval
+# (WATCHDOG_SLEEP) is the PC having slept, not a tool hanging: every running row's
+# no-progress clock restarts and one plain line says so. (These are module
+# constants, not Settings: tests shrink them via plain app attributes -
+# watchdog_down / watchdog_mux / watchdog_sleep / watchdog_tick / watch_clock.)
 WATCHDOG_DOWN = 600
 WATCHDOG_MUX = 1800
+WATCHDOG_SLEEP = 120
 WATCHDOG_TICK = 5.0
 
 
@@ -1465,6 +1469,11 @@ class QueueMixin:
             self.log = logged
             self._watch_hook = True
         tick = getattr(self, "watchdog_tick", WATCHDOG_TICK)
+        with self.__dict__.setdefault("_sleep_lock", threading.Lock()):
+            # a fresh row re-anchors the shared tick stamp, so a long quiet spell
+            # between runs can't be misread as a sleep by this row's first tick
+            slot = self.__dict__.setdefault("_sleep_last", [clock()])
+            slot[0] = clock()
         ev = threading.Event()
 
         def run():
@@ -1472,6 +1481,8 @@ class QueueMixin:
             while not ev.wait(tick):
                 if self.stop_flag:
                     return
+                if self._watch_slept(clock):
+                    continue   # the PC slept: every row just got a fresh window
                 limit = getattr(self, "watchdog_mux", WATCHDOG_MUX) \
                     if act["stage"] == "mux" else down
                 if self._watch_progress(item, act, limit, clock):
@@ -1498,6 +1509,28 @@ class QueueMixin:
         act = (self.__dict__.get("_watch_acts") or {}).get(iid)
         if act:
             act["stage"] = stage
+
+    def _watch_slept(self, clock):
+        """The ticks are the app's own pulse: a gap between two of them far longer
+        than the tick interval means the PC was asleep or hibernating - not the
+        tools' fault. Every watched row's no-progress clock restarts and one plain
+        line is logged, once: the shared tick stamp makes the first loop to notice
+        the waker and silences the rest. -> True when that happened."""
+        limit = getattr(self, "watchdog_sleep", WATCHDOG_SLEEP)
+        tick = getattr(self, "watchdog_tick", WATCHDOG_TICK)
+        if not limit or limit <= tick * 5:
+            return False   # misconfigured: never mistake normal ticks for a sleep
+        now = clock()
+        lock = self.__dict__.setdefault("_sleep_lock", threading.Lock())
+        with lock:
+            slot = self.__dict__.setdefault("_sleep_last", [now])
+            last, slot[0] = slot[0], now
+        if now - last <= limit:
+            return False
+        for a in (self.__dict__.get("_watch_acts") or {}).values():
+            a["out"] = now   # every running row gets a fresh window
+        self.log("The PC was asleep - downloads carry on.")
+        return True
 
     def _watch_progress(self, item, act, limit, clock):
         """Has anything moved since the last look? New output already refreshes
