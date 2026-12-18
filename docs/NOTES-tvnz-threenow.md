@@ -4194,3 +4194,97 @@ succeed.
   both, kwarg sweep OK: 66, GUI smoke == all good. Code+tests commit
   f5ebd4bf4; docs and the plan marker after. Gate logs: logs\p9_gate314.log
   (first run), logs\p9_gate314b.log (rerun), logs\p9_gate312.log.
+
+## Phase 9 follow-up 1 - every half-copied combination starts (2026-12-18, commit 6a2077517)
+
+The owner asked: prove the recovery is reached from every mixed install, never crash on
+import - and if any combination can crash before window.py, move the resume into
+RoyalRipper.bat.
+
+- The copy order was measured with robocopy /L: a folder's OWN files copy first
+  (alphabetically), then its subfolders. The zip's root files - both launcher bats and
+  royalripper.py - land BEFORE ripper/. So every partial-ripper/ state has the new
+  launcher bat, and an old launcher bat implies ripper/ untouched and an old entry
+  (the entry copies after the bat). This also corrects Phase 9's section above, which
+  had the order backwards.
+- The matrix (suite_phase9.MixedInstallTests, entry runs directly, no rescue):
+  new entry + old modules -> starts on OLD modules (paths=1.4.1, would offer again);
+  old entry + new modules -> starts (paths=9.9.9); half-copied ripper/ (new
+  gui/window.py, no ripper/saver.py) -> CRASH, ModuleNotFoundError: No module named
+  'ripper.saver'; new MANIFEST + old modules -> CRASH,
+  ModuleNotFoundError: No module named 'ripper.legacy' (the entry's startup
+  prune_stale_modules deletes the old helper before the old GUI imports it).
+  Two crashes = the fix was needed, exactly where the owner prescribed it.
+- The fix: RoyalRipper.bat, right after the bat-version stamp, re-runs the SAME robocopy
+  from bin\.app-update over the install while bin\.update-pending.json AND
+  bin\.app-update exist - before Python starts, then continues (one plain line if the
+  copy still fails). The bat never touches the marker or the staging; the app resolves
+  them as before. The setup mode (build_exe.bat, the update bat's call) also passes
+  through the block, since it sits before the setup jump.
+- The tests start every combination through the REAL launcher bat: a bin\python junction
+  to the running interpreter gives :findpython its bundled pythonw, the started app
+  module writes a sentinel naming entry-version and paths-version, and the asserts pin
+  paths=9.9.9 (the launcher completed the copy) plus marker/staging untouched. Junction
+  cleanup is explicit rmdir before rmtree - a junction inside a recursive delete would
+  walk into the real interpreter.
+- Lesson: the "alphabetical = dirs interleave" assumption in Phase 9 was never measured;
+  one robocopy /L settled it. And the rescue is only as good as its placement: because
+  bats copy before ripper/, the launcher bat is present precisely when a mixed tree can
+  exist - the design closes itself.
+
+## Phase 9 follow-up 2 - pacing tests on a fake clock, 6 loaded runs (2026-12-18, commit 93d57b8e1)
+
+- Saver's pacing clock is injectable now (Saver(clock=), default time.monotonic);
+  _wait_window reads self._clock() twice. tests/suite_saves.py got FakeClock: advance()
+  bumps the fake time and notify_all()s each saver's condition, so a parked window
+  re-evaluates immediately - no real interval is ever waited out.
+- Rewritten tests: rapid coalescing (first save prompt, five submits inside one window,
+  one coalesced write after the advance, then a soak proving no idle writes - exact
+  counts instead of <=3 ceilings); the final-save test (interval 30 and the clock is
+  NEVER advanced - if a regression made the final save wait behind the window, nothing
+  would ever wake the worker and the poll fails deterministically); the history debounce
+  (same shape, exact 2 writes); both log-file tests (advance the production 2 s window
+  explicitly). The flush/close handshake tests stay real-time but event-driven (no
+  pacing in them). The other suites' sleeps were already fakes or fixture behaviour
+  (suite_phase5's sleeps live inside the fake tool subprocess code).
+- The first loaded experiment went harder than asked - one spinner per logical core (32)
+  - and it earned its keep: the full suite dropped tests in every run (5-8 per run), and
+  two of them were the NEW fake-clock tests on 3.12 (coalesce 5/20 module-alone, final
+  save twice in-suite). The probe timeline found the residual race: under load the
+  worker's first drain can return AFTER the test's one-shot clock.advance, so the
+  window it then enters computes end = now + interval on a clock the test has already
+  stopped advancing - a window a frozen fake clock can never expire (a real clock always
+  advances; the trap is test-only). The batch sat behind it until the teardown's close
+  cut it, exactly at the poll's timeout. Fixed in 8ce12569b: _advance_until drives the
+  clock forward one interval per step until the work lands (time only moves forward, so
+  no write can be undone), in the three advance-then-poll tests; the final-save test has
+  no advance by design, so its poll bound went 8 s -> 25 s, still under the 30 real
+  seconds a window-bound regression would need. Verified: 45/45 suite_saves module runs
+  under 32-way load (was 5/20 failing on 3.12).
+- Even one heavy process still dropped the FINAL-save test (4 of 6 full-suite runs,
+  both Pythons; never module-alone). The zero-I/O instrumented run caught it red-handed
+  and the timeline exonerated the worker entirely: submit -> window cut -> payload
+  written 7 ms later. The test's own poll was the culprit - it opens the target file
+  100 times a second, and write_atomic's single os.replace lost the race (Windows
+  denies the replace while a reader holds the target), so the save was swallowed into
+  last_error and the file kept its old content for the whole 25 s poll. That is a real
+  production gap, not a test quirk: the panels read these files while the saver
+  replaces them, and a lost save at close is data loss. Fixed in 56523c9a1:
+  write_atomic retries the swap for about a second (20 ms steps) before giving up -
+  failing-first with a mocked one-shot replace failure and a real reader holding the
+  file across the swap (which failed with Windows' own "Access is denied" on the old
+  code). The same runs also flagged two suite-robustness items, both pre-existing:
+  the 100k-history wall-clock budget and its siblings fail only under 32-way
+  saturation (they assert real-time budgets), and the phase 5 watchdog tests judge a
+  live tool by real elapsed time - listed below with the run results.
+- The formal matrix, as the owner asked it - ONE heavy process running, full suite 3x
+  per Python - plus one 32-way stress run per Python as extra evidence. Phase A (the
+  owner's six runs, after the write_atomic fix above): 3.14 OK/OK/OK, 3.12 OK/OK/OK -
+  907 tests in 263-266 s each, six for six. Phase B (one spinner per logical core):
+  3.14 FAILED(7), 3.12 FAILED(5) - every drop a wall-clock budget/watchdog test (the
+  100k-entry history budget, the 200-show and 5000-line-log responsiveness pins, the
+  phase 5 watchdog trio that judges a live tool by real elapsed time), never one of the
+  pacing tests. Those budgets measure real seconds on purpose, so 32x saturation is
+  their weather, not a regression; if the owner wants them load-immune too, the same
+  clock injection the pacing tests got is the ready fix. Logs: logs/f1_*.log (Phase A),
+  logs/fstress_*.log (Phase B).

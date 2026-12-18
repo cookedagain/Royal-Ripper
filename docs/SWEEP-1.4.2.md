@@ -10,7 +10,7 @@ for Phase 8; they get a real status when their phase reaches them.
 | id | phase | severity | what happens | how to reproduce | status |
 |----|-------|----------|--------------|------------------|--------|
 | F0-1 | 0 | slow | Every saved queue row carries the app's whole options dict (~70 keys, ~3 KB): `jobs.save_queue` writes `"opts": it["opts"]` and the queue panel enqueues `self.opts()` (all settings vars) per row. 8 rolling rows = 24,689 B of queue.json; 200 rows ≈ 0.6 MB on disk, all re-parsed at every start. | Seed a sandbox `queue.json` with N rows whose `opts` is the full settings dict (as real rows are), start the app, measure. | won't fix (owner): per-row option snapshots are deliberate - a row keeps the options it was added with; 0.6 MB per 200 rows is negligible and slimming risks rows changing meaning. |
-| F0-2 | 0 | slow | `logs/royalripper-YYYY-MM-DD.txt` files are never pruned: one new file per day of use, forever. A simulated month = 30 files; a year of daily use leaves 365 files (~1.3 MB at the measured rate). `checkup.py` only ever *reads* the newest 3. | Simulate a month of log writes in a sandbox (`p0\month.py`), count `logs/*.txt`. | fix planned Phase 7 (owner): prune daily logs older than 90 days at startup, after "Ready." - never the newest ones a problem report would include. |
+| F0-2 | 0 | slow | `logs/royalripper-YYYY-MM-DD.txt` files are never pruned: one new file per day of use, forever. A simulated month = 30 files; a year of daily use leaves 365 files (~1.3 MB at the measured rate). `checkup.py` only ever *reads* the newest 3. | Simulate a month of log writes in a sandbox (`p0\month.py`), count `logs/*.txt`. | **fixed** (Phase 7, caaa9c3e1): pruned once a session, on the saver thread; the owner then set the window to 90 days with the 3 report logs never taken (a0daa391c). |
 | F0-3 | 0 | cosmetic | `scaling_debug.txt` is written in the app folder on every GUI start (`window.py` `WindowMixin._build`, ~196 B, overwrites itself). A dev diagnostic with no consumer in the shipped app. | Start the app in any sandbox; the file appears. | **fixed 6261c8f51 (Phase 1, owner-approved)**: the write moved to `window.write_scaling_debug()` and is only called when the `RR_SCALING_DEBUG` env var is set; 2 new tests pin both sides (env off = no file, env on = the same lines as before). |
 | F1-1 | 1 | cosmetic | ruff (0.17.7, rules E4/E7/E9/F + bugbear) over `royalripper.py` + `ripper/`: 189 hits - E402 late imports 60 (deliberate circular-import ordering, e.g. `checkup.py`), E741 `l` 36, E702 semicolons 29, B023 closure-over-loop-var 19 (verified: every closure is consumed inside its loop iteration or holds a per-iteration fresh list, e.g. `queue.py` `on_pct`'s `last=[0.0]`; `hosted_download`'s `refetch(n=n)` binds explicitly), B904 12, B007 15, E731 11, B905 3, B008 2 (deliberate early binding `lambda n=len(got)` / `n=os.path.basename(exe)`), B026 2. | `ruff check --select E4,E7,E9,F,B royalripper.py ripper` (dev venv). | won't fix: style only, no behaviour behind any hit; churning 189 sites would blur the blame history for zero user-visible gain. |
 | F1-2 | 1 | cosmetic | bandit (1.9.4) over the same: 132 hits - B110 try/except-pass 56 (deliberate best-effort writes), B603/B607 subprocess with fixed list args 49+7, B404 12, B105 hardcoded password 2 (TVNZ's public OAuth `client_secret` and the shipped TVNZ API password - constants by design), B112 2, B606 1, B310 1 (urlopen scheme audit), B101 assert 1 (`dialogs.py:500`, dev-only effect), B406 1 (XML escape on TVNZ's own responses). | `bandit -r ripper royalripper.py` (dev venv). | won't fix: all by design; no bare `except:` and no mutable default arguments (bugbear B006: zero hits) anywhere. |
@@ -878,7 +878,8 @@ Three fixes, each failing-first:
   The copy stage (`install-update.bat`'s robocopy) runs after the app exits; a kill there
   leaves a mixed install (some new files, some old). That is recoverable by re-running the
   update while the local VERSION is still old (robocopy is re-runnable) - but the moment the
-  new `royalripper.py` had been copied, the local version equalled the remote one and
+  new `ripper/paths.py` (where the app's VERSION lives) had been copied, the local version
+  equalled the remote one and
   `check_app_update` offered nothing: stuck half-updated. **Fixed with a pending marker**:
   `prepare_app_update` now writes `bin/.update-pending.json` naming the target version right
   after the install script is written, and the next start resolves it
@@ -887,10 +888,12 @@ Three fixes, each failing-first:
   line ("The update to v9.9.9 finished."); this version < target -> the copy was cut short,
   the marker stays so the same update is offered again, one plain line says so ("The last
   update to v9.9.9 didn't finish installing - Royal Ripper will offer it again."); a marker
-  older than this install is stale and goes without a word. Robocopy copies in NTFS's
-  alphabetical enumeration order - `ripper/` before `royalripper.py` - so VERSION==target
-  does mean the modules are new; the marker logic is pinned at all three corners, and the
-  wiring is pinned against the real App (Phase 7's construction harness).
+  older than this install is stale and goes without a word. The marker logic is pinned at all
+  three corners, and the wiring is pinned against the real App (Phase 7's construction
+  harness). (The copy order this section first assumed - `ripper/` before the root files -
+  turned out to be backwards: robocopy copies a folder's own files before its subfolders, so
+  the release zip's root files land first. The follow-up section below measures the real
+  order and makes a whole install enforced rather than assumed.)
 - **F9-3 (data loss): a failed exe rebuild lost the exe for good.** `Update
   RoyalRipper.bat` deleted `RoyalRipper.exe` and then rebuilt it; a power cut (or a failed
   PyInstaller) in between left NO exe - and because the bat decides whether to rebuild with
@@ -926,3 +929,135 @@ Suite 887 -> 900 with the phase's 13 pins. Gates: 900 tests OK on 3.14.6
 under ambient load; it passes in isolation and on the full rerun) and
 3.12.10 (255.4 s); pyflakes clean both Pythons; kwarg sweep OK: 66; GUI
 smoke `== all good`.
+
+## Phase 9 follow-up - the mixed install, proven and rescued (2026-12-18, commit 6a2077517)
+
+The owner asked for proof that every half-copied combination reaches the recovery without
+crashing on import - and, if any combination can crash before the window opens, for the
+resume step to move into the launcher bat.
+
+The copy order, measured (robocopy /L over a release-shaped tree): robocopy copies a
+folder's OWN files first (alphabetically), then its subfolders. The release zip's root
+files - .gitignore, README.md, RoyalRipper.bat, SECURITY.md, Update RoyalRipper.bat,
+build_exe.bat, royalripper.py - all land BEFORE bin/ and ripper/ do. Two consequences:
+
+- every state with a partial ripper/ necessarily has the NEW launcher bat on disk, so a
+  rescue living in that bat covers exactly the states that need it;
+- a state with an OLD launcher bat has ripper/ untouched (fully old, self-consistent), and
+  since the app module copies after the bat, an old bat means an old app module too - the
+  VERSION stays old and the update is simply offered again.
+
+The matrix (`tests/suite_phase9.py MixedInstallTests`, a miniature of the real startup
+order: the entry imports ripper.update, prunes stale modules per ripper/MANIFEST.txt, then
+imports the GUI; the new tree adds ripper/saver.py the way 1.4.2 really did, and the new
+MANIFEST no longer lists the old helper). Each combination, the entry run directly first
+(no rescue), then through the REAL launcher bat:
+
+| combination | before the fix (direct run) | after (real launcher bat) |
+|---|---|---|
+| new entry + old modules | started on the OLD modules (paths=1.4.1) | the launcher finishes the copy; starts new (paths=9.9.9) |
+| old entry + new modules | started (paths=9.9.9) | unchanged - starts (paths=9.9.9) |
+| half-copied ripper/ (new gui/window.py, ripper/saver.py not yet) | **crash**: ModuleNotFoundError: No module named 'ripper.saver' | rescued; starts new |
+| new MANIFEST + old modules | **crash**: ModuleNotFoundError: No module named 'ripper.legacy' - the startup prune deleted the old helper the still-old GUI imports | rescued before the prune; starts new |
+| no marker, no staging (a plain start) | started on its own modules | the rescue is skipped entirely (paths=1.4.1) |
+
+Two of the owner's named combinations crashed before the window ever opened, so the
+prescribed fix went in: `RoyalRipper.bat`, right after the bat-version stamp, re-runs the
+same robocopy from `bin\.app-update` over the install (while `bin\.update-pending.json`
+AND `bin\.app-update` both exist) BEFORE Python starts, then continues - on failure, one
+plain line. The bat never touches the marker or the staging: the app itself still resolves
+the marker and says finished or offer-again (pinned in the Phase 9 wiring tests). A
+completed update's next launcher start just re-skips identical files, near free. In the
+tests the real bat gets a real pythonw via a `bin\python` junction to the running
+interpreter, and the started app module reports which tree it imported through a sentinel
+file - so every row above is the real launcher, real robocopy, real import.
+
+## Phase 10 - Owner review (2026-12-18)
+
+The whole sweep at a glance, for the owner's decisions before FINAL.
+
+### Counts by severity and status
+
+36 recorded findings across the phases (the table above plus each phase's inline
+findings; the two crashing combinations of the mixed-install matrix each counted
+as one crash finding):
+
+| severity | fixed | won't fix / no fix | harmless |
+|----------|-------|--------------------|----------|
+| crash | 3 (F9-1 leftover staging; the half-copied ripper/ and the new-MANIFEST prune, both via the launcher rescue) | - | 1 (F1-6 - no thread ever touches tkinter) |
+| data loss | 7 (F1-3 encoding, F2-1 atomic writes, F2-2 corruption quarantine, F2-3 BOM settings, F2-5 single instance, F9-2 pending marker, F9-3 exe rebuild) | - | - |
+| wrong result | 12 (F2-4 mojibake; F3-1/F3-2 row words + device names; Phase 4's 500 / truncated body / block page / reset / refused proxy; Phase 5's missing tool / corrupt tool / exit-0-no-files; Phase 6's backwards clock) | 1 (F1-7 - a microsecond-wide, self-healing proxy-map tear) | - |
+| slow | 4 (F0-2 log pile-up, F1-5 timeouts, Phase 7's per-row archive reads, Phase 8's 17.9% start) | 1 (F0-1 per-row opts - owner's call, kept) | - |
+| cosmetic | 2 (F0-3 scaling_debug, F2-6 stamps) | 4 (F1-1 ruff, F1-2 bandit, F1-4 open-without-with, F1-8 vulture) + 1 info (F3-3 long paths - OS opt-in) | - |
+
+28 of 36 fixed, 6 consciously kept with reasons, 1 proven harmless, 1 informational. Two
+owner changes reversed or retuned earlier work (history compaction removed in favour of
+the 1-second/100,000-entry load budget; the log window set to 90 days with the 3 report
+logs protected). Phase 8 also measured-and-skipped with numbers (idle CPU, large-history
+memory, lazy imports) - recorded, not open.
+
+### The top 10 fixes, in plain words
+
+1. **A crash can't eat your queue any more.** Every state file is written atomically (a
+   kill mid-write leaves the old file intact), and a corrupt file is kept as
+   `<name>.broken` with one plain log line instead of silently resetting to defaults.
+2. **Two copies of the app can't fight over one folder.** The second start says so and
+   refuses; the lock is the OS's own, so a crashed copy leaves nothing to clean up.
+3. **A power cut mid-update can no longer leave a half-updated install.** The update
+   leaves a pending marker; the launcher finishes the copy before Python starts, and the
+   app says plainly whether the update finished or will be offered again.
+4. **A failed exe rebuild no longer deletes your exe**, and a leftover update-staging
+   folder no longer blocks every later update attempt.
+5. **Emoji titles and non-English PCs**: every file read and write is UTF-8; old
+   cp1252-encoded files upgrade themselves exactly once, and "Māori Weather 🎬 Pokémon"
+   round-trips through every writer.
+6. **A hung download tool is caught and killed** after 10 minutes with no progress (30
+   for silent muxes, judged by file growth), its whole process tree with it, in plain
+   words - and a PC sleep never counts as a hang.
+7. **Network trouble speaks plainly**: server 500s, block pages, refused proxies, reset
+   connections and downloads cut in half used to say "Failed - see the log" (or save half
+   a file as complete); each now says what happened and what to do.
+8. **A vanished or swapped save drive pauses the queue** instead of writing somewhere
+   wrong - the app remembers the drive's serial number, not just its letter.
+9. **Nothing hangs forever and nothing pretends to succeed**: every subprocess call has a
+   timeout (the muxes deliberately owned by the watchdog instead), and a tool that exits 0
+   without saving anything is no longer reported as Done.
+10. **The app starts ~18% faster** (1.67 s -> 1.37 s median to "Ready." on this PC) and
+    no longer litters scaling_debug.txt into the app folder at every start.
+
+### Every "Needs owner decision" item
+
+None open. Phase 3 recorded "Needs owner decision: none", and every owner-tagged status in
+the table was decided at its own phase (F0-1 kept; F1-3 overturned into a fix; the log
+window 90 days; compaction removed). The decisions left are FINAL's: approve the release,
+the VERSION bump and the README wording.
+
+### Every R1 report-only item
+
+R1 = `royalripper.py` L76-L2636, the Widevine block - reported, never edited; the suite's
+hash test pins it byte-for-byte:
+
+- F1-4: two `open()` calls outside a `with` - the CDM FileIO keeps its handle on purpose;
+  `open(dst, "wb").close()` closes at once. Harmless by design.
+- F1-5: the vtt->srt `subprocess.run` without a timeout (L2456) - the only remaining
+  no-timeout call in the whole tree.
+- F1-8: `WIDEVINE_KEYS_CACHE_FILE` (L299) is a genuinely unused constant.
+- (F1-1/F1-2 style hits also sit inside R1 - counted, never touched.)
+- Standing offer from F1-7 if the owner ever disagrees with "won't fix": the proxy map can
+  be swapped whole instead of mutated in place - one line, on request.
+
+### Suite and gates across the sweep
+
+722 tests at Phase 0 -> 907 today (suite_phase9's mixed-install matrix added 5, the
+write_atomic reader tests 2); every phase's gates were green on both Pythons at its own
+commit, each documented in its section above. The load experiment the owner ordered
+(full suite 3x per Python with one heavy process running) plus a 32-way stress run per
+Python: the six owner-spec runs are all green - 3.14 OK/OK/OK, 3.12 OK/OK/OK, 907 tests
+in 263-266 s per run - and the two 32-way stress runs failed 7 of 907 on 3.14 and 5 on
+3.12. The loaded runs caught two real bugs on the way - a
+frozen-clock trap in the new pacing tests themselves, and write_atomic losing a save
+when a concurrent reader held the target (both fixed, both told in the Phase 9
+follow-up section above). Under 32-way saturation the remaining drops are the suite's
+wall-clock budget tests (the 100k-entry history budget, the 200-show and 5000-line-log
+responsiveness pins and the phase 5 watchdog trio), which assert real elapsed time by
+design; they are load-weather, not pacing regressions.
