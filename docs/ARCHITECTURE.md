@@ -12,7 +12,7 @@ looks the same to a released install. This page describes what stands now.
    `sys.modules.setdefault("royalripper", sys.modules[__name__])`, so any module that
    does `from royalripper import ...` reuses the *running* module instead of loading
    the file a second time (a second copy would mean second locks and caches).
-2. **The literal `VERSION = "1.4.1"` line.** Released 1.3.2 installs read it from the
+2. **The literal `VERSION = "1.4.2"` line.** Released 1.3.2 installs read it from the
    zip's `royalripper.py` with a `^VERSION = "` regex, and `RoyalRipper.bat` findstr's
    it. `ripper/paths.py` carries the same value; a test (`SplitGuards`) fails if the
    two ever drift apart.
@@ -37,12 +37,14 @@ appends to as it imports):
 | module | contents |
 |---|---|
 | `ripper/paths.py` | APP_NAME/APP_ID/VERSION, platform flags, paths, DEFAULTS, TEMPLATES, QUALITIES..., load_settings, USE_NIGHTLY + `set_use_nightly`, ytdlp_url, SWITCH_TO_NIGHTLY |
+| `ripper/lock.py` | one copy per folder: the OS byte-range lock on `.running` (acquire/release/lock_path); the second start is refused with a plain message |
 | `ripper/logs.py` | scrub/mask_args (account details out of the log), NOISY_WARNINGS/is_noisy_warning, FRIENDLY_ERRORS/friendly_error, install_thread_hooks (a crash in any thread reaches the log) |
 | `ripper/net.py` | PROXY_SCHEMES/_PROXY_MAP/set_proxies/proxy_for/_OPENERS/open_site, url_host/host_matches/SITE_ALIASES/canonical_site, DoH fallback, USE_SYSTEM_CERTS + setter, cert-error helpers, tls_args, system_curl/system_download, fetch_text/fetch |
 | `ripper/tools.py` | tool_path/make_executable/open_path/open_url, engines (load/save/engine_for/ensure/ENGINE_DOWNLOADS/BAD_ENGINES), zip-safe extract, tool installs/updates/checksums, extras, AV/Mac junk, build_exe/venv, kill_tree/popen, stale_exe_note |
 | `ripper/sites.py` | RECIPES + repairs, login-config sweep, sign-ins (Firefox/Chromium/saved logins/verdicts), search (7plus/9now/10/SBS/web/channels), audio pages, episode listings |
 | `ripper/nz.py` | TVNZ+/ThreeNow (tokens, sign-in, authorize, episodes, air dates, hop, resolve), NZ proxy + connection test |
 | `ripper/jobs.py` | the download pipeline: build_args/aria2_args, manifests/swap helpers, runners + progress/phases, subs, verify/mux, encode, mkvmerge/SubtitleEdit, queue file, scheduled_rate/weather, receipts/fingerprints, live, disk/notify |
+| `ripper/saver.py` | debounced background state saves: the Saver worker takes a ready snapshot so the Tk thread never waits on the disk; submits inside a pacing window coalesce into one write (SAVE_INTERVAL), close_all drains |
 | `ripper/library.py` | history/watch, archive, NFO/thumbnails, show/season folder naming, expiry_of |
 | `ripper/plugins.py` | gh_json, catalog, install/extract/update, installed_plugins, BUNDLED_PLUGIN_SOURCE |
 | `ripper/update.py` | app update + beta channel, checkup, self-check, migration, problem report, diagnose, export/import, headless_update, SHIPPED_FILES |
@@ -122,6 +124,10 @@ place only. `SplitGuards` fails a test that patches a name through the wrong hom
 
 `tests/test_royalripper.py` is the loader; the suites are `tests/suite_*.py` (gui, queue,
 net, logins, tools, sites, updates, release, gaps, presets, protected, ...), discovered through its `load_tests`.
+`tests/suite_perf.py` is NOT part of that load: it is the perf gate, run alone on an idle
+machine (`python -m unittest tests.suite_perf`) - the wall-clock budgets (the 100k-history
+startup load, the 200 ms UI-watchdog scale scenarios) measure the app, not the machine, so
+a loaded machine starves them by design; the main suite instead stays green under load.
 `tests/_common.py` sets the path, loads `royalripper.py` as a module named `royalripper`
 (the same trick the loader's `sys.modules.setdefault` protects), and exports the names
 the suites use. The ffmpeg-dependent tests need `RR_TEST_BIN` pointed at a folder with

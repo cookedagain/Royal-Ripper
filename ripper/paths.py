@@ -3,7 +3,7 @@
 Everything here is stdlib-only: every other module (and the main royalripper
 module) is built on these names.
 
-VERSION is defined here AND as the literal line `VERSION = "1.4.1"` in
+VERSION is defined here AND as the literal line `VERSION = "1.4.2"` in
 royalripper.py (released 1.3.2 installs read it from the zip's royalripper.py
 with a ^VERSION = " regex, and RoyalRipper.bat reads it with findstr) - a
 test fails if the two ever differ.
@@ -21,7 +21,7 @@ import time
 
 APP_NAME = "Royal Ripper"
 APP_ID = "RoyalRipper"  # the name without a space: exe/app file, scene tag, User-Agent
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"

@@ -232,7 +232,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("-ExclusionPath", src)
 
     def test_version_bumped(self):
-        self.assertEqual(rr.VERSION, "1.4.1")
+        self.assertEqual(rr.VERSION, "1.4.2")
 
 class FetchResilienceTests(unittest.TestCase):
     """_fetch_bytes survives the CDN's mid-connection cuts by resuming with Range,

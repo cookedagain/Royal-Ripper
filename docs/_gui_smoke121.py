@@ -69,8 +69,8 @@ app = None
 
 check("App constructs on the split tree", lambda: (setattr(sys.modules[__name__], "app", rr.App(root)), None)[1])
 
-check("VERSION is 1.4.1 and RECIPES is the five AU + two NZ sites", lambda: (
-    rr.VERSION == "1.4.1" and list(ripper.sites.RECIPES) ==
+check("VERSION is 1.4.2 and RECIPES is the five AU + two NZ sites", lambda: (
+    rr.VERSION == "1.4.2" and list(ripper.sites.RECIPES) ==
     ["abc.net.au", "10.com.au", "sbs.com.au", "7plus.com.au", "9now.com.au",
      "tvnz.co.nz", "threenow.co.nz"] or
     "VERSION=%s RECIPES=%s" % (rr.VERSION, list(ripper.sites.RECIPES))))

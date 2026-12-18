@@ -56,6 +56,54 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [Problems](#problems) ·
 [History](#history)
 
+## New in 1.4.2
+
+The reliability update. Nothing new to learn - the same app, much harder to trip over.
+
+- **A crash can't eat your queue any more.** Every list the app saves - the queue, settings,
+  history, the watch list, your logins - is now written whole: the new copy is finished first,
+  then swapped in in one step. A crash or power cut mid-save leaves the old file standing instead
+  of a half-written one, and a file damaged beyond reading is set aside as (for example)
+  `settings.json.broken` with a plain note in the log, instead of your settings quietly resetting.
+
+- **Two copies of the app can't fight over one folder.** Starting Royal Ripper while it's already
+  running used to let both copies edit the same files. Now the second start says so and leaves,
+  and the first copy keeps working.
+
+- **An interrupted update finishes itself.** If a power cut or a locked file interrupts the
+  update's file copy, the next start quietly re-runs that same copy before anything else, so the
+  app always wakes up as a whole install - and then tells you the update finished.
+
+- **A failed exe rebuild no longer deletes RoyalRipper.exe**, and a leftover update staging
+  folder no longer gets in the next update's way.
+
+- **Emoji titles and non-English PCs.** Every file the app reads and writes is UTF-8 now: titles
+  with emoji or accents survive, and files written the old way (in the PC's local encoding) are
+  converted the first time they're loaded.
+
+- **A hung download tool is caught and killed.** A tool that goes silent for ten minutes with no
+  progress (thirty for the quiet muxing step, judged by the file still growing) is killed with its
+  whole process tree, the row says so in plain words and the queue carries on - and a PC sleep
+  never counts as a hang.
+
+- **Network trouble speaks plainly.** Server 500s, block pages, refused proxies and reset
+  connections used to say "Failed - see the log" (or save half a file as complete); each now says
+  what happened and what to do.
+
+- **A vanished or swapped save drive pauses the queue** instead of writing somewhere wrong - the
+  app remembers the drive's serial number, not just its letter.
+
+- **Nothing hangs forever and nothing pretends to succeed.** Every background program the app
+  runs now has a time limit, and a tool that claims success without saving anything is no longer
+  reported as Done.
+
+- **The app starts faster** - about 18% on this PC (1.67 s -> 1.37 s median to "Ready.") - and no
+  longer drops a scaling_debug.txt file in the app folder at every start.
+
+- **Per-site proxies swap all at once.** A download that started while you saved new per-site
+  proxies could slip out without its proxy (the NZ check could briefly say "not available in your
+  region"); the new table now takes effect in one step.
+
 ## New in 1.4.1
 
 - **Leaving soon.** The Watch tab now lists each watched show's episodes that the service says
@@ -998,6 +1046,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
+- **1.4.2** - the reliability sweep: crash-proof saves, one copy per folder, interrupted updates that finish themselves, UTF-8 everywhere, the hang watchdog, plain network errors, drive-change safety, time limits on every background program, a faster start, and per-site proxy swaps that can't leave a request unproxied.
 - **1.4.1** - the leaving-soon list with Get them now, plain file naming, Tools > Find missing episodes, queue control (move / pause / resume), start the queue later and sleep or shut down when it's done, option presets, keyboard shortcuts, the remembered layout, offers links you've copied, estimated sizes in the queue, watch list details with per-show options, small fixes (Leaves in Pick episodes, Hibernate wording, polite size lookups, restored-row titles) and the first-time setup wizard.
 - **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, Tools > "App checkup ...", an opt-in beta update channel, the built-in plugins labelled "Royal Ripper (built in)", and SBS search that finds the show instead of its 24-hour live channel.
 - **1.3.2** - pick the sign-in browser (and "Check all sites" honours it), a failed download can retry itself once, steady speed and ETA, licence-server rough patches worded honestly, the sidecar .srt tick, and the CDN's 403 refusal waves ridden out.

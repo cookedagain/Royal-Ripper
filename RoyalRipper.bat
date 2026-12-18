@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-rem RoyalRipper-bat-version: 1.4.1
+rem RoyalRipper-bat-version: 1.4.2
 rem ---- finish an update a power cut interrupted --------------------------------
 rem An update's file copy runs after the app has closed. If it was cut short (a
 rem power cut, a locked file), the pending marker and the staged tree are still

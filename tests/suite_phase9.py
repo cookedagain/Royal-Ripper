@@ -31,7 +31,7 @@ import ripper.update
 from tests._common import (BASE, _holders, _patch_owners, hashlib, mock,
                            ripper, rr, unittest, zipfile)
 
-GOOD_VERSION = "9.9.9"          # what the fake release ships (the tree is 1.4.1)
+GOOD_VERSION = "9.9.9"          # what the fake release ships (the tree is 1.4.2)
 OLD_TOP = b'VERSION = "1.4.1"\n'
 OLD_NET = b"old net\n"
 NEW_NET = b"new net\n"
