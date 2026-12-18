@@ -8,6 +8,11 @@ Royal Ripper: a Windows GUI wrapper (single-file Python, `royalripper.py`) for y
 ## How to work in this repo
 For current work, read the docs/PLAN-*.md for the active branch first. Do the first phase not marked DONE, then mark it DONE with its commit hash.
 
+## Step report format
+Every report starts with "Follow-ups from the last message": each follow-up the
+owner asked for, done or not, with its commit hash (or exactly what blocked it).
+Then the rest of the report.
+
 ## FOUR copies of the tree — check which you are in
 - `Z:\Royal-Ripper` — **THE live git working copy. Development happens here.** Has `.git`; remote = `cookedagain/Royal-Ripper`. May carry uncommitted work-in-progress — check `git status`/`git log` before assuming anything. `git -C` needs the `D:/Royal-Ripper`-style native path (MSYS `/z/...` paths fail).
 - `Z:\scratch rip` — runtime/install snapshot (the copy the user actually runs; `settings.json` points here). Its `royalripper.py` can LAG the git copy by whole releases.
