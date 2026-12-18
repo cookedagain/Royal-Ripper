@@ -88,7 +88,7 @@
   that history, logs and caches can't grow forever - add rotation or compaction where needed, with
   a test that a year of simulated use stays under a stated size.
 
-## Phase 8 - Optimisation
+## Phase 8 - Optimisation - DONE 5acdc369b
 - Using Phase 0's baseline: speed up cold start (lazy imports, defer non-essential work until
   after "Ready."), cut idle CPU (polling loops -> events or longer intervals), reduce memory with
   large queues/history, avoid re-reading files that haven't changed, compile hot regexes once.
