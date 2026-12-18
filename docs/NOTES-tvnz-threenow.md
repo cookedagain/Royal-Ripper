@@ -3867,3 +3867,64 @@ Three things in one session, in order.
   SWEEP section and this note in the next commit; then the plan DONE marker.
   Phase 6 (time and scheduling) is next per the plan - one phase per session,
   so it starts in the NEXT session.
+- **Owner reopened Phase 5 with three items; all closed the same day.**
+  1. Automatic hang detection - the per-row watchdog (queue.py): started around
+     a row's whole attempt chain in _worker_loop, stopped in a finally. A tool
+     that prints nothing new AND grows no file for 10 minutes (WATCHDOG_DOWN=600)
+     is hung: kill_tree its process tree, fail the row with plain words
+     ("... stopped responding - it was stopped after 10 minutes with no
+     progress; Retry to try again."), queue carries on. The silent mux/encode
+     steps get 30 minutes (WATCHDOG_MUX=1800) judged by file growth alone.
+     Progress = new tool output (one shared log hook per app keyed by the
+     worker thread's row id - parallel rows never refresh each other) OR a
+     newer-than-the-row file in the save folder growing/changing (.part, .mrtmp,
+     .mrenc). Live recordings exempt. After a kill the stall clock restarts so
+     a fallback tool gets its own full window. mux_pack/mux_mkvmerge moved onto
+     jobs.run_row_tool (Popen + communicate + on_start) so their processes are
+     registered like every other tool - Stop and Pause can now cancel a running
+     mux, which they never could before (mux procs were untracked).
+     FRIENDLY rows added for both wordings (yt-dlp 10 min, any tool 30 min).
+     Tests (suite_phase5 Watchdog, 5): fake hung tool + 40x-scaled watch_clock
+     - hang -> plain words + queue finishes + when-done still fires; silent
+     grower stays alive; chatty tool stays alive; live row gets no watchdog;
+     hung real-mux run killed after the longer limit, row Failed.
+  2. The subprocess.run census redone fresh (the tree moved since F1-5): the
+     row muxers deliberately have NO fixed timeout (the watchdog owns their
+     timing; pinned by an allowlist); the live-recording .ts tidy got 1800 s
+     caught into the existing "kept it as .ts" fallback (TimeoutExpired used
+     to crash uncaught); 7zr unpack 600 s + plain RuntimeError; build-probe
+     tkinter 120 s + the plain RuntimeError path; build-probe pywidevine
+     120 s -> pip-install fallback (also fixes a latent crash: after a probe
+     exception the old code read check.returncode on None); kill_tree's
+     taskkill 30 s + swallow (best effort, runs on the UI thread); --update-to
+     both attempts 600 s (outer handler already says "Couldn't update yt-dlp");
+     royalripper.py vtt->srt stays report-only inside R1. A structural
+     SubprocessTimeouts test walks the AST of royalripper.py + every ripper
+     module asserting timeout= or the documented allowlist, so a new call site
+     can't land silent.
+  3. Yesterday's "transient" named, with a cause - NOT a flake:
+     tests.suite_saves.QueueSaveAsyncTests.test_a_final_save_skips_the_pacing_window.
+     Yesterday's output lost the evidence (Select-Object -Last 4); today the
+     full suite was rerun under the same foreground load (pyflakes + kwarg
+     sweep loops) with the output tee'd (logs/p5_repro1.log): failures=1, same
+     test. Cause: the test waited 3.0 s for the final window-cutting queue
+     save while the saver's pacing window was 5.0 s - only 2 s of slack for a
+     loaded machine; the write itself lands within tens of ms. Fix: window
+     30 s, bound 8 s (prompt < 8 s vs windowed > 30 s keeps the teeth and
+     swallows the load) + the missing addCleanup for the patched interval.
+     Verified 3x green under the same load that killed the old bound.
+  - Harness lessons: the new watch methods must be bound wherever a harness
+    exercises _run_ytdlp_once / _recipe_finish / _encode_item / _worker_loop
+    (suite_queue cookie + recipe + queue-control harnesses, suite_phase3 x3,
+    suite_phase4 OutagePacing, suite_logins login-config); the muxer patches
+    in RunRecipeCharacterisation needed the on_start kwarg; the TrackLanguages
+    tests faked subprocess.run for the mux spawn - the mux now spawns via
+    jobs.run_row_tool -> tools.popen, so those tests fake ripper.jobs.popen
+    instead (the honest seam now that muxes are registered processes).
+    Tee-Object writes UTF-16 - parse logs with encoding='utf-16' (the AGENTS
+    warning is about PowerShell-written logs generally).
+- Gates after the follow-ups: 855 tests OK on 3.14.6 (237.0 s) and 3.12.10
+  (235.7 s), pyflakes clean both (+ the whole ripper/ tree, 28 files), kwarg
+  sweep OK: 66, GUI smoke == all good. Commit e5ad6fc78 (code+tests); SWEEP
+  section and this note in the next commit; then the plan DONE marker, and
+  Phase 5 is closed.

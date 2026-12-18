@@ -16,7 +16,7 @@ for Phase 8; they get a real status when their phase reaches them.
 | F1-2 | 1 | cosmetic | bandit (1.9.4) over the same: 132 hits - B110 try/except-pass 56 (deliberate best-effort writes), B603/B607 subprocess with fixed list args 49+7, B404 12, B105 hardcoded password 2 (TVNZ's public OAuth `client_secret` and the shipped TVNZ API password - constants by design), B112 2, B606 1, B310 1 (urlopen scheme audit), B101 assert 1 (`dialogs.py:500`, dev-only effect), B406 1 (XML escape on TVNZ's own responses). | `bandit -r ripper royalripper.py` (dev venv). | won't fix: all by design; no bare `except:` and no mutable default arguments (bugbear B006: zero hits) anywhere. |
 | F1-3 | 1 | data loss | 9 `open()` calls without `encoding=` (Windows falls back to the locale encoding, cp1252 on English PCs): the sites are ASCII-only today, but any non-ASCII flowing through them ("Māori", an emoji, "Pokémon") garbles or crashes the write/read, and behaviour differs on non-English PCs. | AST scan (`p1\targeted.py`): every `open(` without `encoding=`/binary mode. | **overturned + fixed bd37d6c82 (owner verdict, Phase 2)**: every text `open()` is now explicit `encoding="utf-8"`, and readers fall back to the locale encoding once for files older versions wrote, then rewrite them as UTF-8 (see F2-4). |
 | F1-4 | 1 | cosmetic | 7 `open()` calls outside a `with`: all are immediate read-then-discard (`open(p).read()`, `.read(4)`) closed by refcount; the two `royalripper.py` ones are R1 (the CDM FileIO keeps its handle on purpose; `open(dst, "wb").close()` closes instantly). | AST scan as above. | won't fix (the 2 `royalripper.py` sites R1 report-only; the rest are single-expression reads). |
-| F1-5 | 1 | slow | 11 `subprocess.run()` calls without `timeout=` (ffmpeg mux/convert ×5, mkvmerge ×1, 7zr ×1, build-probe `py -c` ×2, `taskkill` ×1, `yt-dlp --update-to` ×2, vtt→srt ×1 - that last one R1). A hung tool blocks its worker thread until Stop; nothing times out on its own. | AST scan as above. | report-only → Phase 5 owns hang handling (hang detection/kills are simulated there); adding timeouts now would change behaviour (killing a legitimate long mux). |
+| F1-5 | 1 | slow | 11 `subprocess.run()` calls without `timeout=` (ffmpeg mux/convert ×5, mkvmerge ×1, 7zr ×1, build-probe `py -c` ×2, `taskkill` ×1, `yt-dlp --update-to` ×2, vtt→srt ×1 - that last one R1). A hung tool blocks its worker thread until Stop; nothing times out on its own. | AST scan as above. | **fixed e5ad6fc78 (Phase 5, owner follow-up)**: every call now names a timeout (or is a row muxer, whose timing the new hang watchdog owns) except the R1 vtt→srt call - all pinned by the `SubprocessTimeouts` AST test; hang detection itself is the per-row watchdog (Phase 5 section). |
 | F1-6 | 1 | crash | Threads touching tkinter directly: none found. All worker→UI traffic goes through the pump queue (`ui()`, `bg()`, `_bg()`, `self.q.put(("item", ...))`, `("call", fn)`); verified the recipe `status()`, size-lookup workers and library scans post instead of touching widgets. | Read every cross-thread entry point (`ripper/gui/window.py` bg/ui/_bg, `queue.py` closures). | harmless (architecture holds). |
 | F1-7 | 1 | wrong result | Shared state from two threads: `net._PROXY_MAP` is mutated by `.clear()+.update()` (settings save on the UI thread) while worker threads iterate it in `proxy_for()` - a request can land mid-update and go out proxy-less, self-healing on the next call. `_OPENERS` get-or-build can build the same opener twice (harmless). `_doh_cache`/`_FF_CACHE`/`_LOGIN_CONFIGS`/`_NZ_STREAM_HOSTS` use only atomic ops (get/set/pop/append/list-snapshot). | Read every mutation site of the module-level dicts (`p1\peek_sub_state.py`). | won't fix: the `_PROXY_MAP` tear window is microseconds and self-heals; a lock on the request path isn't worth it (owner can ask for the swap-in-a-new-dict fix if they disagree). |
 | F1-8 | 1 | cosmetic | vulture (2.16, min-confidence 60): 53 hits - 2 real dead-store candidates only, both settled: `_gaps_tv/_gaps_warn/_gaps_have/_gaps_fill` are the GUI smoke gate's inspection handles (`docs/_gui_smoke121.py` reads them), NOT dead (a first removal broke the smoke gate - restored); `WIDEVINE_KEYS_CACHE_FILE` (royalripper.py:299) is a genuinely unused constant inside R1. Everything else is a false positive: the `_key_*` handlers and `install_*` functions are resolved from name strings (KEYBINDS / SETUP_TOOLS / EXTRA_TOOLS), `_when_done_word` is read at queue.py:729, the rest are ctypes struct fields/callbacks called from C, plus `s1`/`dirnames` unpack slots. | `vulture royalripper.py ripper --min-confidence 60` (dev venv); grep-proved each candidate incl. `docs\*.py`. | won't fix: nothing removable outside R1 (lesson recorded: dead-code grep must include the `docs/` dev scripts); the R1 constant stays report-only. |
@@ -531,6 +531,74 @@ The plan's two checks:
 
 Gates (commit 52840b7fc): 849 tests OK on 3.14.6 (225.0 s) and 3.12.10 (227.1 s);
 pyflakes clean both; kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
-(A first full-suite run on 3.14 had one transient failure that vanished in every
-grouped and repeated run - treated as a flake; the suite is timing-sensitive in its
-real-server and real-process tests.)
+(A first full-suite run on 3.14 had one failure that vanished in every grouped and
+repeated run - first treated as a flake; the owner asked for the cause and it was
+found and FIXED, not waved off - see follow-up item 3 below.)
+
+The owner reopened Phase 5 with three items - all closed the same day (code+tests
+in commit e5ad6fc78, this doc in the next):
+
+**1. Automatic hang detection - the per-row watchdog.** A download tool that prints
+nothing new AND grows no file for 10 minutes (`WATCHDOG_DOWN = 600`) is hung: its
+process tree is killed (`kill_tree`, children included) and the row fails with plain
+words - "yt-dlp stopped responding - it was stopped after 10 minutes with no
+progress; Retry to try again." - and the queue carries on to the next row. The
+silent mux/encode steps get the longer 30-minute limit (`WATCHDOG_MUX = 1800`),
+judged by file growth alone (they legitimately go quiet; their output file keeps
+growing while they work - the growth signal was proven with a silent 1 KB/50 ms
+grower). Live recordings are exempt - a live stream's quiet spells aren't a hang.
+What counts as progress: new tool output (one shared log hook per app, keyed by the
+worker thread's row id, so 2-3 rows at once never refresh each other's clocks) or
+any file in the save folder newer than the row's start that has grown or changed
+(yt-dlp's .part, the mux's .mrtmp, the encoder's .mrenc). After a kill the stall
+clock restarts, so the next tool (ffmpeg falling in for a hung mkvmerge) gets its
+own full window. To make the muxers watchable AND stoppable, `mux_pack` /
+`mux_mkvmerge` moved onto `jobs.run_row_tool` (Popen + communicate) with an
+`on_start` hook that registers the process like every other tool - which also means
+Stop and Pause can now cancel a running mux (before, a mux ran to completion even
+after Stop, untracked). Tests: the `Watchdog` class in suite_phase5 (5 tests, fake
+hung tool + a 40x-scaled `watch_clock`): hang -> the row fails with the plain words,
+the queue finishes, the when-done action still fires; a silent grower and a chatty
+tool stay alive; a live row gets no watchdog; a hung real-mux run is killed after
+the longer limit and the row lands Failed. The limits are plain module constants
+(not Settings) and the whole mechanism is overridable per app (`watchdog_down` /
+`watchdog_mux` / `watchdog_tick` / `watch_clock`) so tests run in seconds.
+
+**2. The Phase-1 subprocess.run census, redone fresh** (the tree moved since F1-5):
+every remaining no-timeout call now has one, or a documented reason.
+- `jobs.mux_pack` / `jobs.mux_mkvmerge` - no fixed timeout ON PURPOSE: the row
+  watchdog owns their timing (a fixed timeout would kill a legitimate long encode
+  or a slow-disk mux); pinned by the structural test's allowlist.
+- `jobs` live-recording .ts -> MKV tidy - timeout=1800, caught into the existing
+  "kept it as .ts" fallback (a TimeoutExpired there used to crash uncaught and lose
+  the recording's tidy-up).
+- `tools` 7zr unpack - timeout=600 + a plain RuntimeError.
+- `tools` build-probe tkinter - timeout=120 + the existing plain RuntimeError path.
+- `tools` build-probe pywidevine - timeout=120 -> falls into the pip-install
+  fallback (which also fixes a latent crash: after a probe exception the old code
+  read `check.returncode` on None).
+- `tools.kill_tree` taskkill - timeout=30 + swallow: the kill is best effort and
+  Stop/Pause must never go down with a hung taskkill.
+- `update` --update-to (both attempts) - timeout=600; the outer handler already
+  says "Couldn't update yt-dlp: ...".
+- `royalripper.py` vtt->srt (L2456) - report-only, inside the R1 block.
+A structural test (`SubprocessTimeouts`) walks the AST of royalripper.py and every
+ripper module and asserts `timeout=` or the documented allowlist, so a new call
+site can't land silent.
+
+**3. Yesterday's "transient" named - with a cause, so not a flake.** It was
+`tests.suite_saves.QueueSaveAsyncTests.test_a_final_save_skips_the_pacing_window`.
+Yesterday's run lost the evidence because its output was filtered through
+`Select-Object -Last 4`; today the full suite was rerun under the same foreground
+load (pyflakes + kwarg-sweep loops while the suite ran) with the output tee'd
+(`logs/p5_repro1.log`): failures=1, same test, same assertion. Cause: the test
+waited 3.0 s for the final (window-cutting) queue save while the saver's pacing
+window was 5.0 s - only 2 s of slack for a loaded machine; the write itself lands
+within tens of milliseconds. Fix: window 30 s, bound 8 s (a regression only shows
+up after a full window, so prompt < 8 s vs windowed > 30 s keeps the teeth while
+swallowing the load), plus the missing addCleanup for the patched interval.
+Verified 3x green under the same load that killed the old bound.
+
+Gates after the follow-ups: 855 tests OK on 3.14.6 (237.0 s) and 3.12.10 (235.7 s);
+pyflakes clean both (royalripper.py + tests + the whole ripper/ tree, 28 files);
+kwarg sweep OK: 66 module functions; GUI smoke `== all good`.
