@@ -94,7 +94,7 @@
   large queues/history, avoid re-reading files that haven't changed, compile hot regexes once.
   Before/after numbers for each change, in SWEEP-1.4.2.md.
 
-## Phase 9 - Update path robustness
+## Phase 9 - Update path robustness - DONE f5ebd4bf4
 - Simulate with the real 1.4.1 updater: the power cut / app killed at each step of an update
   (download, verify, unzip, copy, Update RoyalRipper.bat, exe rebuild), a corrupt or truncated
   zip, a SHA mismatch, disk full mid-copy, a locked file during copy. After each, the install must
