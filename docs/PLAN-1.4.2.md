@@ -106,7 +106,7 @@
   "Needs owner decision" item with options, every R1 report-only item. Stop and wait for the
   owner's decisions before FINAL.
 
-## FINAL - release prep (only after the owner's go)
+## FINAL - release prep (only after the owner's go) - DONE 873b30a1d + 32286aa63 + 0b44c1550
 - VERSION and bat stamps to 1.4.2. README "New in 1.4.2" in plain words (what users will notice:
   fewer crashes, faster start, etc. - no internal jargon). ARCHITECTURE.md and MANIFEST.txt
   updated. Build with tools/make_release.py. Full rehearsal from a real v1.4.1 install with its
