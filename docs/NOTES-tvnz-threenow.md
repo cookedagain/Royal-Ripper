@@ -4367,3 +4367,10 @@ RoyalRipper.bat.
   uploaded: no GitHub release, no assets moved, the README's VT line still on 1.4.1. Owner options:
   upload the scanned zip as-is (the rebuild proves the tag's content); or normalise the two files
   / pin the builder's stamps and ship a fresh zip, which needs a fresh VirusTotal scan first.
+- The owner said ship as-is. GitHub pre-release v1.4.2 ("Royal Ripper 1.4.2",
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.2) with the three 1.4.1-pattern
+  assets - RoyalRipper-v1.4.2.zip (339,030 B, the scanned bytes; re-downloaded from the release
+  and re-hashed ff2e6060... to prove it), SHA256SUMS.txt, RoyalRipper-AV-fix.bat - and the notes
+  are README's "New in 1.4.2" verbatim. The README VT line re-pointed at the new scan as its own
+  commit on main (6c6a7307a, pushed). The un-tick-pre-release-after-a-few-quiet-days step from
+  the 1.4.1 pattern remains the owner's.
