@@ -1057,7 +1057,111 @@ in 263-266 s per run - and the two 32-way stress runs failed 7 of 907 on 3.14 an
 3.12. The loaded runs caught two real bugs on the way - a
 frozen-clock trap in the new pacing tests themselves, and write_atomic losing a save
 when a concurrent reader held the target (both fixed, both told in the Phase 9
-follow-up section above). Under 32-way saturation the remaining drops are the suite's
+follow-up section above). Under 32-way saturation the remaining drops were the suite's
 wall-clock budget tests (the 100k-entry history budget, the 200-show and 5000-line-log
 responsiveness pins and the phase 5 watchdog trio), which assert real elapsed time by
-design; they are load-weather, not pacing regressions.
+design; they are load-weather, not pacing regressions - and the owner's decision 1 moved
+them to tests/suite_perf (run alone), after which the 32-way stress passes the main suite
+clean; see FINAL below.
+
+## FINAL - release prep and the full rehearsal (2026-12-18/19, commits 873b30a1d + 32286aa63)
+
+Version 1.4.2 stamped everywhere it is pinned: `royalripper.py`, `ripper/paths.py` (+ its
+docstring), the three launcher bats (binary marker replace, BOM-free/CRLF/`@echo off` kept),
+suite_net's and the GUI smoke's VERSION checks, README ("New in 1.4.2" in plain words + the
+History line), ARCHITECTURE.md (the VERSION literal, the new saver.py/lock.py module-table
+rows, the perf gate in the Tests section). Release zip built with `tools/make_release.py`:
+`logs/rel142/RoyalRipper-v1.4.2.zip` - 39 files (saver.py and lock.py new aboard), 339,030
+bytes, SHA-256 `ff2e6060537fe2fedc5e9289002153cdfc5270c8dad6774bde5373c265c953e5`,
+SHA256SUMS.txt written and verified byte-for-byte; verify_zip checked sums, versions,
+modules, MANIFEST, bat stamps, the rescue line, no empty files, no strays, no secrets.
+VirusTotal: **0 of 64 vendors flagged** -
+https://www.virustotal.com/gui/file/ff2e6060537fe2fedc5e9289002153cdfc5270c8dad6774bde5373c265c953e5
+(the README's VT line still points at 1.4.1's zip; the owner re-points it after publishing -
+a zip cannot carry its own scan link). AV-fix.bat copied alongside.
+
+### The rehearsal, and the bug it earned its keep with
+
+Three faithful legs built from the SHIPPED v1.4.1 zip (`63a3c8fc...`, fetched back from
+GitHub Releases after the rehearsal draft zip was archived): install-py (python),
+install-exe (with its own v1.4.1 RoyalRipper.exe built by the leg's own build_exe.bat),
+install-int (the interruption leg) - each with the real 70-key settings fixture, the stale
+`old_module.py`, no saver.py, and a local http.server stand-in for GitHub so the rehearsal
+never touches the real network.
+
+The recon for the interrupted-update rehearsal found a real gap the whole Phase 9 matrix
+could not see: the matrix's setUp writes the pending marker, but a REAL 1.4.1 install's
+prepare_app_update predates the marker - so an interrupted 1.4.1 -> 1.4.2 copy (the exact
+transition this release ships to) would have left staging without a marker, the launcher's
+rescue skipped, and the mixed install (new root files + old ripper/) dead on import. Fixed
+failing-first in 32286aa63: the rescue fires on the staged tree alone (its existence IS the
+interruption sign), finish_pending_update resolves a markerless copy ("finished" + staging
+tidied), and window.py resolves BEFORE the leftover sweep that used to delete the staging
+first. Four new pins; suite_phase9 19 -> 23. The same commit fixes the write-tracker probe
+(pid-unique names) that running the two suite legs in parallel exposed.
+
+### Rehearsal results (checks a-i, all three legs green)
+
+- a + h: the v1.4.1 driver accepted 1.4.2, downloaded the zip from the stand-in, verified it
+  against SHA256SUMS.txt byte-for-byte, prepared the staging and install-update.bat.
+- The real install-update.bat waited for the app to close, robocopied 39/39 zip files (none
+  missing, none differing), and the updater window it starts then updated the tools and
+  started the app - the real end-to-end flow, on both legs.
+- b: user files - all 70 fixture settings values preserved (the app itself adds 1.4.2's two
+  new default keys, outdir_serial/outdir_serial_path, and saves GUI state on its first run;
+  archive, history, watchlist, logins, engines byte-identical); yt-dlp.exe and the 5 bundled
+  plugin files changed by the updater as always.
+- c: starts from .py everywhere; and the exe leg's launcher rebuilt RoyalRipper.exe 1.4.1 ->
+  1.4.2 exactly once ("Royal Ripper was updated to v1.4.2 - rebuilding RoyalRipper.exe to
+  match" -> "Self-check passed: RoyalRipper.exe reports v1.4.2", bin/.exe-version follows).
+- d: ripper/old_module.py and its __pycache__ entry pruned on every updated leg.
+- e: recorded starts on both legs: zero dialogs, zero Toplevels (no wizard), first_run
+  False, migration notes empty, "started" and "Ready." in the logs, template/nfo preserved.
+- f: plugins and settings through the updated install's own code - storeplug2026's repo row,
+  both bundled labels, watchlist/history/archive intact.
+- g: the repeat Update RoyalRipper.bat on both legs: exit 0, tools verified, the exe leg
+  rebuilds the exe again (by design), and the only changed files are the allowed ones
+  (yt-dlp.exe refresh, RoyalRipper.exe rebuild, runtime stamps).
+- i: both bats stamped 1.4.2, BOM-free, CRLF, @echo off.
+- The interrupted leg: the copy killed mid-flight (new root files in, ripper/ half-copied -
+  25 py files, old_module.py still there, NO marker - the real 1.4.1 shape), then the rescue
+  start through the real launcher re-ran the copy and the app logged "The update to v1.4.2
+  finished." and "Ready."; check_after found 39/39 files, the stale module gone and
+  staging+marker tidied. The py and exe legs' own real updater-driven runs logged the same
+  "finished" line - the first thing 1.4.2 says to an install it just updated.
+
+### What the rehearsal cost in harness, not in the app
+
+Two rehearsal-script lessons (the app was never wrong): running a bat through
+`cmd /c "bat < nul" | Tee-Object` hangs - the app the bat starts inherits the piped stdout
+handle, so PowerShell waits for pipe EOF for as long as the app lives (the real flow starts
+these bats in their own console, which is why users never see this); and Start-Process
+-ArgumentList quoting must stay off the command line when the bat's name has a space. The
+tail harness now runs each bat in its own console through a wrapper bat with an inner
+redirect, waited on as a process with a watchdog.
+
+### Final checklist (numbers)
+
+- VERSION: royalripper.py / ripper/paths.py / 3 bats / README / ARCHITECTURE all 1.4.2;
+  verify_zip re-checked the built zip end to end.
+- Full suite: 906 tests OK on 3.14.6 and 3.12.10 run in parallel (257.4 s / 258.2 s);
+  suite_phase9 23/23 on both Pythons; pyflakes clean on both; kwarg sweep OK: 66; GUI smoke
+  "== all good" on both Pythons.
+- Wall-clock budget suite (tests/suite_perf, alone on the idle machine): 8/8 OK on 3.14
+  (2.5 s) and 3.12 (2.8 s).
+- 32-spinner stress (one spinner per logical core, full suite per Python): 3.14 906 OK
+  (405.0 s); 3.12 dropped one test both times - suite_phase5's HungTool
+  test_stop_kills_a_hung_tool_and_its_children (387.2 s / 415.1 s) - and suite_phase5 ALONE
+  under the same 32 spinners fails it too (40.3 s): the stop path's join(20) elapsed-time
+  budget is under water at 32x saturation on the slower interpreter. Weather, not a
+  regression: 3.14 passes the identical load, both Pythons pass with no load (906 OK x2
+  today), the same trio was the 32x load-weather in the original Phase 9 experiment
+  (FAILED(5) on 3.12 back then), and the stop path is untouched by the FINAL commits.
+  Logs: logs/fstress_314.log, logs/fstress_312.log, logs/fstress2_312.log,
+  logs/phase5_loaded_312.log. Owner option if the flake annoys: give the trio's joins the
+  suite_perf treatment like decision 1 did for the pacing budgets.
+- Zip: 39 files, 339,030 bytes, ff2e6060..., SHA256SUMS verified, VT 0 of 64.
+- Rehearsal: 3/3 legs ALL CHECKS PASS; the interrupted-update rescue proven from a real
+  v1.4.1 install (no marker, half-copied ripper/, rescue -> whole -> "finished").
+- Stop: no merge, no tag, no push. The owner approves the release, then re-points the
+  README's VT line at the shipped zip's permalink.

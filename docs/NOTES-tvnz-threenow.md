@@ -4288,3 +4288,62 @@ RoyalRipper.bat.
   their weather, not a regression; if the owner wants them load-immune too, the same
   clock injection the pacing tests got is the ready fix. Logs: logs/f1_*.log (Phase A),
   logs/fstress_*.log (Phase B).
+
+## FINAL - release prep and the full rehearsal (2026-12-18/19, commits 873b30a1d + 32286aa63)
+
+- FINAL prep in 873b30a1d: VERSION and the three bats stamped 1.4.2 (binary replace,
+  BOM-free/CRLF/@echo off kept), README "New in 1.4.2" + History line, ARCHITECTURE.md
+  (VERSION literal, saver.py/lock.py rows, the perf gate). Zip built: logs/rel142/
+  RoyalRipper-v1.4.2.zip, 39 files, 339,030 bytes, SHA-256 ff2e6060...c953e5, SHA256SUMS
+  verified; verify_zip green end to end; VirusTotal 0 of 64 vendors - permalink
+  https://www.virustotal.com/gui/file/ff2e6060537fe2fedc5e9289002153cdfc5270c8dad6774bde5373c265c953e5
+  (an earlier build was superseded and its scan with it; the README's VT line stays on
+  1.4.1's zip for the owner to re-point after publishing).
+- The rehearsal's recon earned a real fix (32286aa63, failing-first): the matrix's setUp
+  writes the pending marker, but a REAL 1.4.1 prepare_app_update predates the marker - an
+  interrupted 1.4.1 -> 1.4.2 copy would have left the launcher's rescue skipped and the
+  mixed install dead on import. The rescue now fires on the staged tree alone,
+  finish_pending_update resolves a markerless copy, and window.py resolves BEFORE the
+  leftover sweep. suite_phase9 19 -> 23; full suite 906 OK on both Pythons IN PARALLEL
+  (which exposed the write-tracker probe's shared name - pid-unique now).
+- The full rehearsal ran from the SHIPPED v1.4.1 zip (63a3c8fc..., fetched back from
+  Releases) on three legs - install-py, install-exe (own v1.4.1 exe), install-int - with a
+  local http.server stand-in for GitHub. Driver: v1.4.1 accepted v1.4.2, downloaded and
+  SHA-verified the zip, prepared staging. The real install-update.bat robocopied 39/39
+  files and its updater window updated the tools and started the app.
+- The interrupted leg (the fix's proving ground): copy killed mid-flight with the REAL
+  1.4.1 shape - new root files in (entry 1.4.2), ripper/ half-copied (25 py files,
+  old_module.py still there), staging present, NO marker - then the rescue start through
+  the real launcher re-ran the copy and the app logged "The update to v1.4.2 finished." +
+  "Ready."; check_after found 39/39 files, the stale module gone, staging and marker
+  tidied. ALL CHECKS PASS. The py and exe legs' own real runs logged the same "finished"
+  line - the first thing 1.4.2 says to an install it just updated.
+- All three legs ALL CHECKS PASS: user files safe (70/70 fixture settings values preserved;
+  the app itself adds 1.4.2's two new default keys outdir_serial/outdir_serial_path on its
+  first save - byte-identity was the wrong assertion, value preservation is the right one),
+  old_module pruned, plugins/settings/watchlist/history intact, zero startup dialogs and no
+  wizard on recorded starts on both legs, bats stamped 1.4.2 BOM-free CRLF, and the repeat
+  Update RoyalRipper.bat is harmless on both legs (exit 0; only the allowed tool refresh /
+  exe rebuild / runtime stamps change) while the updated installs' own check_app_update
+  returns None against the same release.
+- The exe leg's post-update path proven end to end: the launcher compared VERSION (1.4.2)
+  with bin/.exe-version (1.4.1), said "rebuilding RoyalRipper.exe to match", built it (its
+  own pyinstaller, SHA-verified), self-checked "reports v1.4.2", and the marker followed.
+  The repeat's updater rebuilds it again by design.
+- Two harness lessons (the app was never wrong): `cmd /c "bat < nul" | Tee` hangs because
+  the bat's started app inherits the piped stdout handle (PowerShell waits for pipe EOF for
+  as long as the app lives - the real flow starts these bats in their own console); and
+  Start-Process -ArgumentList quoting breaks when the bat's name has a space. The tail
+  harness runs each bat in its own console through a wrapper bat with an inner redirect,
+  waited on as a process with a watchdog. One stray first-run artifact: yesterday's first
+  (broken-path) rehearsal left stale verdict files that briefly masqueraded as fresh ones -
+  timestamps settled it.
+- Final gates: perf suite alone 8/8 OK both Pythons (2.5 s / 2.8 s); 32-spinner stress
+  906 OK on 3.14 (405 s); on 3.12 the one documented load-weather class struck -
+  suite_phase5's HungTool stop test (join(20) elapsed-time budget) failed twice under 32x
+  saturation and once with suite_phase5 alone under the same load (40.3 s), while passing
+  both Pythons without load and on 3.14 under load; the stop path is untouched by FINAL.
+  Owner option: give the trio's joins the suite_perf treatment like decision 1.
+- Stop: no merge, no tag, no push. Rehearsal evidence archived at logs/rel142/rehearsal/
+  (40 files); gate logs at logs/fstress_*.log, logs/fstress2_312.log, logs/phase5_loaded_312.log,
+  logs/perf_*_final.log. The owner approves the release, then re-points the README's VT line.
