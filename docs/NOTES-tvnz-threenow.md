@@ -4347,3 +4347,23 @@ RoyalRipper.bat.
 - Stop: no merge, no tag, no push. Rehearsal evidence archived at logs/rel142/rehearsal/
   (40 files); gate logs at logs/fstress_*.log, logs/fstress2_312.log, logs/phase5_loaded_312.log,
   logs/perf_*_final.log. The owner approves the release, then re-points the README's VT line.
+
+## The 1.4.2 publish - merged and tagged, then the rebuild check stopped it before the upload (2026-12-19)
+
+- With the owner's go: sweep-1.4.2 ff-merged into main (93a4483ce -> 675bf4c4a, push verified) and
+  lightweight tag v1.4.2 pushed on 675bf4c4a - the 1.4.1 shape, the tag riding the plan-DONE commit.
+- The tag rebuild (tools/make_release.py from a detached checkout of v1.4.2) does NOT reproduce the
+  shipped zip ff2e6060... - naive build 7f3884b9..., and even with the shipped zip's 51 entry
+  timestamps replayed into zipfile (pinning the 1.4.1-known wall-clock artifact) 4905225d....
+  Exactly two entries differ, ripper/saver.py and ripper/lock.py: content equal after CRLF->LF
+  normalisation, deltas +115/+174 bytes = exactly their CR counts. The shipped zip carries the
+  repo's stored blobs (LF - both files were written during the sweep and never re-checked-out),
+  and core.autocrlf=true re-smudged them at tonight's checkout; they are the only two files whose
+  on-disk bytes a fresh checkout changes. The other 37 files byte-identical, 49 of 51 pinned
+  entries matching down to the compressed bytes.
+- So the shipped zip IS a faithful artifact of the tag's stored content - the rehearsal legs
+  installed and ran exactly these bytes, and Python ignores .py line endings - but no rebuild from
+  the tag reproduces its SHA with the builder as it stands. Per the owner's stop rule nothing was
+  uploaded: no GitHub release, no assets moved, the README's VT line still on 1.4.1. Owner options:
+  upload the scanned zip as-is (the rebuild proves the tag's content); or normalise the two files
+  / pin the builder's stamps and ship a fresh zip, which needs a fresh VirusTotal scan first.
