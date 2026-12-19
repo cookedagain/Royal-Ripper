@@ -4374,3 +4374,11 @@ RoyalRipper.bat.
   are README's "New in 1.4.2" verbatim. The README VT line re-pointed at the new scan as its own
   commit on main (6c6a7307a, pushed). The un-tick-pre-release-after-a-few-quiet-days step from
   the 1.4.1 pattern remains the owner's.
+- Update (owner, same day): 1.4.2 is now the main release. gh release edit v1.4.2
+  --prerelease=false --latest. Release now: draft=false, prerelease=false; the release list shows
+  "Royal Ripper 1.4.2 - Latest" (1.4.1 demoted to a plain release); /releases/latest - the
+  endpoint the app's stable update check reads - resolves to v1.4.2, so 1.4.1 installs are now
+  offered the update. README reflected in 0934b69dc: the version-history pointer and the
+  Contents index now start at New in 1.4.2 - both had been missed by the FINAL-prep stamp (the
+  sweep's version gates checked stamps, not the TOC). No other README text claimed pre-release
+  status; the beta-channel section is feature documentation, unchanged.
