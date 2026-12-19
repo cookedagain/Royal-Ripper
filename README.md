@@ -15,11 +15,12 @@ Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - t
 
 ## Version history
 
-Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.1](#new-in-141). The [History](#history) list at the bottom of this page sums each version up in one line.
+Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.2](#new-in-142). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
 [Quick start](#quick-start) ·
 [Version history](#version-history) ·
+[New in 1.4.2](#new-in-142) ·
 [New in 1.4.1](#new-in-141) ·
 [New in 1.4.0](#new-in-140) ·
 [New in 1.3.2](#new-in-132) ·
