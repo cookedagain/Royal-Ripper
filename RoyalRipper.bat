@@ -208,7 +208,7 @@ set "RR_RESCUE_HELPER=%TEMP%\RoyalRipper-rescue-%RANDOM%%RANDOM%.bat"
 >> "%RR_RESCUE_HELPER%" echo if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
 >> "%RR_RESCUE_HELPER%" echo call "%~dp0RoyalRipper.bat" %*
 >> "%RR_RESCUE_HELPER%" echo (goto^) 2^>nul ^& del "%%~f0"
-start "" /b "%RR_RESCUE_HELPER%" & exit /b 0
+start "" /b cmd /c call "%RR_RESCUE_HELPER%" & exit /b 0
 
 :version_at_least
 setlocal
