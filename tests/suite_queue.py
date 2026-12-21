@@ -332,6 +332,62 @@ class QualityCapNoteTests(unittest.TestCase):
         self.assertEqual(ripper.jobs.quality_cap_note([], 1080), "")
         self.assertEqual(ripper.jobs.quality_cap_note(None, 1080), "")
 
+class AuthFailureTests(unittest.TestCase):
+    """Stale-session detection and the fixed site -> cache-folder table (Phase 3)."""
+
+    SBS_401 = ("ERROR: [SBS+sbsfix2026] 2491977795889: Unable to download JSON metadata: "
+               "HTTP Error 401: Unauthorized")
+
+    def test_a_401_counts_as_a_stale_session(self):
+        self.assertTrue(ripper.jobs.auth_failure([self.SBS_401]))
+        self.assertTrue(ripper.jobs.auth_failure(["ERROR: HTTP Error 401: Unauthorized"]))
+        self.assertTrue(ripper.jobs.auth_failure(["ERROR: login required to access this video"]))
+
+    def test_a_403_alone_is_not_a_stale_session(self):
+        self.assertFalse(ripper.jobs.auth_failure(
+            ["ERROR: Unable to download JSON metadata: HTTP Error 403: Forbidden"]))
+        self.assertFalse(ripper.jobs.auth_failure(["ERROR: HTTP Error 403: Forbidden"]))
+
+    def test_a_wrong_password_is_the_users_to_fix_not_a_stale_session(self):
+        self.assertFalse(ripper.jobs.auth_failure(["ERROR: 10: Invalid username/password"]))
+        self.assertFalse(ripper.jobs.auth_failure([self.SBS_401, "ERROR: Invalid username/password"]))
+
+    def test_other_failures_and_empty_text_are_not_auth_shaped(self):
+        for text in ([], None, [""], ["ERROR: HTTP Error 404: Not Found"],
+                     ["ERROR: timed out"], ["ERROR: Video unavailable"]):
+            self.assertFalse(ripper.jobs.auth_failure(text), text)
+
+    def test_site_to_cache_folder_is_a_fixed_table(self):
+        self.assertEqual(ripper.jobs.cached_session_folder("sbs.com.au"), "sbs")
+        self.assertIsNone(ripper.jobs.cached_session_folder("tvnz"))
+        self.assertIsNone(ripper.jobs.cached_session_folder("evil.example"))
+        self.assertIsNone(ripper.jobs.cached_session_folder(""))
+        self.assertIsNone(ripper.jobs.cached_session_folder(None))
+
+    def test_cache_dir_follows_xdg_cache_home_then_dot_cache(self):
+        with tempfile.TemporaryDirectory() as xdg:
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": xdg}):
+                self.assertEqual(ripper.jobs.ytdlp_cache_dir(), os.path.join(xdg, "yt-dlp"))
+        env = {k: v for k, v in os.environ.items() if k != "XDG_CACHE_HOME"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(ripper.jobs.ytdlp_cache_dir(),
+                             os.path.join(os.path.expanduser("~"), ".cache", "yt-dlp"))
+
+    def test_clear_removes_only_that_sites_folder(self):
+        with tempfile.TemporaryDirectory() as cache:
+            os.makedirs(os.path.join(cache, "sbs"))
+            with open(os.path.join(cache, "sbs", "sbs_data.json"), "w", encoding="utf-8") as f:
+                f.write("[]")
+            os.makedirs(os.path.join(cache, "tvnz"))
+            with open(os.path.join(cache, "tvnz", "keep.json"), "w", encoding="utf-8") as f:
+                f.write("x")
+            self.assertTrue(ripper.jobs.clear_stale_session("sbs.com.au", cache_dir=cache))
+            self.assertFalse(os.path.exists(os.path.join(cache, "sbs")))
+            self.assertTrue(os.path.isfile(os.path.join(cache, "tvnz", "keep.json")))
+            self.assertFalse(ripper.jobs.clear_stale_session("tvnz", cache_dir=cache))
+            self.assertTrue(os.path.isdir(os.path.join(cache, "tvnz")))
+            self.assertFalse(ripper.jobs.clear_stale_session("sbs.com.au", cache_dir=cache))
+
 class AlreadyDownloadedSidecarsTests(unittest.TestCase):
     """A queued item whose file is already on disk (or in the archive) used to return Done
     with no infos, so the finish-up stage had nothing to work from - re-queueing a download
@@ -2908,6 +2964,122 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             self.assertEqual(got, ("Done", 0, "Skipped (filter)"))
             self.assertEqual([c[0] for c in calls].count("ytdlp"), 0)
             self.assertFalse(os.path.isfile(os.path.join(tmp, "Show S01E01 [abc123].mp4")))
+
+
+class StaleSessionHealTests(unittest.TestCase):
+    """Phase 3: a row that fails because the site's saved session went stale clears that
+    site's yt-dlp cache folder and tries once more - and only once."""
+
+    AUTH_LINE = ("ERROR: [SBS+sbsfix2026] 2491977795889: Unable to download JSON metadata: "
+                 "HTTP Error 401: Unauthorized")
+    DETAILS = RunRecipeCharacterisationTests.DETAILS
+    SITE = ("sbs.com.au", {"name": "SBS On Demand"})
+
+    def _app(self, tmp, calls, outcomes):
+        """outcomes: list of (code, line-or-None) for each fake yt-dlp call, in order."""
+        o = dict(ripper.paths.DEFAULTS, outdir=tmp, subs=False)
+        details = dict(self.DETAILS)
+        state = {"n": 0}
+
+        def fake_ytdlp(args, iid, oo, title=None):
+            k = min(state["n"], len(outcomes) - 1)
+            state["n"] += 1
+            calls.append(("ytdlp", args))
+            code, line = outcomes[k]
+            if line:
+                app.item_lines.append(line)
+                calls.append(("log", line))
+            if code == 0:
+                work = os.path.join(oo["outdir"], ripper.sites.WORK_DIR,
+                                    ripper.jobs.safe_name(details["id"]))
+                os.makedirs(work, exist_ok=True)
+                with open(os.path.join(work, "video.mp4"), "wb") as f:
+                    f.write(b"v" * 64)
+            return code, (1 if code else 0)
+
+        app = SimpleNamespace(
+            stop_flag=False, history=[], item_lines=[], low_choice=None,
+            q=SimpleNamespace(put=lambda *a: calls.append(("q",) + a)),
+            log=lambda t: calls.append(("log", t)),
+            _capture=lambda args, cwd=None: (0, "Show S01E01 [abc123].mp4\n"
+                                                + json.dumps(details) + "\n", ""),
+            _run_ytdlp=fake_ytdlp)
+        for name in ("_run_recipe", "_recipe_prepare", "_recipe_run",
+                     "_recipe_verify", "_recipe_finish", "_watch_stage", "_set_proc",
+                     "_journal_note", "_journal_phase", "_clear_work_video", "_only_new",
+                     "_below_minimum", "_site_changed_resolve", "_save_folder_problem",
+                     "_pause_for_save_folder"):
+            setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
+        for owner, target, value in (
+                (ripper.gui.queue, "recipe_for", lambda url: self.SITE),
+                (ripper.gui.queue, "tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
+                (ripper.gui.queue, "video_height", lambda path: 1080),
+                (ripper.gui.queue, "mux_pack", lambda ff, tracks, subs, out, meta, on_start=None: (
+                    calls.append(("mux", [os.path.basename(t) for t in tracks],
+                                  list(subs), out, dict(meta))),
+                    open(out, "wb").close())[1]),
+                (ripper.gui.queue, "ARCHIVE_FILE", os.path.join(tmp, "archive.txt")),
+                (ripper.library, "ARCHIVE_FILE", os.path.join(tmp, "archive.txt"))):
+            saved = getattr(owner, target)
+            setattr(owner, target, value)
+            self.addCleanup(setattr, owner, target, saved)
+        return app, o, state
+
+    def _run(self, tmp, app, o):
+        item = {"url": "https://www.sbs.com.au/ondemand/video/abc123", "opts": o}
+        return app._run_recipe("yt-dlp", "i1", item, self.SITE, None)
+
+    def _cache(self, tmp):
+        cache = os.path.join(tmp, "xdg")
+        sbs = os.path.join(cache, "yt-dlp", "sbs")
+        other = os.path.join(cache, "yt-dlp", "tvnz")
+        os.makedirs(sbs)
+        os.makedirs(other)
+        with open(os.path.join(sbs, "sbs_data.json"), "w", encoding="utf-8") as f:
+            f.write("[]")
+        with open(os.path.join(other, "keep.json"), "w", encoding="utf-8") as f:
+            f.write("x")
+        return cache, sbs, other
+
+    def test_stale_session_clears_only_that_site_and_retries_once(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, sbs, other = self._cache(tmp)
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                app, o, state = self._app(tmp, calls, [(1, self.AUTH_LINE), (0, None)])
+                got = self._run(tmp, app, o)
+            self.assertEqual(got[0], "Done")
+            self.assertEqual(state["n"], 2)
+            self.assertFalse(os.path.exists(sbs))
+            self.assertTrue(os.path.isfile(os.path.join(other, "keep.json")))
+            self.assertIn("The site's saved sign-in had gone stale - cleared it and trying again.",
+                          [c[1] for c in calls if c[0] == "log"])
+
+    def test_a_second_stale_session_failure_is_not_healed_again(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, sbs, other = self._cache(tmp)
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                app, o, state = self._app(tmp, calls, [(1, self.AUTH_LINE), (1, self.AUTH_LINE),
+                                                       (0, None)])
+                got = self._run(tmp, app, o)
+            self.assertNotEqual(got[0], "Done")
+            self.assertEqual(state["n"], 2)  # the original try plus one retry, never a third
+            stale = [c for c in calls if c[0] == "log" and "gone stale" in c[1]]
+            self.assertEqual(len(stale), 1)
+
+    def test_a_plain_403_does_not_clear_anything_or_retry(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, sbs, other = self._cache(tmp)
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                app, o, state = self._app(tmp, calls, [(1, "ERROR: HTTP Error 403: Forbidden"),
+                                                       (0, None)])
+                got = self._run(tmp, app, o)
+            self.assertNotEqual(got[0], "Done")
+            self.assertEqual(state["n"], 1)
+            self.assertTrue(os.path.isfile(os.path.join(sbs, "sbs_data.json")))
+            self.assertFalse([c for c in calls if c[0] == "log" and "gone stale" in c[1]])
 
 
 class _QTree:

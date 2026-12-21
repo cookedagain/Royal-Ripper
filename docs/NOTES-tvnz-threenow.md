@@ -4473,3 +4473,21 @@ RoyalRipper.bat.
   ripper/gui/queue.py _recipe_run (imported through the jobs import line). 913 tests OK on
   3.14.6 (252.9 s) and 3.12.10 (253.3 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI
   smoke all good. Findings: docs/QOL-1.4.3.md Q2-1.
+
+## 1.4.3 Phase 3 - stale site session auto-heal, fixed (2026-12-21)
+
+- Owner added Phases 5a-5h (5a predecessor names restored, 5b RoyalRipper.bat rescue guard,
+  5c DoH per-thread guard + setting, 5d silent save failures, 5e UI-thread fsync, 5f pump
+  thread state, 5g problem reports/.gitignore, 5h CLAUDE.md + no local drive paths) to
+  docs/PLAN-1.4.3.md before Phase 6, plus Phase 3 notes: exclude "invalid username/password",
+  403 alone not auth-shaped, yt-dlp cache dir = XDG_CACHE_HOME else ~/.cache/yt-dlp, site ->
+  folder from a fixed table never the raw host.
+- Phase 3 test-first: AuthFailureTests (7) + StaleSessionHealTests (3 row simulations): red
+  (2 failures, 7 errors on missing helpers), then green. ripper/jobs.py: AUTH_STALE /
+  auth_failure(lines), SITE_CACHE_DIRS {"sbs.com.au": "sbs"}, cached_session_folder,
+  ytdlp_cache_dir, clear_stale_session (removes only that folder). queue.py _recipe_run: on
+  the first auth-shaped failure for a row, clears that site's cache folder, logs "The site's
+  saved sign-in had gone stale - cleared it and trying again." and retries the same option
+  once; a second auth failure falls through as before. 923 tests OK on 3.14.6 (253.0 s) and
+  3.12.10 (252.1 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
+  Findings: docs/QOL-1.4.3.md Q3-1.

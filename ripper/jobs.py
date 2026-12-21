@@ -295,6 +295,57 @@ def quality_cap_note(heights, cap):
     return ""
 
 
+# ---- the site's saved sign-in (yt-dlp cache) went stale -------------------------------
+# Only these failure lines count as "the saved session went stale". A plain 403 is a
+# refusal, not an expired sign-in, and "invalid username/password" is the user's to fix.
+AUTH_STALE = re.compile(
+    r"http error 401\b|\b401\s*:?\s*unauthori[sz]ed|unauthori[sz]ed\b|"
+    r"login required|log ?in required|sign[- ]?in required|must be (?:logged|signed) in|"
+    r"needs? (?:to be )?(?:logged|signed) in|sign in to confirm|"
+    r"cookies? (?:are|have|is) (?:no longer valid|expired|stale|invalid)", re.I)
+AUTH_NOT_STALE = re.compile(r"invalid username/password", re.I)
+
+# yt-dlp keeps a site's cached sign-in under <cache dir>/<extractor folder>/. The folder is
+# a fixed table keyed by the app's own site key - never built from the URL host.
+SITE_CACHE_DIRS = {"sbs.com.au": "sbs"}
+
+
+def auth_failure(lines):
+    """True when these yt-dlp log lines say the site's saved session/sign-in went stale."""
+    text = "\n".join(l for l in (lines or []) if l)
+    if AUTH_NOT_STALE.search(text):
+        return False
+    return bool(AUTH_STALE.search(text))
+
+
+def cached_session_folder(site):
+    """The yt-dlp cache subfolder holding this site's saved sign-in, or None (fixed table)."""
+    return SITE_CACHE_DIRS.get(site or "")
+
+
+def ytdlp_cache_dir():
+    """yt-dlp's cache root, resolved the way yt-dlp does: XDG_CACHE_HOME if set, else
+    ~/.cache, then the yt-dlp subfolder."""
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "yt-dlp")
+
+
+def clear_stale_session(site, cache_dir=None):
+    """Remove the folder yt-dlp keeps this site's cached sign-in in (SITE_CACHE_DIRS only,
+    never anything built from the host). -> True when the folder was removed."""
+    folder = cached_session_folder(site)
+    if not folder:
+        return False
+    path = os.path.join(cache_dir or ytdlp_cache_dir(), folder)
+    if not os.path.isdir(path):
+        return False
+    try:
+        shutil.rmtree(path)
+        return True
+    except OSError:
+        return False
+
+
 def video_height(path):
     probe = tool_path("ffprobe")
     if not probe:
