@@ -132,7 +132,7 @@ no changes to R1 protected code.
   copies settings into the new folder; APP_ASSET matches "TasRip-v1.3.0.zip" and
   "RoyalRipper-v1.4.2.zip" but not "the Rip Pack-v1.3.zip"; OLD_NAMES exact tuple.
 
-## Phase 5b - RoyalRipper.bat rescue guard
+## Phase 5b - RoyalRipper.bat rescue guard - DONE f824251ea
 - Today RoyalRipper.bat's "finish an update a power cut interrupted" block re-runs robocopy
   from bin\.app-update\new\RoyalRipper\ whenever that folder exists. After a rollback (Phase
   5) the older install would be overwritten by the leftover staging of the newer version on
