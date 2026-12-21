@@ -17,7 +17,14 @@ rem start, so the rescue copies only when the staged VERSION is at least this
 rem install's (equal: the new root files already landed), or the roll-back
 rem marker names the staged version as the chosen target; a strictly older
 rem leftover is deleted instead.
-if exist "bin\.app-update\new\RoyalRipper\" call :finish_staged_update
+rem A rescue copy would replace this very RoyalRipper.bat while cmd is still reading
+rem it, so the copy runs in a helper bat in %TEMP%: this launcher starts the helper
+rem and exits at once; the helper robocopies the staged tree (RoyalRipper.bat
+rem included), starts the freshly copied launcher with the same arguments, and
+rem deletes itself. RR_RESCUE_DONE tells that fresh launcher not to rescue again.
+if defined RR_RESCUE_DONE goto :launcher
+if exist "bin\.app-update\new\RoyalRipper\" goto :finish_staged_update
+:launcher
 rem Royal Ripper launcher. The first run sets everything up by itself:
 rem  - uses this PC's Python if it has one with Tk, otherwise downloads a portable Python
 rem    into bin\python (nothing gets installed on the PC, so it travels on a USB stick)
@@ -191,11 +198,17 @@ if not errorlevel 1 goto :rescue_copy
 :rescue_stale
 rd /s /q "bin\.app-update\new\RoyalRipper" >nul 2>nul
 if exist "bin\.app-update\rollback.json" del /q "bin\.app-update\rollback.json" >nul 2>nul
-exit /b 0
+goto :launcher
 :rescue_copy
-robocopy "bin\.app-update\new\RoyalRipper" "." /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
-exit /b 0
+set "RR_RESCUE_HELPER=%TEMP%\RoyalRipper-rescue-%RANDOM%%RANDOM%.bat"
+> "%RR_RESCUE_HELPER%" echo @echo off
+>> "%RR_RESCUE_HELPER%" echo set "RR_RESCUE_DONE=1"
+>> "%RR_RESCUE_HELPER%" echo cd /d "%~dp0"
+>> "%RR_RESCUE_HELPER%" echo robocopy "bin\.app-update\new\RoyalRipper" "." /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP ^>nul
+>> "%RR_RESCUE_HELPER%" echo if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
+>> "%RR_RESCUE_HELPER%" echo call "%~dp0RoyalRipper.bat" %*
+>> "%RR_RESCUE_HELPER%" echo (goto^) 2^>nul ^& del "%%~f0"
+start "" /b "%RR_RESCUE_HELPER%" & exit /b 0
 
 :version_at_least
 setlocal

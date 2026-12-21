@@ -832,3 +832,40 @@ class RollbackRescueTests(unittest.TestCase):
         self._stage(readable=False)
         self.assertEqual(self._start_and_wait(), "staged-no-v")
         self.assertTrue(os.path.isdir(self.stage))
+
+    def test_the_rescue_hands_off_to_a_temp_helper_that_cleans_up(self):
+        """Q6-2: the rescue copy replaces RoyalRipper.bat itself, so the launcher
+        starts a %TEMP% helper (copy, relaunch the fresh launcher, delete itself)
+        and exits; the console carries no cmd parse errors from the handoff."""
+        self._stage("1.4.3")
+        tmp = tempfile.gettempdir()
+        before = {f for f in os.listdir(tmp)
+                  if f.startswith("RoyalRipper-rescue-") and f.endswith(".bat")}
+        p = subprocess.run(["cmd", "/c", "RoyalRipper.bat"], cwd=self.inst,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace",
+                           creationflags=0x08000000, timeout=300)
+        sentinel = os.path.join(self.inst, "started.txt")
+        end = time_mod.monotonic() + 30.0
+        got = None
+        while time_mod.monotonic() < end:
+            if os.path.isfile(sentinel):
+                with open(sentinel, encoding="utf-8") as f:
+                    got = f.read()
+                break
+            time_mod.sleep(0.2)
+        self.assertEqual(got, "staged")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "staged-marker.txt")),
+                        "the helper's robocopy didn't copy the staged tree")
+        out = ((p.stdout or "") + (p.stderr or "")).lower()
+        for bad in ("is not recognized", "cannot find the batch file", "syntax of the command"):
+            self.assertNotIn(bad, out, "cmd printed a handoff error: %r" % out)
+        end = time_mod.monotonic() + 10.0
+        left = before
+        while time_mod.monotonic() < end:
+            left = {f for f in os.listdir(tmp)
+                    if f.startswith("RoyalRipper-rescue-") and f.endswith(".bat")} - before
+            if not left:
+                break
+            time_mod.sleep(0.2)
+        self.assertEqual(left, set(), "the rescue helper bat deleted itself")
