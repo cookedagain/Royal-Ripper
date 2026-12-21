@@ -4660,3 +4660,26 @@ RoyalRipper.bat.
   test_sweep_keeps_fresh_files_and_removes_old_ones, passes standalone and on
   rerun), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
   Findings: docs/QOL-1.4.3.md Q5e-1.
+
+## 1.4.3 Phase 5f - pump threads carry the row's state (2026-12-21)
+
+- Test-first: PumpRowStateTests (4) in tests/suite_queue.py: _capture's pump
+  thread fills the calling row's item_log/item_lines (friendly_error finds the
+  friendly 503 line) and refreshes the watchdog's act["out"]; a certificate
+  failure on the pump thread reaches the calling row thread's cert_failed;
+  run_capture's pump thread does the same; a simulated failed recipe page read
+  (a fake yt-dlp .cmd printing an error to stderr) keeps the row's log, the
+  friendly status and watchdog activity. All red, then green.
+- ripper/jobs.py: _row_tls() finds QueueMixin._tls via sys.modules once the GUI
+  module is loaded (no tkinter import from headless jobs); row_state(),
+  start_row_pump(target) copies row/item_lines/item_log/cert_failed into the
+  pump thread and records a cert failure it saw; join_row_pump() joins and
+  carries that cert failure back to the calling thread. run_capture uses them.
+- ripper/gui/queue.py: _capture uses start_row_pump/join_row_pump. (First cut
+  registered QueueMixin._tls into ripper.jobs at module level - caught by
+  SplitGuards.test_no_module_resurrects_the_shared_namespace; replaced by the
+  sys.modules lookup.)
+- Gates: full suite 978 tests OK on 3.14.6 (258.5 s) and 3.12.10 (256.9 s),
+  skipped=28 (a parallel run that included the not-yet-implemented Phase 5g red
+  tests failed only those 3); pyflakes clean; kwarg sweep OK (66); GUI smoke
+  all good. Findings: docs/QOL-1.4.3.md Q5f-1.

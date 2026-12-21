@@ -13,6 +13,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -532,6 +533,58 @@ def mux_pack(ffmpeg, media, subs, out, meta, on_start=None):
     _replace_when_free(tmp, out)
 
 
+# ---- the running row's per-thread state (row, item_lines, item_log, cert_failed)
+# lives on QueueMixin._tls in the GUI; pump threads started here must carry the
+# calling row's state so the row's log lines and the watchdog see their output.
+def _row_tls():
+    """The GUI's per-row thread-local (QueueMixin._tls) once that module is
+    loaded, or None when there is no GUI (a headless run or a jobs-only test)."""
+    q = sys.modules.get("ripper.gui.queue")
+    return getattr(getattr(q, "QueueMixin", None), "_tls", None) if q else None
+
+
+def row_state():
+    """Snapshot of the calling thread's row state, or None before the GUI loads."""
+    tls = _row_tls()
+    if tls is None:
+        return None
+    return {"tls": tls, "row": getattr(tls, "row", None),
+            "item_lines": getattr(tls, "item_lines", None),
+            "item_log": getattr(tls, "item_log", None),
+            "cert_failed": getattr(tls, "cert_failed", False)}
+
+
+def start_row_pump(target):
+    """Start |target| on a daemon thread that carries a copy of the calling row's
+    thread-local state (the row's log reads it there), returning (thread, state)
+    for join_row_pump."""
+    state = row_state()
+
+    def run():
+        if state is not None:
+            tls = state["tls"]
+            tls.row = state["row"]
+            tls.item_lines = state["item_lines"]
+            tls.item_log = state["item_log"]
+            tls.cert_failed = state["cert_failed"]
+        try:
+            target()
+        finally:
+            if state is not None:
+                state["pump_cert_failed"] = getattr(state["tls"], "cert_failed", False)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, state
+
+
+def join_row_pump(thread, state, timeout=5):
+    """Wait for a row pump thread; a certificate failure it saw comes back to the
+    calling row's own thread (the worker loop checks cert_failed there)."""
+    thread.join(timeout)
+    if state is not None and state.get("pump_cert_failed"):
+        state["tls"].cert_failed = True
+
+
 def run_capture(args, log, set_proc):
     """Run a command; stream its stderr to the log and return (exit code, stdout text)."""
     p = popen(args, stderr=subprocess.PIPE)
@@ -542,11 +595,10 @@ def run_capture(args, log, set_proc):
             line = line.rstrip()
             if line and not line.startswith("[debug]"):
                 log(line)
-    t = threading.Thread(target=pump, daemon=True)
-    t.start()
+    t, state = start_row_pump(pump)
     out = p.stdout.read()
     code = p.wait()
-    t.join(5)
+    join_row_pump(t, state, 5)
     return code, out
 
 

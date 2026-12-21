@@ -4404,3 +4404,131 @@ class SizeColumnTests(unittest.TestCase):
         self.assertIn("Estimate download sizes", dlg)
         self.assertIn('self.v["size_estimates"]', dlg)
 
+
+class PumpRowStateTests(unittest.TestCase):
+    """Phase 5f: the pump threads in _capture and run_capture used to run the
+    row's log() without the calling row's thread-local state (row, item_lines,
+    item_log, cert_failed), so a failed recipe page read lost the error from
+    the row's log/lines (no friendly status) and never refreshed the hang
+    watchdog. The pump now carries the calling row's state across."""
+
+    ERR = "ERROR: HTTP Error 503: Service Unavailable"
+    FRIENDLY = ("The site is having a rough patch on its end (bad gateway) "
+                "- wait a few minutes, then Retry")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pumptls-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        tls = ripper.gui.queue.QueueMixin._tls
+        missing = object()
+        saved = {k: getattr(tls, k, missing)
+                 for k in ("row", "item_lines", "item_log", "cert_failed")}
+
+        def restore():
+            for k, v in saved.items():
+                if v is missing:
+                    try:
+                        delattr(tls, k)
+                    except AttributeError:
+                        pass
+                else:
+                    setattr(tls, k, v)
+        self.addCleanup(restore)
+        self.tls = tls
+
+    def _app(self):
+        app = object.__new__(rr.App)
+        app.q = SimpleNamespace(put=lambda *a: None)
+        app.stop_flag = False
+        app._set_proc = lambda p: None
+        clock = {"t": 100.0}
+
+        def the_clock():
+            clock["t"] += 1.0
+            return clock["t"]
+        app.watchdog_down = 60
+        app.watchdog_mux = 120
+        app.watchdog_sleep = 0
+        app.watchdog_tick = 0.05
+        app.watch_clock = the_clock
+        return app
+
+    def _row(self, app, iid="i1"):
+        # the calling row's own thread state, as _worker_loop sets it
+        self.tls.row = iid
+        self.tls.item_lines = []
+        self.tls.item_log = ["10:00:00  https://www.sbs.com.au/ondemand/video/1"]
+        self.tls.cert_failed = False
+        item = {"opts": {"outdir": self.tmp}, "started": time.time()}
+        ev = app._watch_start(iid, item)
+
+        def stop():
+            app._watch_stop(iid, ev)
+            ev.wait(10)
+        self.addCleanup(stop)
+        return app.item_log, app.item_lines, item
+
+    @staticmethod
+    def _py_err(text):
+        return [_sys.executable, "-c",
+                "import sys; sys.stderr.write(%r + chr(10)); sys.stderr.flush()" % text]
+
+    def test_capture_pump_thread_fills_the_row_log_and_wakes_the_watchdog(self):
+        app = self._app()
+        lines, item_lines, _item = self._row(app)
+        before = app._watch_acts["i1"]["out"]
+        code, _out, err = app._capture(self._py_err(self.ERR))
+        self.assertIn(self.ERR, err)
+        self.assertIn(self.ERR, lines,
+                      "the row's own log missed the capture pump thread's line")
+        self.assertTrue(any(self.ERR in l for l in item_lines),
+                        "the row's error lines missed the capture output")
+        self.assertEqual(ripper.logs.friendly_error(item_lines), self.FRIENDLY)
+        self.assertGreater(app._watch_acts["i1"]["out"], before,
+                           "the watchdog saw no activity from the capture pump thread")
+
+    def test_capture_pump_thread_carries_a_certificate_failure_back(self):
+        app = self._app()
+        self.tls.row = "i1"
+        self.tls.item_lines = []
+        self.tls.item_log = []
+        self.tls.cert_failed = False
+        app._capture(self._py_err("ERROR: CERTIFICATE_VERIFY_FAILED: self-signed"))
+        self.assertTrue(app.cert_failed,
+                        "a certificate failure on the pump thread never reached the row thread")
+
+    def test_run_capture_pump_thread_fills_the_row_log_and_wakes_the_watchdog(self):
+        app = self._app()
+        lines, item_lines, _item = self._row(app)
+        before = app._watch_acts["i1"]["out"]
+        code, _out = ripper.jobs.run_capture(self._py_err(self.ERR), app.log,
+                                             lambda p: None)
+        self.assertEqual(code, 0)
+        self.assertIn(self.ERR, lines,
+                      "the row's own log missed the run_capture pump thread's line")
+        self.assertTrue(any(self.ERR in l for l in item_lines))
+        self.assertEqual(ripper.logs.friendly_error(item_lines), self.FRIENDLY)
+        self.assertGreater(app._watch_acts["i1"]["out"], before,
+                           "the watchdog saw no activity from the run_capture pump thread")
+
+    def test_a_failed_recipe_page_read_keeps_its_friendly_status_and_watchdog_activity(self):
+        app = self._app()
+        lines, item_lines, _item = self._row(app)
+        exe = os.path.join(self.tmp, "fake-yt-dlp.cmd")
+        with open(exe, "w", encoding="utf-8") as f:
+            f.write('@echo off\r\n"%s" -c "import sys; sys.stderr.write(\'ERROR: HTTP Error '
+                    '503: Service Unavailable\' + chr(10)); sys.exit(1)"\r\n' % _sys.executable)
+        before = app._watch_acts["i1"]["out"]
+        st = SimpleNamespace(status=lambda *a, **k: None)
+        o = dict(ripper.paths.DEFAULTS, outdir=self.tmp, archive=False, onlynew=False,
+                 playlist=False)
+        item = {"url": "https://www.sbs.com.au/ondemand/video/123", "opts": o}
+        with self.assertRaises(ripper.sites.RecipeFallback):
+            app._recipe_prepare(exe, "i1", item, ("sbs.com.au", {"name": "SBS On Demand"}),
+                                None, st)
+        self.assertTrue(any(self.ERR in l for l in lines),
+                        "the failed recipe page read never reached the row's log")
+        self.assertEqual(ripper.logs.friendly_error(item_lines), self.FRIENDLY)
+        self.assertGreater(app._watch_acts["i1"]["out"], before,
+                           "the recipe page-read pump thread never refreshed the watchdog")
+
