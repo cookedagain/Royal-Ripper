@@ -4567,3 +4567,23 @@ RoyalRipper.bat.
   jobs.py and sites.py. README/NOTES history left as-is.
 - Gates: 951 tests OK on 3.14.6 (253.9 s) and 3.12.10 (253.6 s), skipped=28; pyflakes
   clean; kwarg sweep OK (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5a-1.
+
+## 1.4.3 Phase 5b - RoyalRipper.bat rescue guard (2026-12-21)
+
+- Test-first: RollbackRescueTests (6) in tests/suite_phase9.py, every case running the
+  REAL RoyalRipper.bat in a temp miniature install (royalripper.py writes started.txt):
+  staged newer tree copied; staged tree equal to the install copied (forward update
+  interrupted after the new root files landed); leftover older staging without a marker
+  deleted and install untouched; older staging with a marker for another version deleted
+  too; older staging named by bin/.app-update/rollback.json copied; unreadable staged
+  VERSION left alone (copied, as before). The two deletion cases were red before the bat
+  change; MixedInstallTests also caught that equal versions must count as rescuable.
+- RoyalRipper.bat: the top interrupted-update block now calls :finish_staged_update.
+  It reads VERSION from installed and staged royalripper.py, calls :version_at_least
+  (numeric dotted compare), copies when staged >= installed or when rollback.json
+  contains "version": "<staged>", otherwise deletes bin\.app-update\new\RoyalRipper
+  and rollback.json; an unreadable VERSION falls through to the old unconditional copy.
+  CRLF/ASCII preserved; the robocopy line the existing test looks for is unchanged.
+- Gates: 957 tests OK on 3.14.6 (256.3 s) and 3.12.10 (256.5 s), skipped=28;
+  pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
+  docs/QOL-1.4.3.md Q5b-1.

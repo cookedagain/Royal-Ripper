@@ -725,3 +725,110 @@ class MixedInstallTests(unittest.TestCase):
         text = self._sentinel()
         self.assertTrue(text, "the plain launcher didn't start the app")
         self.assertIn("paths=1.4.1", text, "a normal start ran the wrong modules")
+
+
+class RollbackRescueTests(unittest.TestCase):
+    """Phase 5b: the launcher's interrupted-copy rescue must not undo a roll-back.
+    A staged NEWER tree is copied (today's interrupted-update rescue); a leftover
+    OLDER staging is deleted instead of copied unless the roll-back marker names
+    that staged version as the chosen target; a staged tree with no readable
+    VERSION is left alone (copied, as before). Every case runs the REAL launcher
+    bat on a miniature install whose royalripper.py writes started.txt."""
+
+    INSTALLED = ('VERSION = "1.4.2"\n'
+                 'with open("started.txt", "w") as f:\n    f.write("install")\n')
+
+    def setUp(self):
+        self.inst = tempfile.mkdtemp(prefix="rr-p9-rb-")
+        self.addCleanup(self._cleanup)
+        self._write("royalripper.py", self.INSTALLED)
+        shutil.copy2(os.path.join(BASE, "RoyalRipper.bat"),
+                     os.path.join(self.inst, "RoyalRipper.bat"))
+        os.makedirs(os.path.join(self.inst, "bin"), exist_ok=True)
+        r = subprocess.run(["cmd", "/c", "mklink", "/J",
+                            os.path.join(self.inst, "bin", "python"), sys.base_prefix],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.stage = os.path.join(self.inst, "bin", ".app-update", "new", "RoyalRipper")
+        os.makedirs(self.stage, exist_ok=True)
+        self.marker = os.path.join(self.inst, "bin", ".app-update", "rollback.json")
+
+    def _cleanup(self):
+        for j in (os.path.join(self.inst, "Extractors"),
+                  os.path.join(self.inst, "bin", "python")):
+            try:
+                os.rmdir(j)
+            except OSError:
+                pass
+        shutil.rmtree(self.inst, True)
+
+    def _write(self, rel, text, root=None):
+        path = os.path.join(root or self.inst, rel.replace("/", os.sep))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def _stage(self, version="1.4.0", readable=True):
+        head = 'VERSION = "%s"\n' % version if readable else ""
+        body = ('with open("started.txt", "w") as f:\n    f.write("%s")\n'
+                % ("staged" if readable else "staged-no-v"))
+        self._write("royalripper.py", head + body, root=self.stage)
+        self._write("staged-marker.txt", "from the staged tree\n", root=self.stage)
+
+    def _rollback_marker(self, target="1.4.0"):
+        with open(self.marker, "w", encoding="utf-8") as f:
+            json.dump({"version": target, "from": "1.4.2"}, f, indent=2)
+
+    def _start_and_wait(self):
+        try:
+            os.remove(os.path.join(self.inst, "started.txt"))
+        except OSError:
+            pass
+        subprocess.run(["cmd", "/c", "RoyalRipper.bat"], cwd=self.inst,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace",
+                       creationflags=0x08000000, timeout=300)
+        path = os.path.join(self.inst, "started.txt")
+        end = time_mod.monotonic() + 30.0
+        while time_mod.monotonic() < end:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            time_mod.sleep(0.2)
+        return None
+
+    def test_a_staged_newer_tree_is_still_copied(self):
+        self._stage("1.4.3")
+        self.assertEqual(self._start_and_wait(), "staged")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "staged-marker.txt")))
+
+    def test_a_staged_tree_equal_to_the_install_is_copied(self):
+        # a forward update interrupted after its new royalripper.py landed:
+        # both versions read the same, and the rest of the new tree still needs copying
+        self._stage("1.4.2")
+        self.assertEqual(self._start_and_wait(), "staged")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "staged-marker.txt")))
+
+    def test_a_leftover_older_staging_without_a_marker_is_deleted_not_copied(self):
+        self._stage("1.4.0")
+        self.assertEqual(self._start_and_wait(), "install")
+        self.assertFalse(os.path.exists(os.path.join(self.inst, "staged-marker.txt")))
+        self.assertFalse(os.path.exists(self.stage))
+
+    def test_a_leftover_older_staging_with_the_wrong_marker_version_is_deleted(self):
+        self._stage("1.4.0")
+        self._rollback_marker("1.4.1")
+        self.assertEqual(self._start_and_wait(), "install")
+        self.assertFalse(os.path.exists(os.path.join(self.inst, "staged-marker.txt")))
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_a_staged_older_tree_named_by_the_rollback_marker_is_copied(self):
+        self._stage("1.4.0")
+        self._rollback_marker("1.4.0")
+        self.assertEqual(self._start_and_wait(), "staged")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "staged-marker.txt")))
+
+    def test_a_staged_tree_with_no_readable_version_is_left_alone_as_before(self):
+        self._stage(readable=False)
+        self.assertEqual(self._start_and_wait(), "staged-no-v")
+        self.assertTrue(os.path.isdir(self.stage))

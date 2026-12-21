@@ -11,10 +11,13 @@ rem the app always wakes up to a whole install. The staged tree alone is the
 rem sign: an install updated from 1.4.1 leaves no pending marker (that prepare
 rem predates it). The app itself then says "finished" and tidies the marker and
 rem the staging away.
-if exist "bin\.app-update\new\RoyalRipper\" (
-  robocopy "bin\.app-update\new\RoyalRipper" "." /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul
-  if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
-)
+rem A roll-back (Tools > Install a different version) stages an OLDER tree on
+rem purpose. A leftover of it must never overwrite the install on a later
+rem start, so the rescue copies only when the staged VERSION is at least this
+rem install's (equal: the new root files already landed), or the roll-back
+rem marker names the staged version as the chosen target; a strictly older
+rem leftover is deleted instead.
+if exist "bin\.app-update\new\RoyalRipper\" call :finish_staged_update
 rem Royal Ripper launcher. The first run sets everything up by itself:
 rem  - uses this PC's Python if it has one with Tk, otherwise downloads a portable Python
 rem    into bin\python (nothing gets installed on the PC, so it travels on a USB stick)
@@ -172,3 +175,52 @@ goto usebundled
 del "bin\python.tar.gz" >nul 2>nul
 echo Downloading Python failed.
 exit /b 1
+
+:finish_staged_update
+set "CURVER="
+set "STAGEDVER="
+for /f "tokens=3" %%v in ('findstr /b /c:"VERSION = " "royalripper.py" 2^>nul') do set "CURVER=%%~v"
+for /f "tokens=3" %%v in ('findstr /b /c:"VERSION = " "bin\.app-update\new\RoyalRipper\royalripper.py" 2^>nul') do set "STAGEDVER=%%~v"
+if not defined STAGEDVER goto :rescue_copy
+if not defined CURVER goto :rescue_copy
+call :version_at_least "%STAGEDVER%" "%CURVER%"
+if not errorlevel 1 goto :rescue_copy
+if not exist "bin\.app-update\rollback.json" goto :rescue_stale
+findstr /m /c:"\"version\": \"%STAGEDVER%\"" "bin\.app-update\rollback.json" >nul 2>nul
+if not errorlevel 1 goto :rescue_copy
+:rescue_stale
+rd /s /q "bin\.app-update\new\RoyalRipper" >nul 2>nul
+if exist "bin\.app-update\rollback.json" del /q "bin\.app-update\rollback.json" >nul 2>nul
+exit /b 0
+:rescue_copy
+robocopy "bin\.app-update\new\RoyalRipper" "." /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 echo Couldn't finish the interrupted update copy - the next start tries again.
+exit /b 0
+
+:version_at_least
+setlocal
+set "A=%~1"
+set "B=%~2"
+set "A1=0"
+set "A2=0"
+set "A3=0"
+set "B1=0"
+set "B2=0"
+set "B3=0"
+for /f "tokens=1,2,3 delims=." %%a in ("%A%") do (
+  if not "%%a"=="" set "A1=%%a"
+  if not "%%b"=="" set "A2=%%b"
+  if not "%%c"=="" set "A3=%%c"
+)
+for /f "tokens=1,2,3 delims=." %%a in ("%B%") do (
+  if not "%%a"=="" set "B1=%%a"
+  if not "%%b"=="" set "B2=%%b"
+  if not "%%c"=="" set "B3=%%c"
+)
+if %A1% GTR %B1% (endlocal & exit /b 0)
+if %A1% LSS %B1% (endlocal & exit /b 1)
+if %A2% GTR %B2% (endlocal & exit /b 0)
+if %A2% LSS %B2% (endlocal & exit /b 1)
+if %A3% GTR %B3% (endlocal & exit /b 0)
+if %A3% LSS %B3% (endlocal & exit /b 1)
+endlocal & exit /b 0
