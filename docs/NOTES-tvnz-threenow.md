@@ -4906,3 +4906,22 @@ RoyalRipper.bat.
   pruned, bats 1.4.3, staging/marker gone); the updated spare's own
   check_app_update against the real release -> None (no loop). Evidence in
   logs/rel143/rehearsal/.
+## 2026-12-21 - whole-repo copy to The-Royal-Bastard; WORKLOG.txt added
+
+- Private fork github.com/cookedagain/The-Royal-Bastard created (by Claude's
+  session): full RR main history imported (337 commits incl. one rebrand
+  commit), repo is sha256 object format server-side.
+- Verified the Bastard's tree is byte-identical to RR main d34759c except the
+  README rebrand heading; completed the import with the 18 release tags
+  (v1.0.8..v1.4.3) and the old split branch (origin/split 92d65ea) via
+  fast-export/fast-import across the sha1->sha256 boundary, then pushed.
+  v1.4.3 verified to resolve into the same imported main history.
+- Cross-format note: plain git fetch/push RR(sha1) <-> Bastard(sha256) fails
+  ("mismatched algorithms"); upstream syncs must go via fast-export/import
+  (documented in the Bastard's WORKLOG.txt).
+- This tree: only WORKLOG.txt added at the root (cross-device handover log,
+  updated after each session and committed). Release zips unaffected - the
+  ship list is explicit in tools/make_release.py.
+- Also this session: favour run - all of The Great Food Con (ABC iView, 3
+  episodes) downloaded in true 1080p to the Y: root via the live app, dark
+  mode on. No repo code changes.

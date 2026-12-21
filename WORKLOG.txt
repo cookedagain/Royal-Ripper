@@ -1,0 +1,29 @@
+Royal Ripper - work log (cross-device handover)
+===============================================
+
+What this file is: a plain-text log of work sessions on this tree,
+updated after every session and committed to the repo, so anyone
+picking this up on another device sees the latest state without
+digging through history. Newest entries first.
+
+The matching file lives in the private fork Y:\The-Royal-Bastard
+(github.com/cookedagain/The-Royal-Bastard) - work on either tree
+gets its own entry in its own file.
+
+2026-12-21
+- v1.4.3 shipped: tag v1.4.3 @ 19d082f, full GitHub release (not a
+  pre-release), RoyalRipper-v1.4.3.zip SHA256 70ab7299...c368,
+  VirusTotal 0/65 clean, README's VT line points at the exact zip.
+- README: added "Tutorial: your first download in 5 steps" near the
+  top (07d548a), then wording fixes for the setup wizard / Why? /
+  Contents order (d34759c). Docs-only - the release zip is unchanged.
+- Favour run: downloaded all of The Great Food Con from ABC iView
+  (3 episodes, true 1920x1080 via the iView 1080p recipe swap) to
+  the Y:\ root, using this tree's live app with dark mode on.
+  Live state after the run: dark=on, quality=1080p, outdir Y:\
+  (settings.json is live user state, not committed).
+- Added this WORKLOG.txt (committed; the release zip is built from
+  the explicit ship list in tools/make_release.py, so this file
+  never ships).
+- Still open for the owner: Q5h-1 in docs/QOL-1.4.3.md - NOTES
+  carries 35 historical drive-path lines; append-only, left alone.
