@@ -174,7 +174,7 @@ no changes to R1 protected code.
 - Test (UiWatch): slow fake disk -> the Tk thread is not blocked while the save lands; the
   Saver keeps last-write-wins ordering.
 
-## Phase 5f - _capture / run_capture pump threads inherit the calling row's state
+## Phase 5f - _capture / run_capture pump threads inherit the calling row's state - DONE f43216540
 - Today the pump threads in _capture (gui/queue.py L1978) and run_capture (ripper/jobs.py
   L484) don't carry the thread-local row state (row, item_lines, item_log, cert_failed), so
   a failed recipe page read loses its friendly status, misses the row's "Why?" log and does
