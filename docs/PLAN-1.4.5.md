@@ -15,7 +15,7 @@ tracked or backlog-ed here; this branch is the SBS bugs.
   runtime snapshot folder except RR_TEST_BIN reads.
 - Simulations never touch the real network or real services: fakes, temp folders, fake clocks.
 
-## Phase 1 - The final rename can't be blocked into a hard fail
+## Phase 1 - The final rename can't be blocked into a hard fail - DONE 08a55a8
 - Report: Martin (2026-12-21, RR 1.1.8 on USB): SBS Mastermind S08E83 - download and merge
   both succeeded, then `[WinError 5] Access is denied: '...\Episode 83.mrtmp.mkv' ->
   '...\Episode 83.mkv'`, the user line "Can't save there - pick another folder in Settings",
