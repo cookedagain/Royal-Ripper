@@ -14,7 +14,7 @@ import zipfile
 
 import ripper.net
 import ripper.paths
-from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, EXE, GITHUB_API, IS_WIN,
+from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, DEFAULTS, EXE, GITHUB_API, IS_WIN,
                           LAST_UPDATE_FILE, MIGRATION_NOTES, NO_WINDOW, SETTINGS_FILE, VERSION,
                           _load_json, _save_json, load_settings, write_atomic)
 from ripper.net import fetch, tls_args
@@ -68,6 +68,9 @@ APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to 
 LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
 APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
 PENDING_UPDATE_FILE = os.path.join(BIN_DIR, ".update-pending.json")
+ROLLBACK_FLOOR = (1, 4, 0)  # oldest release "Install a different version" offers (module split + safe updates)
+ROLLBACK_MARKER_NAME = "rollback.json"  # in APP_UPDATE_DIR: a staged OLDER tree that is the chosen target
+ROLLBACK_BACKUP_SUFFIX = ".pre-rollback"  # settings.json.pre-rollback + ".version" beside it
 
 
 def version_tuple(v):
@@ -118,14 +121,60 @@ def _bat_path(p):
     return p.replace("%", "%%")  # a % in a folder name would otherwise be read as a variable
 
 
-def prepare_app_update(info, log=print):
+def rollback_releases(releases=None, current=None):
+    """The list for Tools > 'Install a different version ...': stable releases only,
+    newest first, the running version marked 'this one', and releases older than
+    the v1.4.0 floor greyed 'too old to roll back to'. -> list of dicts:
+    {"version", "zip", "page", "notes", "current", "too_old", "selectable", "why"}."""
+    if releases is None:
+        releases = gh_json(GITHUB_API + "/repos/" + APP_REPO + "/releases?per_page=100") or []
+    now = version_tuple(current or VERSION)
+    out = []
+    for r in releases:
+        if r.get("draft") or r.get("prerelease"):
+            continue
+        tag = r.get("tag_name") or ""
+        v = version_tuple(tag)
+        if not v:
+            continue
+        asset = next((a for a in r.get("assets") or [] if re.match(APP_ASSET, a.get("name") or "", re.I)), None)
+        is_current = v == now
+        too_old = v < ROLLBACK_FLOOR
+        zip_url = asset.get("browser_download_url") if asset else None
+        if is_current:
+            why = "this one"
+        elif too_old:
+            why = "too old to roll back to"
+        elif not zip_url:
+            why = "no download in this release"
+        else:
+            why = ""
+        out.append({"version": tag.lstrip("vV"), "zip": zip_url,
+                    "page": r.get("html_url") or APP_REPO_URL + "/releases",
+                    "notes": r.get("body") or "", "current": is_current,
+                    "too_old": too_old, "selectable": not why, "why": why})
+    out.sort(key=lambda r: version_tuple(r["version"]), reverse=True)
+    return out
+
+
+def prepare_app_update(info, log=print, rollback=False):
     """Download and unpack a release, then write the script that installs it once this window
     has closed: it waits for Royal Ripper to exit, copies the new files over the app folder
     (settings, archive, downloads and tools aren't in the zip, so they're kept) and runs
     "Update RoyalRipper.bat", which tidies old files, rebuilds the exe if used and restarts.
-    Windows only. -> path of the script to start."""
+    rollback=True stages an older (or different) release instead: verified the same way,
+    refusing anything below v1.4.0 or the running version, with settings.json backed up to
+    settings.json.pre-rollback before the tree is staged. Windows only. -> path of the script."""
     if not info.get("zip"):
         raise RuntimeError("this release has no Royal Ripper zip attached")
+    target = version_tuple(info.get("version") or "")
+    if rollback:
+        if target and target == version_tuple(VERSION):
+            raise RuntimeError("v%s is the version you're running already - pick a different one."
+                               % info.get("version"))
+        if target and target < ROLLBACK_FLOOR:
+            raise RuntimeError("v%s is too old to roll back to - roll-backs only go back to v%s."
+                               % (info.get("version"), ".".join(str(x) for x in ROLLBACK_FLOOR)))
     shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)
     os.makedirs(APP_UPDATE_DIR, exist_ok=True)  # a leftover the sweep couldn't finish (the
     # failed copy's console was still open there) must not break the next attempt
@@ -141,18 +190,45 @@ def prepare_app_update(info, log=print):
     log("  The update zip is SHA-256 verified against the release's checksum file.")
     unpacked = os.path.join(APP_UPDATE_DIR, "new")
     with zipfile.ZipFile(zpath) as z:
-        for n in z.namelist():
+        names = z.namelist()
+        for n in names:
             if zip_member_parts(n) is None:  # never write outside the folder
                 raise RuntimeError("the release zip has an unsafe path in it: %s" % n)
+        entry = next((n for n in names if n == "royalripper.py"
+                      or n.replace("\\", "/").endswith("/royalripper.py")), None)
+        zver = ()
+        if entry:
+            m = re.search(r'^VERSION = "([\d.]+)"', z.read(entry).decode("utf-8", "replace"), re.M)
+            zver = version_tuple(m.group(1)) if m else ()
+        if rollback:
+            if not zver:
+                raise RuntimeError("the downloaded zip has no readable version")
+            if zver == version_tuple(VERSION):
+                raise RuntimeError("v%s is the version you're running already - pick a different one."
+                                   % ".".join(str(x) for x in zver))
+            if zver < ROLLBACK_FLOOR:
+                raise RuntimeError("v%s is too old to roll back to - roll-backs only go back to v%s."
+                                   % (".".join(str(x) for x in zver),
+                                      ".".join(str(x) for x in ROLLBACK_FLOOR)))
+            if target and zver != target:
+                raise RuntimeError("the downloaded zip is v%s, not the v%s that was picked."
+                                   % (".".join(str(x) for x in zver), info.get("version")))
+            # the promise: a copy of the settings this newer version wrote, taken before
+            # the older tree is staged - and its version recorded so the next forward
+            # update can tell whether the backup is at least as new as it is
+            if os.path.isfile(SETTINGS_FILE):
+                backup = SETTINGS_FILE + ROLLBACK_BACKUP_SUFFIX
+                shutil.copy2(SETTINGS_FILE, backup)
+                with open(backup + ".version", "w", encoding="utf-8") as f:
+                    f.write(VERSION)
+                log("  Saved a copy of your settings to %s." % os.path.basename(backup))
+        elif not zver or zver <= version_tuple(VERSION):
+            raise RuntimeError("the downloaded zip isn't newer than this version")
         z.extractall(unpacked)
     found = glob.glob(os.path.join(unpacked, "royalripper.py")) + glob.glob(os.path.join(unpacked, "*", "royalripper.py"))
     if not found:
         raise RuntimeError("royalripper.py isn't in the release zip")
     src = os.path.dirname(found[0])
-    with open(found[0], encoding="utf-8") as f:
-        m = re.search(r'^VERSION = "([\d.]+)"', f.read(), re.M)
-    if not m or version_tuple(m.group(1)) <= version_tuple(VERSION):
-        raise RuntimeError("the downloaded zip isn't newer than this version")
     pids = {os.getpid()}
     if getattr(sys, "frozen", False):
         pids.add(os.getppid())  # a one-file exe runs as two processes; the outer one holds the exe open
@@ -162,8 +238,80 @@ def prepare_app_update(info, log=print):
     # from here the update is "pending": if the copy is cut short (a power cut
     # mid-robocopy), the next start can tell an unfinished install from a
     # finished one and offer the same version again
-    _save_json(PENDING_UPDATE_FILE, {"version": info["version"]})
+    pending = {"version": info["version"]}
+    if rollback:
+        pending["rollback"] = True
+        # the launcher's interrupted-copy rescue reads this: a staged OLDER tree is
+        # only copied when this marker names it as the chosen target
+        _save_json(os.path.join(APP_UPDATE_DIR, ROLLBACK_MARKER_NAME),
+                   {"version": info["version"], "from": VERSION})
+    _save_json(PENDING_UPDATE_FILE, pending)
     return script
+
+
+def restore_rollback_settings(log=print, current=None):
+    """The next forward update after a roll-back: if settings.json.pre-rollback is from a
+    version at or above this one, put back the keys the older version dropped or reset
+    (compared against the backup; a setting changed by hand on the older version is kept),
+    then rename the backup to settings.json.pre-rollback.restored. -> True when a backup
+    was resolved (and one plain line logged)."""
+    backup = SETTINGS_FILE + ROLLBACK_BACKUP_SUFFIX
+    version_path = backup + ".version"
+    if not os.path.isfile(backup):
+        return False
+    try:
+        with open(version_path, encoding="utf-8-sig") as f:
+            from_version = f.read().strip()
+    except OSError:
+        return False
+    if not version_tuple(from_version) or version_tuple(from_version) < version_tuple(current or VERSION):
+        return False
+    saved = _load_json(backup, None, shape=dict)
+    if not isinstance(saved, dict):
+        return False
+    cur = _load_json(SETTINGS_FILE, {}, shape=dict)
+    if not isinstance(cur, dict):
+        cur = {}
+    restored = []
+    for k, bval in saved.items():
+        if k not in DEFAULTS:
+            continue  # a key this version doesn't know either
+        if isinstance(DEFAULTS[k], bool):
+            if not isinstance(bval, bool):
+                continue
+        elif isinstance(bval, bool) or not isinstance(bval, (str, int, float)):
+            continue
+        else:
+            bval = str(bval)
+        if k not in cur:
+            cur[k] = bval
+            restored.append(k)
+        elif cur[k] == DEFAULTS[k] and bval != DEFAULTS[k] and cur[k] != bval:
+            cur[k] = bval  # the older version reset it to the default: put the user's choice back
+            restored.append(k)
+    if restored:
+        try:
+            write_atomic(SETTINGS_FILE, json.dumps(cur, indent=2))
+        except OSError:
+            pass
+    restored_path = backup + ".restored"
+    try:
+        if os.path.exists(restored_path):
+            os.remove(restored_path)
+        os.replace(backup, restored_path)
+        if os.path.isfile(version_path):
+            if os.path.exists(restored_path + ".version"):
+                os.remove(restored_path + ".version")
+            os.replace(version_path, restored_path + ".version")
+    except OSError:
+        pass
+    if restored:
+        log("Your settings from v%s are back - restored %d that the older version had reset or dropped."
+            % (from_version, len(restored)))
+    else:
+        log("Your settings from v%s are in step with this version - the roll-back backup is kept as %s."
+            % (from_version, os.path.basename(restored_path)))
+    return True
 
 
 def _install_script(src, version, pids=()):
@@ -244,7 +392,10 @@ def finish_pending_update(log=print):
     except OSError:
         pass
     shutil.rmtree(APP_UPDATE_DIR, ignore_errors=True)  # the staging is no longer needed
-    log("The update to v%s finished." % info["version"])
+    if info.get("rollback"):
+        log("The roll-back to v%s finished." % info["version"])
+    else:
+        log("The update to v%s finished." % info["version"])
 
 
 # ------------------------------------------------------------ app updates and migration
@@ -301,6 +452,7 @@ def headless_update(full=False, log=print):
             install_selfcheck(log)
         except Exception as e:
             log("The install check couldn't finish: %s" % e)
+    restore_rollback_settings(MIGRATION_NOTES.append)  # after a roll-back: bring newer settings back
     s = load_settings()
     while MIGRATION_NOTES:  # one-time settings migrations this version applied on first start
         log(MIGRATION_NOTES.pop(0))

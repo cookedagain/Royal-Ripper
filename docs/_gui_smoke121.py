@@ -410,6 +410,44 @@ check("Help > Keyboard shortcuts opens",
       open_and_close("shortcuts", app.shortcuts_dialog))
 
 
+def check_rollback_dialog():
+    # 1.4.3 Phase 5: the "Install a different version ..." dialog lists stable
+    # releases newest first, marks the running one, greys releases below v1.4.0
+    # "too old to roll back to", and skips pre-releases and drafts
+    import ripper.update
+
+    def rel(tag, pre=False, draft=False):
+        return {"tag_name": tag, "prerelease": pre, "draft": draft,
+                "assets": [{"name": "RoyalRipper-%s.zip" % tag,
+                            "browser_download_url": "https://example/RoyalRipper-%s.zip" % tag}],
+                "html_url": "https://example/" + tag, "body": "notes"}
+    rels = [rel("v1.4.4", pre=True), rel("v1.4.3"), rel("v1.4.2"), rel("v1.4.0"),
+            rel("v1.3.2"), rel("v1.4.5", draft=True)]
+    rows = ripper.update.rollback_releases(rels, current=rr.VERSION)
+    win = app._show_rollback_dialog(rows)
+    try:
+        root.update()
+        tv = next(w for w in win.winfo_children() if w.winfo_class() == "Treeview")
+        ids = list(tv.get_children())
+        want = ["1.4.3", rr.VERSION, "1.4.0", "1.3.2"]
+        if ids != want:
+            return "rows %r, wanted %r" % (ids, want)
+        if tv.item(rr.VERSION, "values")[1] != "this one":
+            return "running row reads %r" % (tv.item(rr.VERSION, "values"),)
+        if "off" not in str(tv.item("1.3.2", "tags")):
+            return "v1.3.2 is not greyed: tags %r" % (tv.item("1.3.2", "tags"),)
+        if "off" in str(tv.item("1.4.0", "tags")):
+            return "v1.4.0 is greyed: tags %r" % (tv.item("1.4.0", "tags"),)
+        return "%d rows, floor greyed, running version marked" % len(ids)
+    finally:
+        win.destroy()
+        root.update()
+
+
+check("Install a different version dialog lists releases and greys the floor",
+      check_rollback_dialog)
+
+
 def _delete_scopes():
     # Delete keeps its normal text behaviour in every text box, does nothing
     # while another list has the focus, and only removes rows from the queue list

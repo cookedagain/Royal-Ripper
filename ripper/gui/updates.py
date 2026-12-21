@@ -17,7 +17,9 @@ from ripper.paths import (APP_NAME, AUTO_UPDATE_EVERY, BIN_DIR, EXE, IS_WIN,
                           LAST_UPDATE_FILE, VERSION)
 from ripper.sites import login_site, saved_login_usable
 from ripper.tools import APP_FILE, EXTRA_RETRY_FILE, EXTRA_TOOLS, build_exe, install_extras, install_ytdlp, open_url, popen, tool_path, update_all_tools, vanished_tools
-from ripper.update import APP_UPDATE_DIR, LAST_APP_CHECK_FILE, _install_check_due, check_app_update, export_setup, import_setup, install_selfcheck, prepare_app_update
+from ripper.update import (APP_UPDATE_DIR, LAST_APP_CHECK_FILE, ROLLBACK_FLOOR, _install_check_due,
+                           check_app_update, export_setup, import_setup, install_selfcheck,
+                           prepare_app_update, rollback_releases)
 class UpdatesMixin:
     def _auto_tool_update(self, force=False):
         if not IS_WIN or (not force and not self.v["tools_autoupdate"].get()):
@@ -137,18 +139,101 @@ class UpdatesMixin:
         ttk.Button(b, text="Later", command=win.destroy).pack(side="right")
         ttk.Button(b, text="Skip this version", command=skip).pack(side="right", padx=6)
 
-    def _install_app_update(self, info):
+    # ---- install a different version (roll-back)
+    def rollback_dialog(self, releases=None):
+        """Tools > 'Install a different version ...': pick a stable release to install.
+        Releases below v1.4.0 are greyed 'too old to roll back to', the running version is
+        marked 'this one'; installing goes through the same verified update path."""
+        if self.running or self.live_procs or self.busy_tools:
+            return messagebox.showinfo(APP_NAME, "Wait for downloads, recordings and tool updates to finish first.")
+        if releases is not None:
+            return self._show_rollback_dialog(releases)
+
+        def work():
+            try:
+                got = rollback_releases()
+            except Exception as e:
+                self.ui(lambda e=e: messagebox.showerror(
+                    APP_NAME, "Couldn't ask GitHub for the list of versions:\n\n%s" % e))
+                return
+            self.ui(lambda got=got: self._show_rollback_dialog(got))
+        self.log("Checking GitHub for the versions you can install ...")
+        self.bg(work)
+
+    def _show_rollback_dialog(self, releases):
+        win = tk.Toplevel(self.root)
+        win.title("Install a different version")
+        win.transient(self.root)
+        ttk.Label(win, text="Choose a version to install",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=14, pady=(14, 4))
+        ttk.Label(win, wraplength=580, justify="left", text=(
+            "Your settings, queue, history and downloads are kept. A copy of your settings is "
+            "saved as settings.json.pre-rollback first. The older version will offer the newer one again on its next update check - skip it there to stay on the older one. "
+            "Versions before v%s can't be installed this way." % ".".join(str(x) for x in ROLLBACK_FLOOR)
+            )).pack(anchor="w", padx=14, pady=4)
+        by = {r["version"]: r for r in releases}
+        tv = ttk.Treeview(win, columns=("version", "what"), show="headings", selectmode="browse",
+                          height=min(12, max(3, len(releases))))
+        tv.heading("version", text="Version")
+        tv.heading("what", text="")
+        tv.column("version", width=130, anchor="w")
+        tv.column("what", width=400, anchor="w")
+        tv.tag_configure("off", foreground="#888")
+        for r in releases:
+            why = r.get("why") or ("this one" if r.get("current") else "")
+            tv.insert("", "end", iid=r["version"], values=("v" + r["version"], why),
+                      tags=() if r.get("selectable") else ("off",))
+        tv.pack(fill="both", expand=True, padx=14, pady=4)
+        note = tk.StringVar(value="")
+        ttk.Label(win, textvariable=note, foreground="#888").pack(anchor="w", padx=14)
+        b = ttk.Frame(win)
+        b.pack(fill="x", padx=14, pady=(4, 14))
+        install = ttk.Button(b, text="Install this version", state="disabled")
+
+        def picked(*_a):
+            sel = tv.selection()
+            row = by.get(sel[0]) if sel else None
+            ok = bool(row and row.get("selectable"))
+            install.configure(state="normal" if ok else "disabled")
+            if not row:
+                note.set("")
+            elif ok:
+                note.set("Install v%s - settings, queue, history and downloads are kept." % row["version"])
+            elif row.get("current"):
+                note.set("v%s is the version you're running already." % row["version"])
+            else:
+                note.set("v%s: %s" % (row["version"], row.get("why") or "can't be installed"))
+
+        def go():
+            sel = tv.selection()
+            row = by.get(sel[0]) if sel else None
+            if not row or not row.get("selectable"):
+                return
+            win.destroy()
+            self._install_app_update(row, rollback=True)
+
+        install.configure(command=go)
+        tv.bind("<<TreeviewSelect>>", picked)
+        install.pack(side="left")
+        ttk.Button(b, text="Cancel", command=win.destroy).pack(side="right")
+        return win
+
+    def _install_app_update(self, info, rollback=False):
         if self.running or self.live_procs or self.busy_tools:
             return messagebox.showinfo(APP_NAME, "Wait for downloads, recordings and tool updates to finish first.")
         self.log("Getting %s v%s ..." % (APP_NAME, info["version"]))
 
         def work():
             try:
-                script = prepare_app_update(info, lambda t: self.q.put(("log", t)))
+                script = prepare_app_update(info, lambda t: self.q.put(("log", t)), rollback=rollback)
             except Exception as e:
-                self.ui(lambda e=e: messagebox.showerror(
-                    APP_NAME, "Couldn't get the update:\n\n%s\n\nYou can download it from the release page "
-                    "instead." % e))
+                if rollback:
+                    msg = ("Couldn't install v%s:\n\n%s\n\nYou can download it from the release page "
+                           "instead." % (info["version"], e))
+                else:
+                    msg = ("Couldn't get the update:\n\n%s\n\nYou can download it from the release page "
+                           "instead." % e)
+                self.ui(lambda msg=msg: messagebox.showerror(APP_NAME, msg))
                 return
 
             def go():

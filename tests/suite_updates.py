@@ -8,6 +8,7 @@ from tests._common import (  # noqa: F401
     _holders,
     hashlib,
     json,
+    mock,
     os,
     re,
     ripper,
@@ -621,3 +622,315 @@ class PruneStaleModulesTests(unittest.TestCase):
         os.remove(os.path.join(cache, "paths.cpython-312.pyc"))
         self._prune(pkg)
         self.assertFalse(os.path.isdir(cache))  # empty after the stale entry went
+
+
+class RollbackListTests(unittest.TestCase):
+    """Phase 5: the release list for Tools > Install a different version ...:
+    stable releases only, newest first, the running version marked, and the
+    v1.4.0 floor (older releases greyed 'too old to roll back to')."""
+
+    @staticmethod
+    def _rel(tag, prerelease=False, draft=False, zip_name=None):
+        name = zip_name or "RoyalRipper-%s.zip" % tag
+        return {"tag_name": tag, "prerelease": prerelease, "draft": draft,
+                "html_url": "https://github.com/cookedagain/Royal-Ripper/releases/tag/" + tag,
+                "assets": [{"name": name, "browser_download_url": "https://example/" + name}],
+                "body": "notes for %s" % tag}
+
+    def test_the_floor_is_1_4_0(self):
+        self.assertEqual(ripper.update.ROLLBACK_FLOOR, (1, 4, 0))
+        out = ripper.update.rollback_releases(
+            [self._rel("v1.4.0"), self._rel("v1.3.2")], current="1.4.2")
+        by = {r["version"]: r for r in out}
+        self.assertTrue(by["1.4.0"]["selectable"])
+        self.assertFalse(by["1.4.0"]["too_old"])
+        self.assertTrue(by["1.3.2"]["too_old"])
+        self.assertFalse(by["1.3.2"]["selectable"])
+        self.assertEqual(by["1.3.2"]["why"], "too old to roll back to")
+
+    def test_stable_only_newest_first_with_current_marked(self):
+        rels = [self._rel("v1.4.3"), self._rel("v1.4.4", prerelease=True),
+                self._rel("v1.4.5", draft=True), self._rel("v1.4.2"),
+                self._rel("v1.4.0"), self._rel("v1.3.2")]
+        out = ripper.update.rollback_releases(rels, current="1.4.2")
+        self.assertEqual([r["version"] for r in out], ["1.4.3", "1.4.2", "1.4.0", "1.3.2"])
+        by = {r["version"]: r for r in out}
+        self.assertTrue(by["1.4.2"]["current"])
+        self.assertFalse(by["1.4.2"]["selectable"])
+        self.assertEqual(by["1.4.2"]["why"], "this one")
+        self.assertTrue(by["1.4.3"]["selectable"])
+        self.assertEqual(by["1.4.3"]["why"], "")
+        self.assertEqual(by["1.4.3"]["zip"], "https://example/RoyalRipper-v1.4.3.zip")
+
+    def test_a_release_with_no_zip_is_not_selectable(self):
+        rel = self._rel("v1.4.3")
+        rel["assets"] = []
+        out = ripper.update.rollback_releases([rel], current="1.4.2")
+        self.assertFalse(out[0]["selectable"])
+        self.assertTrue(out[0]["why"])
+
+    def test_no_list_asks_github_for_the_releases_and_reads_it(self):
+        saved_gh = ripper.update.gh_json
+        self.addCleanup(setattr, ripper.update, "gh_json", saved_gh)
+        urls = []
+
+        def fake_gh(url):
+            urls.append(url)
+            return [self._rel("v1.4.3"), self._rel("v1.4.4", prerelease=True),
+                    self._rel("v1.4.2"), self._rel("v1.3.2")]
+        ripper.update.gh_json = fake_gh
+        out = ripper.update.rollback_releases(current="1.4.2")
+        self.assertEqual([r["version"] for r in out], ["1.4.3", "1.4.2", "1.3.2"])
+        self.assertTrue(urls and urls[0].endswith("/releases?per_page=100"))
+
+
+class RollbackPrepareTests(unittest.TestCase):
+    """Phase 5: staging a rollback reuses prepare_app_update, verifies the hash,
+    refuses on mismatch or missing sumfile, backs up settings before staging and
+    leaves a rollback marker naming the chosen target."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rr-rollback-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.upd = os.path.join(self.tmp, "bin", ".app-update")
+        self.pending = os.path.join(self.tmp, "bin", ".update-pending.json")
+        self.settings = os.path.join(self.tmp, "settings.json")
+        for attr, val in (("APP_UPDATE_DIR", self.upd), ("PENDING_UPDATE_FILE", self.pending),
+                          ("SETTINGS_FILE", self.settings)):
+            p = mock.patch.object(ripper.update, attr, val)
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls = []
+        self.good_checksum = None
+        self._patch("fetch", self._fetch)
+        self._patch("checksum_from_sumfile", self._checksum)
+
+    def _patch(self, name, value):
+        p = mock.patch.object(ripper.update, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _release_bytes(self, version="1.4.0"):
+        path = os.path.join(self.tmp, "src-%s.zip" % version)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("RoyalRipper/royalripper.py", 'VERSION = "%s"\n' % version)
+            z.writestr("RoyalRipper/ripper/paths.py", 'VERSION = "%s"\n' % version)
+        with open(path, "rb") as f:
+            return f.read()
+
+    def _fetch(self, url, dest, log):
+        self.calls.append(("fetch", url))
+        with open(dest, "wb") as f:
+            f.write(self._release_bytes(self._zip_version))
+
+    _zip_version = "1.4.0"
+
+    def _checksum(self, sum_url, asset_name):
+        if self.good_checksum is None:
+            with open(os.path.join(self.upd, "release.zip"), "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        return self.good_checksum
+
+    def _write_settings(self, obj):
+        with open(self.settings, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+
+    def test_a_rollback_stages_the_older_release_backs_up_settings_and_marks_the_target(self):
+        original = {"template": "Show / Season folders", "quality": "720p"}
+        self._write_settings(original)
+        notes = []
+        script = ripper.update.prepare_app_update(
+            {"zip": "https://example/RoyalRipper-v1.4.0.zip", "version": "1.4.0"},
+            notes.append, rollback=True)
+        self.assertTrue(os.path.isfile(script))
+        backup = self.settings + ".pre-rollback"
+        with open(backup, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), original)
+        with open(backup + ".version", encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), ripper.paths.VERSION)
+        marker = os.path.join(self.upd, ripper.update.ROLLBACK_MARKER_NAME)
+        with open(marker, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"version": "1.4.0", "from": ripper.paths.VERSION})
+        with open(self.pending, encoding="utf-8") as f:
+            pend = json.load(f)
+        self.assertEqual(pend["version"], "1.4.0")
+        self.assertTrue(pend.get("rollback"))
+        self.assertTrue(any("SHA-256 verified" in n for n in notes))
+
+    def test_a_hash_mismatch_refuses_with_plain_words_and_writes_no_backup(self):
+        original = {"template": "Show / Season folders"}
+        self._write_settings(original)
+        self.good_checksum = "f" * 64
+        with self.assertRaises(RuntimeError) as cm:
+            ripper.update.prepare_app_update(
+                {"zip": "https://example/RoyalRipper-v1.4.0.zip", "version": "1.4.0"},
+                lambda t: None, rollback=True)
+        self.assertIn("doesn't match the published checksum", str(cm.exception))
+        self.assertFalse(os.path.exists(self.settings + ".pre-rollback"))
+        self.assertFalse(os.path.exists(os.path.join(self.upd, "install-update.bat")))
+        self.assertFalse(os.path.exists(self.pending))
+
+    def test_a_release_without_a_checksum_refuses_with_plain_words(self):
+        self._write_settings({"template": "Title"})
+        self.good_checksum = ""  # checksum_from_sumfile returns falsy -> no sumfile
+        with self.assertRaises(RuntimeError) as cm:
+            ripper.update.prepare_app_update(
+                {"zip": "https://example/RoyalRipper-v1.4.0.zip", "version": "1.4.0"},
+                lambda t: None, rollback=True)
+        self.assertIn("has no checksum, so it wasn't installed", str(cm.exception))
+        self.assertFalse(os.path.exists(self.settings + ".pre-rollback"))
+
+    def test_the_running_version_cannot_be_reinstalled(self):
+        with self.assertRaises(RuntimeError) as cm:
+            ripper.update.prepare_app_update(
+                {"zip": "https://example/RoyalRipper-v%s.zip" % ripper.paths.VERSION,
+                 "version": ripper.paths.VERSION}, lambda t: None, rollback=True)
+        self.assertIn("already", str(cm.exception))
+        self.assertEqual(self.calls, [])  # refused before any download
+
+    def test_below_the_floor_is_refused_before_downloading(self):
+        with self.assertRaises(RuntimeError) as cm:
+            ripper.update.prepare_app_update(
+                {"zip": "https://example/RoyalRipper-v1.3.2.zip", "version": "1.3.2"},
+                lambda t: None, rollback=True)
+        self.assertIn("too old to roll back to", str(cm.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_an_older_zip_is_still_refused_for_a_normal_update(self):
+        self._zip_version = "1.4.0"
+        with self.assertRaises(RuntimeError) as cm:
+            ripper.update.prepare_app_update(
+                {"zip": "https://example/RoyalRipper-v1.4.0.zip", "version": "1.4.0"},
+                lambda t: None)
+        self.assertIn("isn't newer than this version", str(cm.exception))
+
+
+class RollbackRestoreTests(unittest.TestCase):
+    """Phase 5: the next forward update after a rollback brings back the settings
+    the older version dropped or reset - and only then."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rr-restore-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.settings = os.path.join(self.tmp, "settings.json")
+        self.backup = self.settings + ".pre-rollback"
+        p = mock.patch.object(ripper.update, "SETTINGS_FILE", self.settings)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _write(self, path, obj):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+
+    def _read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _version(self, text):
+        with open(self.backup + ".version", "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_1_4_3_naming_comes_back_after_rollback_to_1_4_0_and_update_to_1_4_3(self):
+        # what 1.4.3 saved before the roll-back (copied aside as the backup)
+        self._write(self.backup, {"template": "Show / Season folders", "quality": "720p",
+                                  "size_estimates": False, "clipboard_offer": True,
+                                  "outdir": self.tmp})
+        self._version("1.4.3")
+        # what 1.4.0 left after running: naming reset to its default, newer keys dropped
+        self._write(self.settings, {"template": "Title", "quality": "720p", "outdir": self.tmp})
+        lines = []
+        did = ripper.update.restore_rollback_settings(lines.append, current="1.4.3")
+        self.assertTrue(did)
+        got = self._read(self.settings)
+        self.assertEqual(got["template"], "Show / Season folders")
+        self.assertIs(got["size_estimates"], False)
+        self.assertIs(got["clipboard_offer"], True)
+        self.assertEqual(got["quality"], "720p")
+        self.assertEqual(got["outdir"], self.tmp)
+        self.assertEqual(len(lines), 1)  # one plain line
+        self.assertIn("settings", lines[0].lower())
+        self.assertFalse(os.path.exists(self.backup))
+        self.assertTrue(os.path.isfile(self.backup + ".restored"))
+        self.assertEqual(self._read(self.backup + ".restored")["template"],
+                         "Show / Season folders")
+        # the next start has nothing left to do and says nothing
+        more = []
+        self.assertFalse(ripper.update.restore_rollback_settings(more.append, current="1.4.3"))
+        self.assertEqual(more, [])
+
+    def test_a_setting_changed_by_hand_on_the_older_version_is_kept(self):
+        self._write(self.backup, {"template": "Show / Season folders", "quality": "720p",
+                                  "outdir": self.tmp})
+        self._version("1.4.3")
+        self._write(self.settings, {"template": "Title", "quality": "480p", "outdir": self.tmp})
+        ripper.update.restore_rollback_settings(lambda t: None, current="1.4.3")
+        got = self._read(self.settings)
+        self.assertEqual(got["template"], "Show / Season folders")  # reset -> restored
+        self.assertEqual(got["quality"], "480p")                    # chosen by hand -> kept
+
+    def test_a_backup_from_an_older_version_than_this_one_is_left_alone(self):
+        self._write(self.backup, {"template": "Show / Season folders"})
+        self._version("1.4.1")
+        before = {"template": "Title"}
+        self._write(self.settings, before)
+        lines = []
+        self.assertFalse(ripper.update.restore_rollback_settings(lines.append, current="1.4.3"))
+        self.assertEqual(self._read(self.settings), before)
+        self.assertTrue(os.path.isfile(self.backup))
+        self.assertEqual(lines, [])
+
+    def test_no_backup_means_nothing_happens(self):
+        self._write(self.settings, {"template": "Title"})
+        self.assertFalse(ripper.update.restore_rollback_settings(lambda t: None, current="1.4.3"))
+
+    def test_the_app_restores_before_loading_settings(self):
+        import inspect
+        src = inspect.getsource(rr.App.__init__)
+        self.assertIn("restore_rollback_settings", src)
+        self.assertLess(src.index("restore_rollback_settings"), src.index("load_settings("))
+        head = inspect.getsource(ripper.update.headless_update)
+        self.assertLess(head.index("restore_rollback_settings"), head.index("load_settings("))
+
+
+class RollbackDialogTests(unittest.TestCase):
+    """Phase 5: Tools > 'Install a different version ...' is wired, refuses while
+    downloads/recordings are running with plain words, and reuses the update path."""
+
+    def test_tools_offers_install_a_different_version(self):
+        import inspect
+        src = inspect.getsource(rr.App._build)
+        self.assertIn('label="Install a different version ..."', src)
+        self.assertIn("command=self.rollback_dialog", src)
+        import ripper.gui.updates as upd_mod
+        mixin = inspect.getsource(upd_mod.UpdatesMixin)
+        self.assertIn("def rollback_dialog", mixin)
+        self.assertIn("rollback=rollback", inspect.getsource(upd_mod.UpdatesMixin._install_app_update))
+        self.assertIn("rollback=True", inspect.getsource(upd_mod.UpdatesMixin._show_rollback_dialog))
+
+    def test_rollback_refuses_while_work_is_running_with_plain_words(self):
+        import ripper.gui.updates as upd_mod
+        shown = []
+        saved = upd_mod.messagebox
+        upd_mod.messagebox = SimpleNamespace(showinfo=lambda *a, **k: shown.append(a),
+                                             showerror=lambda *a, **k: None,
+                                             showwarning=lambda *a, **k: None)
+        self.addCleanup(setattr, upd_mod, "messagebox", saved)
+        fake = SimpleNamespace(running=True, live_procs={}, busy_tools=False, log=lambda t: None)
+        upd_mod.UpdatesMixin.rollback_dialog(fake)
+        self.assertTrue(shown)
+        self.assertIn("Wait for downloads, recordings and tool updates to finish first.",
+                      shown[0][1])
+        fake2 = SimpleNamespace(running=False, live_procs={"live": 1}, busy_tools=False,
+                                log=lambda t: None)
+        upd_mod.UpdatesMixin.rollback_dialog(fake2)
+        self.assertEqual(len(shown), 2)
+
+    def test_the_dialog_plain_words_say_what_happens(self):
+        import inspect
+        import ripper.gui.updates as upd_mod
+        src = (inspect.getsource(upd_mod.UpdatesMixin.rollback_dialog)
+               + inspect.getsource(upd_mod.UpdatesMixin._show_rollback_dialog))
+        self.assertIn("settings, queue, history and downloads are kept", src)
+        self.assertIn("settings.json.pre-rollback", src)
+        self.assertIn("offer the newer one again", src)
+

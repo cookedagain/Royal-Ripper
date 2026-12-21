@@ -4507,3 +4507,46 @@ RoyalRipper.bat.
   Updates, same sentence; CheckupTests.TITLES updated. 928 tests OK on 3.14.6 (254.0 s)
   and 3.12.10 (252.5 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all
   good. Findings: docs/QOL-1.4.3.md Q4-1.
+
+## 1.4.3 Phase 5 - Install a different version (rollback) feature, added (2026-12-21)
+
+- Plan additions (commit 2978c5d71): owner notes in docs/PLAN-1.4.3.md - only offer
+  releases from v1.4.0 up (older greyed "too old to roll back to", floor test); on the
+  next forward update after a roll-back, settings.json.pre-rollback from a version >=
+  the one being installed restores the keys the older version dropped or reset, then
+  renames the backup .restored, one plain line (1.4.3 "Show / Season folders" ->
+  1.4.0 resets naming -> 1.4.3 -> naming is back); 5d note: add a friendly row for
+  "HTTP Error 401" -> "The site wants you signed in, or your sign-in ran out - sign
+  in again, then Retry".
+- Phase 5 test-first: RollbackListTests (4), RollbackPrepareTests (6), RollbackRestoreTests
+  (5), RollbackDialogTests (3) = 18 new tests in tests/suite_updates.py; red (missing
+  rollback_releases / prepare_app_update rollback kwarg / restore_rollback_settings /
+  rollback_dialog), then green.
+- ripper/update.py: ROLLBACK_FLOOR=(1,4,0), ROLLBACK_MARKER_NAME="rollback.json",
+  ROLLBACK_BACKUP_SUFFIX=".pre-rollback"; rollback_releases() lists stable releases
+  newest first from /releases?per_page=100, marks the running one "this one", greys
+  below-floor "too old to roll back to", skips drafts/pre-releases and releases with no
+  matching zip; prepare_app_update(info, log, rollback=True) keeps the same SHA-256
+  check (refuses mismatch / missing sumfile), refuses the running version and below-floor
+  before downloading, checks the zip's VERSION line and matches it to the picked release,
+  copies settings.json to settings.json.pre-rollback with a .version sidecar, extracts,
+  writes install-update.bat and a rollback.json marker, and marks the pending update
+  rollback=True; finish_pending_update says "The roll-back to vX finished."
+- restore_rollback_settings(log, current) runs before load_settings in App.__init__ and
+  headless_update: a backup whose .version is >= this version restores keys missing from
+  settings.json or reset to their DEFAULT while the backup differs (by-hand choices on
+  the older version are kept), writes atomically, renames the backup to .restored (with
+  its version sidecar) and logs one plain line; an older-version backup is left alone.
+- ripper/gui/updates.py: Tools > "Install a different version ..." -> rollback_dialog
+  (busy guard with the same plain "Wait for downloads..." message; fetches the list in
+  the background) -> _show_rollback_dialog (Treeview of versions, selectable rows only,
+  plain words: settings/queue/history/downloads kept, backup saved, older version will
+  offer the newer one again on its next check); _install_app_update(info, rollback=False)
+  reuses the verified update path and close-to-install flow. gui/window.py adds the
+  Tools menu entry and the startup restore call. docs/_gui_smoke121.py opens the rollback
+  dialog and checks rows/floor/this-one mark.
+- Gates: 946 tests OK on 3.14.6 (253.8 s) and 3.12.10 (252.7 s; an earlier 3.12 run had
+  one unrelated timing flake in suite_net SecurityTests.test_sweep_keeps_fresh_files_and_
+  removes_old_ones, which passed standalone), skipped=28; pyflakes clean; kwarg sweep OK
+  (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5-1. README/release notes for
+  the rollback are Phase 6.

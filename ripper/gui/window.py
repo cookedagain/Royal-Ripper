@@ -17,7 +17,7 @@ from ripper.nz import set_nz_proxy
 from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings, subs_explainer, write_atomic
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, supported_link
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
-from ripper.update import APP_REPO_URL, APP_UPDATE_DIR, finish_pending_update
+from ripper.update import APP_REPO_URL, APP_UPDATE_DIR, finish_pending_update, restore_rollback_settings
 
 
 # The three actions that live at the bottom of the Presets dropdown (Task 6) -
@@ -131,6 +131,7 @@ class WindowMixin:
         self.history = load_history()
         self.watch = load_watch()
 
+        restore_rollback_settings(MIGRATION_NOTES.append)  # after a roll-back: bring newer settings back
         s = load_settings()
         self.v = {k: (tk.BooleanVar(value=val) if isinstance(val, bool) else tk.StringVar(value=val))
                   for k, val in s.items()}
@@ -245,6 +246,7 @@ class WindowMixin:
         tools.add_command(label="Update yt-dlp now", command=self.update_ytdlp)
         tools.add_command(label="Update all the other tools now", command=lambda: self._auto_tool_update(force=True))
         tools.add_command(label="Check for a %s update" % APP_NAME, command=lambda: self._auto_app_check(force=True))
+        tools.add_command(label="Install a different version ...", command=self.rollback_dialog)
         tools.add_command(label="Diagnose a URL ...", command=self.diagnose_clicked)
         tools.add_command(label="Site login for this session (email + password) ...", command=self.login_dialog)
         tools.add_command(label="Site engines (custom yt-dlp builds) ...", command=self.engines_dialog)
