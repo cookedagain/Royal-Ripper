@@ -18,12 +18,12 @@ no changes to R1 protected code.
 - Keep a running findings file docs/QOL-1.4.3.md: one row per finding - id, phase, what
   happens, how to reproduce, status (fixed + commit / owner decision / won't fix + why).
 
-## Phase 0 - Baseline
+## Phase 0 - Baseline - DONE 406c2202d
 - Record in QOL-1.4.3.md: suite count and time on both Pythons; app cold start to "Ready."
   (median of 3); time of one size-estimate lookup; time of one simulated download row
   through the new paths.
 
-## Phase 1 - Zero-byte sidecar hygiene
+## Phase 1 - Zero-byte sidecar hygiene - DONE 406c2202d
 - Report: BanjoJ's six 0-byte .srt files (S07E07, 1.4.2).
 - Today: jobs.write_srt_sidecars (ripper/jobs.py L2097-2103) logs "ffmpeg wrote nothing" but
   leaves the empty file on disk - users see a 0-byte .srt and assume the app is broken.
