@@ -9,12 +9,12 @@ Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - t
 ## Tutorial: your first download in 5 steps
 
 1. **Download and unzip.** Get the latest zip from [Releases](../../releases) and unzip it into its own folder anywhere (for example `RoyalRipper` on your Desktop). Keep everything inside that folder together.
-2. **Start it.** Double-click `RoyalRipper.bat`. The first start only, Royal Ripper fetches the tools it needs (yt-dlp, ffmpeg and friends) - wait until the log says "Ready.".
+2. **Start it.** Double-click `RoyalRipper.bat`. The first start opens a short 3-screen setup (save folder and naming, sign-ins, test channels) - fill it in or press **Skip setup** - then wait for "Ready." in the log.
 3. **Paste a link.** Copy a show or episode link from one of the supported sites and paste it into the **URLs** box.
 4. **Pick what to download.** A single episode link is ready to go. For a whole show, press **Pick episodes ...** and tick the seasons and episodes you want. In **Save to**, choose where the files go.
 5. **Queue it, then Start.** Press **Add to queue**, then **Start** on the Downloads tab. Finished episodes show a tick in the Status column - click **Open** beside Save to for the folder, or check the **History** tab later.
 
-That's it. If a row fails, double-click it for the plain-words reason and the row's log. Some sites (SBS On Demand, 10) need you signed in - use Tools > 'Sign in to a site ...' when asked. TVNZ+ needs your own NZ connection; the walkthrough is [below](#the-nz-connection-step-by-step-tvnz).
+That's it. If a row fails, the Status column says why in plain words; right-click the row > Why? shows its log. (Double-clicking a failed row opens Report a problem.) Some sites (SBS On Demand, 10) need you signed in - use Tools > 'Sign in to a site ...' when asked. TVNZ+ needs your own NZ connection; the walkthrough is [below](#the-nz-connection-step-by-step-tvnz).
 
 ## Quick start
 
@@ -28,8 +28,8 @@ That's it. If a row fails, double-click it for the plain-words reason and the ro
 Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.3](#new-in-143). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
-[Quick start](#quick-start) ·
 [Tutorial](#tutorial-your-first-download-in-5-steps) ·
+[Quick start](#quick-start) ·
 [Version history](#version-history) ·
 [New in 1.4.3](#new-in-143) ·
 [New in 1.4.2](#new-in-142) ·
