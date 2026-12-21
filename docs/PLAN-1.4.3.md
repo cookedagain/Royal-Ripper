@@ -74,7 +74,7 @@ no changes to R1 protected code.
   resolve the cache dir the way yt-dlp does (XDG_CACHE_HOME if set, else ~/.cache/yt-dlp);
   map site -> cache folder from a fixed table, never from the raw host.
 
-## Phase 4 - The subtitles explainer
+## Phase 4 - The subtitles explainer - DONE 58435919e
 - Report: smartpatrol "no subs unless embed is ticked" - a settings-discovery problem.
 - Today: the main window shows "Subtitles (embed)" and "Sidecar .srt" checkboxes
   (ripper/gui/window.py L317-320) with no words about what each produces.
