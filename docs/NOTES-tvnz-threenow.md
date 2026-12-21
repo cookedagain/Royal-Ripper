@@ -4925,3 +4925,39 @@ RoyalRipper.bat.
 - Also this session: favour run - all of The Great Food Con (ABC iView, 3
   episodes) downloaded in true 1080p to the Y: root via the live app, dark
   mode on. No repo code changes.
+
+## 1.4.4 in the works: the history double-count fix ported from the fork, plus the clear-history resurrection fix (2026-12-21)
+
+- Owner ask: port the fork commit a5dcae6 history fix (the _HIST_INFLIGHT marker in
+  the history saver, the newline-agnostic prefix drop in load_history, and the
+  slow-fsync regression test; verify it fails on the current code first). All three
+  landed in ripper/library.py / tests/suite_state.py: the test FAILED on the untouched
+  1.4.3 code with the exact [T, T2, T, T2] duplicate signature, then passed with the
+  fix (stash cycle).
+- The rewrite check the owner asked for: no code path rewrites history.jsonl from a
+  load_history() result - the file is append-only (the saver's open-append), and the
+  only other writer is read_saved_text's one-time UTF-8 conversion from the raw bytes
+  just read. Clear history only os.remove's the file. But the check surfaced a real
+  neighbour: Clear history left the saver's pending lines alive, so the next flush
+  (up to ~2 s later in the real app) wrote the just-cleared entries back into the
+  fresh file - confirmed by probe. Fix: new ripper.library.forget_history() (wipes
+  _HIST_PENDING + _HIST_INFLIGHT + the read cache key), called from the Library tab's
+  Clear button before the remove. New test pins it (fails without the fix). A write
+  already in flight can still land its lines - the file is open, the GUI's remove
+  fails, and that's 'the clear didn't take', not a resurrection.
+- Release prep: VERSION 1.4.3 -> 1.4.4 in royalripper.py + ripper/paths.py (the
+  docstring line included), all three launcher bats re-stamped 1.4.4 (RoyalRipper.bat,
+  Update RoyalRipper.bat, RoyalRipper-AV-fix.bat), README 'New in 1.4.4' + Contents
+  link + History line, test_version_bumped now expects 1.4.4.
+- Gates (3.14 + 3.12): full suite 986 OK (31 skips, RB_TEST_BIN unset) - one 3.12
+  full-suite run hit a one-off PermissionError reading queue.json in suite_saves'
+  async-save test (a test-side file-lock race under load; 15/15 OK standalone on
+  3.12; queue code untouched by this work); perf suite alone 8 OK both; pyflakes
+  clean both; kwarg sweep OK (66) both; GUI smoke all good both. A first full-suite
+  run tripped the working-folder guard - this session's own logs/rel144/rehearsal
+  writes landed mid-run; clean re-runs green.
+- Rehearsal machinery for 1.4.4 adapted in logs/rel144/rehearsal/ (setup: a real
+  v1.4.3 install, py leg; stand-in serves the built 1.4.4 zip + the shipped
+  1.4.3/1.4.2/1.4.0; checks a-i with the 1.4.4 VERSION/bat/log expectations and the
+  1.4.4 code markers _HIST_INFLIGHT + forget_history). Awaiting the built zip;
+  make_release runs from a clean checkout of the tag after the commit.

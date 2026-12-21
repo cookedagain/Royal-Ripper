@@ -25,12 +25,13 @@ That's it. If a row fails, the Status column says why in plain words; right-clic
 
 ## Version history
 
-Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.3](#new-in-143). The [History](#history) list at the bottom of this page sums each version up in one line.
+Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.4](#new-in-144). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
 [Tutorial](#tutorial-your-first-download-in-5-steps) ·
 [Quick start](#quick-start) ·
 [Version history](#version-history) ·
+[New in 1.4.4](#new-in-144) ·
 [New in 1.4.3](#new-in-143) ·
 [New in 1.4.2](#new-in-142) ·
 [New in 1.4.1](#new-in-141) ·
@@ -68,6 +69,21 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [Test channels](#test-channels) ·
 [Problems](#problems) ·
 [History](#history)
+
+## New in 1.4.4
+
+Two history fixes, found by the test suite and fixed before they could bite.
+
+- **Clear history clears.** If a download had finished in the last couple of seconds,
+  "Clear history" could leave those entries behind: they were still waiting to be written
+  to disk, and the next write put them straight back into the fresh file. The waiting
+  entries now die with the file, so a clear is a clear.
+- **The newest history entries can't show up twice any more.** In a window of a few
+  milliseconds while your history was being saved, a read of the file could count the
+  just-saved entries twice - it took a heavily loaded PC and a well-timed read to hit,
+  so a History tab might have shown the last entries doubled for a session. Nothing was
+  ever lost or corrupted, and the file on disk was never wrong; the double-count is now
+  fixed and pinned by a test.
 
 ## New in 1.4.3
 
@@ -1119,6 +1135,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
+- **1.4.4** - two history fixes: Clear history now takes the entries saved in the last moments with it, and a rare save-time race can't show the newest entries twice any more.
 - **1.4.3** - the "explain itself" update: roll back to an earlier version (keeping settings from a newer version), a failed save says so once, the 720p cap explained, a 401 says to sign in again, stale site sessions heal once, the subtitles explainer, empty .srt files removed, the blocked-DNS fallback switch, cleaner problem reports, and background saves that don't stall the window.
 - **1.4.2** - the reliability sweep: crash-proof saves, one copy per folder, interrupted updates that finish themselves, UTF-8 everywhere, the hang watchdog, plain network errors, drive-change safety, time limits on every background program, a faster start, and per-site proxy swaps that can't leave a request unproxied.
 - **1.4.1** - the leaving-soon list with Get them now, plain file naming, Tools > Find missing episodes, queue control (move / pause / resume), start the queue later and sleep or shut down when it's done, option presets, keyboard shortcuts, the remembered layout, offers links you've copied, estimated sizes in the queue, watch list details with per-show options, small fixes (Leaves in Pick episodes, Hibernate wording, polite size lookups, restored-row titles) and the first-time setup wizard.

@@ -89,6 +89,66 @@ class NonAsciiRoundTripTests(StateSandbox):
         # and the file on disk really is UTF-8, not escapes or mojibake
         self.assertIn("M\u0101ori Weather \U0001f3ac", _read_bytes(ripper.library.HISTORY_FILE).decode("utf-8"))
 
+    def test_a_read_during_the_savers_write_does_not_double_count(self):
+        # Found live 2026-12-21 in the The-Royal-Bastard fork (one failure in a
+        # full-suite run under load; ported here together with its fix): a read
+        # that lands between the history saver's flush (the lines just became
+        # visible in the file) and its prune of the pending list counted them
+        # twice. The reader now drops whatever prefix of the in-flight lines
+        # the file it just read already ends with.
+        class _NoSaver:
+            def submit(self, *a, **k):
+                return True
+
+            def flush(self, *a, **k):
+                pass
+
+        with mock.patch.object(ripper.library, "_history_saver", lambda: _NoSaver()):
+            hit = threading.Event()
+            real_fsync = os.fsync
+
+            def slow_fsync(fd):
+                hit.set()  # the read runs exactly inside the flush -> prune window
+                time.sleep(0.05)
+                return real_fsync(fd)
+
+            ripper.library.add_history({"url": "https://iview.abc.net.au/x", "title": TITLE})
+            ripper.library.add_history({"url": "https://iview.abc.net.au/y", "title": TITLE + " 2"})
+            with mock.patch.object(os, "fsync", slow_fsync):
+                w = threading.Thread(target=ripper.library._write_history_pending)
+                w.start()
+                self.assertTrue(hit.wait(5), "the write never reached its fsync")
+                got = ripper.library.load_history()
+                w.join()
+            self.assertEqual([e["title"] for e in got], [TITLE, TITLE + " 2"])
+            # and once the write is over, the file alone tells the same story
+            self.assertEqual([e["title"] for e in ripper.library.load_history()],
+                             [TITLE, TITLE + " 2"])
+
+    def test_clear_history_leaves_nothing_for_the_next_flush(self):
+        # Found with the 1.4.4 port (the fork's a5dcae6 work): Clear history
+        # removed the file but left the saver's pending lines, so the next
+        # flush (up to ~2 s later in the real app) wrote the just-cleared
+        # entries straight back into the fresh file. Nothing may come back.
+        class _NoSaver:
+            def submit(self, *a, **k):
+                return True
+
+            def flush(self, *a, **k):
+                pass
+
+        with mock.patch.object(ripper.library, "_history_saver", lambda: _NoSaver()):
+            ripper.library.add_history({"url": "https://iview.abc.net.au/x", "title": TITLE})
+            # exactly what the Library tab's Clear button does
+            ripper.library.forget_history()
+            try:
+                os.remove(ripper.library.HISTORY_FILE)
+            except OSError:
+                pass
+            ripper.library._write_history_pending()  # the saver's next flush
+            self.assertEqual(ripper.library.load_history(), [])
+            self.assertFalse(_os.path.exists(ripper.library.HISTORY_FILE))
+
     def test_watchlist_round_trips(self):
         ripper.library.save_watch([{"url": "https://www.sbs.com.au/x", "title": TITLE}])
         got = ripper.library.load_watch()

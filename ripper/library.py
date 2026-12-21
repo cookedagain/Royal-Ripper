@@ -560,6 +560,9 @@ def show_season_move(path, info, outdir, audio=False, log=lambda t: None):
 # ------------------------------------------------------------ history and watch list
 _HIST_LOCK = threading.Lock()
 _HIST_PENDING = []   # history lines waiting for the saver's next append
+_HIST_INFLIGHT = None  # the lines of the write in flight: set when the writer takes
+                       # them, cleared once they're on disk AND out of _HIST_PENDING
+                       # (load_history reads this so a read mid-write never double-counts)
 _HIST_SAVER = None
 
 
@@ -592,13 +595,30 @@ def flush_history(timeout=15.0):
     _history_saver().flush(timeout)
 
 
+def forget_history():
+    """Clear history's library side (the Library tab's Clear button): the
+    pending lines die with the file, so the saver's next flush can't write
+    just-cleared entries back into the fresh file. A write already in flight
+    can still land its lines - the file is open, the GUI's remove fails, and
+    that's 'the clear didn't take', not a resurrection."""
+    global _HIST_INFLIGHT
+    with _HIST_LOCK:
+        _HIST_PENDING[:] = []
+        _HIST_INFLIGHT = None
+    _HIST_CACHE["key"] = None  # the next read starts from the (new) file
+
+
 def _write_history_pending(_poke=None):
     """The history saver's write fn: every pending line appended in one open.
     Lines only leave the list once they're on disk, so a read that runs while
     the write is in flight still sees them (load_history merges the pending
-    lines) - and a failed write just leaves them pending for the next flush."""
+    lines, minus the in-flight ones the file already shows, see
+    _HIST_INFLIGHT) - and a failed write just leaves them pending for the
+    next flush."""
+    global _HIST_INFLIGHT
     with _HIST_LOCK:
         lines = _HIST_PENDING[:]
+        _HIST_INFLIGHT = lines  # a read mid-write must not count these twice
     if not lines:
         return
     try:
@@ -610,10 +630,13 @@ def _write_history_pending(_poke=None):
     except OSError as e:
         from ripper.saver import note_save_failure
         note_save_failure("the history", e)
+        with _HIST_LOCK:
+            _HIST_INFLIGHT = None
         _history_saver().submit(True)  # try again on the next window
         return
     with _HIST_LOCK:
         del _HIST_PENDING[:len(lines)]  # exactly the lines just written; newer ones stay
+        _HIST_INFLIGHT = None
     _HIST_CACHE["key"] = None  # the lines are on disk now; the next read starts from the file
 
 def unseen_episodes(urls, history=None):
@@ -838,6 +861,21 @@ def load_history():
     # right after add_history must see them all the same
     with _HIST_LOCK:
         pending = list(_HIST_PENDING)
+        inflight = _HIST_INFLIGHT
+    if inflight and raw is not None:
+        # a read can land between the writer's flush (the lines just became
+        # visible in the file) and its prune of _HIST_PENDING: the file then
+        # ends with the first k of the in-flight lines, so exactly that prefix
+        # must not be counted again from the pending list. The pending lines
+        # end \n while the file on Windows carries \r\n - compare newline-agnostically.
+        plain = text.replace("\r\n", "\n")
+        drop = 0
+        for k in range(len(inflight), 0, -1):
+            if plain.endswith("".join(inflight[:k])):
+                drop = k
+                break
+        if drop:
+            pending = pending[drop:]  # pending always starts with the in-flight lines
     for line in pending:
         try:
             e = json.loads(line)

@@ -10,6 +10,22 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-21 (1.4.4 session)
+- Ported the fork's a5dcae6 history double-count fix to ripper/library.py
+  (_HIST_INFLIGHT marker, newline-agnostic prefix drop in load_history) with
+  the slow-fsync regression test; verified it fails on the 1.4.3 code first.
+- Checked for history.jsonl rewrites from load_history() results: none (the
+  file is append-only). Found and fixed a neighbour instead: Clear history
+  left the saver's pending lines, so the next flush wrote cleared entries
+  back - ripper.library.forget_history() now kills them with the file, with a
+  test.
+- Release prep for 1.4.4: VERSION bumps, all three bats re-stamped, README
+  'New in 1.4.4' + History line, test_version_bumped -> 1.4.4.
+- Gates green on 3.14 + 3.12 (986 OK, perf alone 8 OK, pyflakes, kwarg sweep
+  OK (66), GUI smoke all good). Next: commit, tag v1.4.4, make_release from
+  the tag, VT scan, rehearsal from a real 1.4.3 install (checks a-i, py leg),
+  then stop for the owner's go.
+
 2026-12-21
 - v1.4.3 shipped: tag v1.4.3 @ 19d082f, full GitHub release (not a
   pre-release), RoyalRipper-v1.4.3.zip SHA256 70ab7299...c368,

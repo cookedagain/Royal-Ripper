@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 title Royal Ripper updater
-rem RoyalRipper-bat-version: 1.4.3
+rem RoyalRipper-bat-version: 1.4.4
 rem Run this after unzipping a new Royal Ripper over this folder (say Yes to replacing files).
 rem It keeps your settings, archive, watch list, history, logs and site engines, then:
 rem  - tidies away the old TasRip and MediaRipper files (Royal Ripper's old names)

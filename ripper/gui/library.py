@@ -8,7 +8,7 @@ from royalripper import refresh_banked_keys
 from tkinter import ttk, messagebox, filedialog
 
 from ripper.checkup import show_in_folder
-from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, in_archive, leave_badge, leave_text,
+from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, forget_history, in_archive, leave_badge, leave_text,
                             save_watch, save_watch_async, service_label, stamp_age, watch_next_text, write_stamp)
 from ripper.net import tls_args
 from ripper.nz import (air_due, expect_air_note, hold_future_episodes,
@@ -98,6 +98,8 @@ class LibraryMixin:
     def _clear_history(self):
         if messagebox.askyesno(APP_NAME, "Clear the download history? (The files themselves aren't touched.)"):
             self.history = []
+            forget_history()  # the pending lines die with the file - otherwise the
+            # saver's next flush would write the cleared entries straight back
             try:
                 os.remove(HISTORY_FILE)
             except OSError:
