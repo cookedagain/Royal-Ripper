@@ -2099,6 +2099,15 @@ def write_srt_sidecars(path, log=lambda t: None):
             log("Wrote %s" % os.path.basename(target))
         else:
             detail = (r.stderr or "").strip().splitlines()
-            log("Couldn't write %s%s" % (os.path.basename(target),
-                                         ": " + detail[-1] if detail else " - ffmpeg wrote nothing"))
+            msg = "Couldn't write %s%s" % (os.path.basename(target),
+                                           ": " + detail[-1] if detail else " - ffmpeg wrote nothing")
+            if os.path.isfile(target):
+                # ffmpeg can leave the 0-byte target behind; an empty .srt on disk looks
+                # like a real subtitle to the user (BanjoJ, 1.4.2) - don't leave it.
+                try:
+                    os.remove(target)
+                    msg += "; removed the empty file"
+                except OSError:
+                    pass
+            log(msg)
     return written

@@ -249,6 +249,70 @@ class SidecarSrtTests(unittest.TestCase):
                                            (ripper.jobs.srt_sidecar_target(p, "eng"),
                                             os.path.splitext(p)[0] + ".en.2.srt")))
 
+class SidecarZeroByteTests(unittest.TestCase):
+    """A 0-byte .srt left by ffmpeg must not stay on disk (BanjoJ, 1.4.2: six empty
+    sidecars). write_srt_sidecars logged 'ffmpeg wrote nothing' but kept the empty file."""
+
+    STREAMS = [{"codec_type": "subtitle", "tags": {"language": "eng"}}]
+
+    def _run(self, tmp, rc, stderr, bytes_out, create=True):
+        p = os.path.join(tmp, "Show S01E01.mp4")
+        with open(p, "wb") as f:
+            f.write(b"fake video")
+        log = []
+
+        def fake_run(cmd, **kw):
+            target = cmd[-1]
+            if bytes_out:
+                with open(target, "wb") as f:
+                    f.write(b"1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+            elif create:
+                open(target, "wb").close()  # ffmpeg left a 0-byte file
+            return SimpleNamespace(returncode=rc, stderr=stderr, stdout="")
+
+        with mock.patch.object(ripper.jobs, "tool_path",
+                               lambda name: "ffmpeg.exe" if name == "ffmpeg" else None), \
+             mock.patch.object(ripper.jobs, "probe_media", lambda _p: {"streams": self.STREAMS}), \
+             mock.patch.object(ripper.jobs.subprocess, "run", fake_run):
+            n = ripper.jobs.write_srt_sidecars(p, log.append)
+        return p, n, log
+
+    def test_zero_byte_sidecar_is_removed_and_logged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p, n, log = self._run(tmp, 0, "", bytes_out=False)
+            target = ripper.jobs.srt_sidecar_target(p, "eng")
+            self.assertEqual(n, 0)
+            self.assertFalse(os.path.exists(target), "the 0-byte sidecar was left on disk")
+            self.assertEqual(len(log), 1)
+            self.assertIn("Couldn't write Show S01E01.en.srt", log[0])
+            self.assertIn("removed the empty file", log[0])
+
+    def test_zero_byte_with_ffmpeg_error_keeps_the_detail_and_removes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p, n, log = self._run(tmp, 1, "Subtitle codec not supported\n", bytes_out=False)
+            target = ripper.jobs.srt_sidecar_target(p, "eng")
+            self.assertEqual(n, 0)
+            self.assertFalse(os.path.exists(target))
+            self.assertIn("Subtitle codec not supported", log[0])
+            self.assertIn("removed the empty file", log[0])
+
+    def test_no_file_at_all_is_not_reported_as_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p, n, log = self._run(tmp, 1, "Invalid data found\n", bytes_out=False, create=False)
+            target = ripper.jobs.srt_sidecar_target(p, "eng")
+            self.assertEqual(n, 0)
+            self.assertFalse(os.path.exists(target))
+            self.assertEqual(log, ["Couldn't write Show S01E01.en.srt: Invalid data found"])
+
+    def test_non_empty_file_is_kept_even_when_ffmpeg_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p, n, log = self._run(tmp, 1, "some warning\n", bytes_out=True)
+            target = ripper.jobs.srt_sidecar_target(p, "eng")
+            self.assertEqual(n, 1)
+            self.assertTrue(os.path.isfile(target))
+            self.assertGreater(os.path.getsize(target), 0)
+            self.assertEqual(log, ["Wrote Show S01E01.en.srt"])
+
 class AlreadyDownloadedSidecarsTests(unittest.TestCase):
     """A queued item whose file is already on disk (or in the archive) used to return Done
     with no infos, so the finish-up stage had nothing to work from - re-queueing a download

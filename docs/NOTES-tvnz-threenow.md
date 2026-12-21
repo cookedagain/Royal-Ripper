@@ -4452,3 +4452,13 @@ RoyalRipper.bat.
 - Out of scope, parked: phase-5 watchdog joins suite_perf, real-network soak, drag-and-drop,
   History CSV export, auto-retry failed rows, reproducible zips (.gitattributes +
   SOURCE_DATE_EPOCH).
+
+## 1.4.3 Phase 1 - zero-byte sidecar hygiene, fixed (2026-12-21)
+
+- Report: BanjoJ 0-byte .srt files (S07E07, 1.4.2). write_srt_sidecars logged ffmpeg wrote
+  nothing but left the empty file. Test-first: SidecarZeroByteTests (4, fakes only): 2 failed
+  on the bug, 2 pinned existing behaviour. Fix in ripper/jobs.py write_srt_sidecars: in the
+  else branch, if the target exists (necessarily 0 bytes), os.remove best-effort and append
+  "removed the empty file" to the log line; non-empty files untouched; nothing-created case
+  unchanged. 910 tests OK on 3.14.6 (253.3 s) and 3.12.10 (252.2 s), 28 skipped; pyflakes
+  clean; kwarg sweep OK (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q1-1.
