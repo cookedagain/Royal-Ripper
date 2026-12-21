@@ -36,7 +36,7 @@ no changes to R1 protected code.
   kept, message unchanged.
 - The mux path already skips blank tracks (jobs.pick_subs srt_cues check, L333) - untouched.
 
-## Phase 2 - "The site's best today" note
+## Phase 2 - "The site's best today" note - DONE 98e835d97
 - Report: three users asking "why only 720p on SBS?" (Dec 19-20). SBS's own cap; the app
   never said so.
 - Today: ripper/gui/queue.py L2466-2470 already logs "Got 720p" and, when the finished height
