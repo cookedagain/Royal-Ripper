@@ -5069,3 +5069,40 @@ RoyalRipper.bat.
   (royalripper.py, tests/test_royalripper.py, every tests/suite_*.py), kwarg sweep OK (66),
   GUI smoke "all good", protected block + working-folder guard green inside the full suite.
   The 3.12 leg is owed by the other device (WORKLOG carries the handover note).
+
+## 1.4.4 all-around bug test (2026-12-21, owner ask: "bug test 1.4.4 all around")
+
+- Leg A - the shipped artifact, re-verified from scratch: logs/rel144/RoyalRipper-v1.4.4.zip
+  sha256 c5ad0939...649a == the local SHA256SUMS.txt == the GitHub release asset's own
+  "digest" field (350384 bytes); the latest release is v1.4.4 (full, not a pre-release),
+  all three assets present, release notes are the README's "New in 1.4.4". Zip contents
+  re-checked by opening the archive: 51 members, VERSION 1.4.4 in royalripper.py AND
+  ripper/paths.py, both launcher bats stamped 1.4.4 no-BOM, inner README has "New in
+  1.4.4", zero test entries; RoyalRipper-AV-fix.bat correctly NOT inside the zip (it ships
+  beside it as its own release asset - the first check script wrongly assumed otherwise).
+- Leg C - a real download end to end through the real app's pipeline (the exact flow
+  Martin's report died in): Mastermind Australia S08E83, the very episode from his failure
+  log (sbs.com.au/ondemand/video/2505957443862), via a headless driver
+  (logs/rel144/bugtest/driver.py) that constructs the real App with the window withdrawn,
+  dialogs recorded, and a per-item save folder (Y:\bugtest-144) so settings.json is never
+  written. This tree runs 1.4.4 + the 1.4.5 Phase 1 rename fix, so the final rename that
+  killed Martin's run ran under the new code. Result: Done; "Getting 1920x1080" (SBS's
+  true 1080p, same as Martin's); muxed, renamed and published cleanly - 562 MB mp4 + .srt
+  sidecar + thumbnail; no .mrtmp temp anywhere; the work dir tidied; no FAILED/ERROR lines;
+  history gained exactly one entry (10 -> 11); settings.json byte-identical after; no
+  dialog popped; ffprobe on the finished file: h264 1920x1080 + aac + mov_text subs,
+  1558.9 s (25:59), zero probe errors. Full run log: logs/rel144/bugtest/run-log.txt.
+- Two of the driver's own checks FAILED and were reclassified as driver bugs, not app
+  bugs: the .nfo and decode-verify steps are settings-gated (live settings: nfo Off,
+  decodeverify False) - skipping them is the correct behaviour; the driver now reads the
+  flags from app.opts() and asserts the settings-aware expectation.
+- Observation to watch (not a bug): [SBS+sbsfix2026] "Unable to get refresh token" - the
+  cached session carried the whole download anyway (the plugin's fallback path); if a
+  session ever fully expires, the app's stale-session heal (1.4.3 Phase 3) is the next
+  line of defence.
+- Gates had already run green this session on 3.14 (full suite 992 OK/28 skips incl. the
+  six 1.4.5 Phase 1 tests, perf alone 8 OK, pyflakes clean, kwarg sweep OK (66), GUI smoke
+  all good). The 3.12 leg remains owed by the other device (no Python 3.12 on this
+  machine). Verdict: 1.4.4 passes everything this machine can throw at it. Next per
+  docs/PLAN-1.4.5.md: Phase 2 (Martin's CBC tail-resume idea, R&D against a fixture work
+  dir).

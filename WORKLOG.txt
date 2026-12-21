@@ -10,6 +10,21 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-21 (1.4.4 all-around bug test)
+- Shipped zip re-verified from scratch: local sha256 == SHA256SUMS.txt == the GitHub
+  release asset's digest; zip contents correct (51 members, VERSION 1.4.4 both files,
+  bats stamped, no tests, AV-fix bat correctly beside the zip not inside it).
+- Real SBS download end to end through the real app (headless driver, window withdrawn,
+  per-item save folder): Martin's exact episode (Mastermind Australia S08E83) - Done,
+  562 MB true 1080p, sidecars written, no temps, work dir tidied, clean log, history +1,
+  settings untouched, ffprobe clean (h264 1080p + aac + subs, 25:59). Driver + run log
+  in logs/rel144/bugtest/. Two driver-expectation FAILs were settings-gated features
+  (nfo Off, decodeverify off) - driver now settings-aware.
+- Watch: [SBS+sbsfix2026] "Unable to get refresh token" - cached session carried it;
+  the 1.4.3 stale-session heal is the next line of defence. Not a bug.
+- Verdict: 1.4.4 passes everything this machine can throw at it. 3.12 gate leg still
+  owed by the other device. Next: PLAN-1.4.5 Phase 2 (CBC tail-resume R&D).
+
 2026-12-21 (1.4.5 started: the SBS bugs)
 - Martin's SBS report: the final .mrtmp -> finished rename died with [WinError 5]
   Access is denied after a fully successful download + mux on a USB drive, shown as
