@@ -286,6 +286,15 @@ def stream_heights(info):
                    and f.get("vcodec") != "none"}, reverse=True)
 
 
+def quality_cap_note(heights, cap):
+    """One plain sentence when the site's best is under what the user asked for, else ''.
+    heights is best-first (stream_heights); cap is the requested height, or None for "Best"."""
+    if heights and cap and heights[0] < cap:
+        return ("The site's best today is %dp - you asked for %dp and the site doesn't offer it; "
+                "kept the best available." % (heights[0], cap))
+    return ""
+
+
 def video_height(path):
     probe = tool_path("ffprobe")
     if not probe:

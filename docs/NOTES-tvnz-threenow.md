@@ -4462,3 +4462,14 @@ RoyalRipper.bat.
   "removed the empty file" to the log line; non-empty files untouched; nothing-created case
   unchanged. 910 tests OK on 3.14.6 (253.3 s) and 3.12.10 (252.2 s), 28 skipped; pyflakes
   clean; kwarg sweep OK (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q1-1.
+
+## 1.4.3 Phase 2 - "the site's best today" note, fixed (2026-12-21)
+
+- Report: Discord Dec 19-20 "why only 720p on SBS?" (three users). The probes showed SBS's cap
+  is sitewide; the app already logged Picture sizes on offer / Got Np but never the plain
+  reason when the request was above the site's best. Test-first: QualityCapNoteTests (3) failed
+  with AttributeError; fix: jobs.quality_cap_note(heights, cap) returns the sentence when
+  heights[0] < cap (silent for Best/unknown/offers-enough), logged right after "Got Np" in
+  ripper/gui/queue.py _recipe_run (imported through the jobs import line). 913 tests OK on
+  3.14.6 (252.9 s) and 3.12.10 (253.3 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI
+  smoke all good. Findings: docs/QOL-1.4.3.md Q2-1.

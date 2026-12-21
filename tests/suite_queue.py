@@ -313,6 +313,25 @@ class SidecarZeroByteTests(unittest.TestCase):
             self.assertGreater(os.path.getsize(target), 0)
             self.assertEqual(log, ["Wrote Show S01E01.en.srt"])
 
+class QualityCapNoteTests(unittest.TestCase):
+    """When the site's best is under what the user asked for, say so in plain words
+    (Discord, Dec 19-20: "why only 720p on SBS?")."""
+
+    def test_best_under_requested_gets_one_plain_sentence(self):
+        self.assertEqual(
+            ripper.jobs.quality_cap_note([720, 576, 432], 1080),
+            "The site's best today is 720p - you asked for 1080p and the site doesn't offer it; "
+            "kept the best available.")
+
+    def test_offers_what_was_asked_for_is_silent(self):
+        self.assertEqual(ripper.jobs.quality_cap_note([1080, 720], 1080), "")
+        self.assertEqual(ripper.jobs.quality_cap_note([2160, 1080, 720], 1080), "")
+
+    def test_best_setting_or_unknown_heights_is_silent(self):
+        self.assertEqual(ripper.jobs.quality_cap_note([720], None), "")
+        self.assertEqual(ripper.jobs.quality_cap_note([], 1080), "")
+        self.assertEqual(ripper.jobs.quality_cap_note(None, 1080), "")
+
 class AlreadyDownloadedSidecarsTests(unittest.TestCase):
     """A queued item whose file is already on disk (or in the archive) used to return Done
     with no infos, so the finish-up stage had nothing to work from - re-queueing a download

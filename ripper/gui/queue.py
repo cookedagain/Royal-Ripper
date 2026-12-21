@@ -29,7 +29,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, build_args, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, ohash_from_streamhash, parse_progress, pick_subs, probe_size, quality_cap_note, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -2468,6 +2468,9 @@ class QueueMixin:
                 want = min(st.heights[0], cap) if st.heights and cap else (st.heights[0] if st.heights else 0)
                 if got:
                     self.log("Got %dp%s" % (got, " (best on offer: %dp)" % st.heights[0] if st.heights and st.heights[0] != got else ""))
+                note = quality_cap_note(st.heights, cap)
+                if note:
+                    self.log(note)
                 if label == "N_m3u8DL-RE" and got and want and got < want and len(tries) > 1:
                     self.log("N_m3u8DL-RE picked a smaller picture than the site offers - trying yt-dlp instead.")
                     keep = st.media[0] + ".small"
