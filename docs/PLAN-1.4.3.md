@@ -167,7 +167,7 @@ no changes to R1 protected code.
   "HTTP Error 401": "The site wants you signed in, or your sign-in ran out - sign in again,
   then Retry".
 
-## Phase 5e - UI-thread fsync
+## Phase 5e - UI-thread fsync - DONE 747d132c0
 - Heading-sort saves and the per-episode _watch_leaving save (gui/library.py L235) fsync on
   the Tk thread and can stall the window on a slow disk. Fix: route both through the
   debounced Saver off the Tk thread.
