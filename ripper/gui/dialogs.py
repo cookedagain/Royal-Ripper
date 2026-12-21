@@ -753,7 +753,7 @@ class DialogsMixin:
         ttk.Checkbutton(t, text="Check for a newer yt-dlp once a day", variable=self.v["autoupdate"]).pack(anchor="w", **pad)
         ttk.Checkbutton(t, text="Keep the other tools up to date too (checked weekly, ffmpeg monthly; old version "
                                "kept until the new one works)", variable=self.v["tools_autoupdate"]).pack(anchor="w", padx=10, pady=1)
-        ttk.Checkbutton(t, text="Build MKV files with mkvmerge, like the Rip Pack (ffmpeg if it isn't installed)",
+        ttk.Checkbutton(t, text="Build MKV files with mkvmerge, like TasRip (ffmpeg if it isn't installed)",
                         variable=self.v["use_mkvmerge"]).pack(anchor="w", padx=10, pady=1)
         tv = ttk.Treeview(t, columns=("tool", "state"), show="headings", height=10, selectmode="browse")
         tv.heading("tool", text="Helper tool")

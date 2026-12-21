@@ -79,7 +79,7 @@ ENGINE_DIR = os.path.join(BIN_DIR, "engines")
 ENGINES_FILE = os.path.join(BASE_DIR, "engines.json")
 # Suggested site for a custom build, from a word in its file name.
 ENGINE_HINTS = (("9now", "9now.com.au"), ("iview", "abc.net.au"), ("abc", "abc.net.au"),
-                ("modified", "10.com.au"),  # the Rip Pack's yt-dlp-modified.exe was its 10 Play build
+                ("modified", "10.com.au"),  # TasRip's yt-dlp-modified.exe was its 10 Play build
                 ("7plus", "7plus.com.au"), ("10play", "10.com.au"), ("tenplay", "10.com.au"),
                 ("sbs", "sbs.com.au"), ("tubi", "tubitv.com"))
 FRAGMENTS = ["1", "4", "8", "16", "32"]

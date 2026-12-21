@@ -934,3 +934,72 @@ class RollbackDialogTests(unittest.TestCase):
         self.assertIn("settings.json.pre-rollback", src)
         self.assertIn("offer the newer one again", src)
 
+
+class PredecessorNameTests(unittest.TestCase):
+    """Phase 5a: the blunt find/replace that renamed TasRip to 'the Rip Pack'
+    inside code broke old-install migration and TasRip release asset matching."""
+
+    CODE_FILES = ("ripper/jobs.py", "ripper/sites.py", "ripper/tools.py", "ripper/paths.py",
+                  "ripper/update.py", "ripper/gui/dialogs.py", "ripper/gui/queue.py",
+                  "royalripper.py")
+
+    def test_old_names_are_the_real_predecessors(self):
+        self.assertEqual(ripper.update.OLD_NAMES, ("TasRip", "MediaRipper"))
+
+    def test_asset_matches_royalripper_and_tasrip_but_not_the_broken_name(self):
+        pat = ripper.update.APP_ASSET
+        self.assertTrue(re.match(pat, "TasRip-v1.3.0.zip", re.I))
+        self.assertTrue(re.match(pat, "RoyalRipper-v1.4.2.zip", re.I))
+        self.assertIsNone(re.match(pat, "the Rip Pack-v1.3.zip", re.I))
+        self.assertIsNone(re.match(pat, "RoyalRipper-v1.4.2.zip.exe", re.I))
+
+    def _tmp_root(self):
+        tmp = tempfile.mkdtemp(prefix="rr-5a-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        base = os.path.join(tmp, "Royal-Ripper")
+        os.makedirs(base)
+        for attr, val in (("BASE_DIR", base),
+                          ("SETTINGS_FILE", os.path.join(base, "settings.json")),
+                          ("BIN_DIR", os.path.join(base, "bin"))):
+            p = mock.patch.object(ripper.update, attr, val)
+            p.start()
+            self.addCleanup(p.stop)
+        return tmp, base
+
+    def test_migrate_finds_a_sibling_tasrip_folder(self):
+        tmp, base = self._tmp_root()
+        old = os.path.join(tmp, "TasRip 1.3.0")
+        os.makedirs(old)
+        with open(os.path.join(old, "settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"template": "Show / Season folders"}, f)
+        with open(os.path.join(old, "archive.txt"), "w", encoding="utf-8") as f:
+            f.write("abc\n")
+        notes = []
+        copied = ripper.update.migrate_old_install(notes.append)
+        self.assertIn("settings.json", copied)
+        self.assertIn("archive.txt", copied)
+        with open(os.path.join(base, "settings.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["template"], "Show / Season folders")
+        self.assertTrue(any("TasRip" in n for n in notes), notes)
+
+    def test_a_folder_with_the_broken_name_is_not_an_old_install(self):
+        tmp, base = self._tmp_root()
+        old = os.path.join(tmp, "the Rip Pack 1.3.0")
+        os.makedirs(old)
+        with open(os.path.join(old, "settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"template": "Title"}, f)
+        self.assertEqual(ripper.update.migrate_old_install(lambda t: None), [])
+        self.assertFalse(os.path.exists(os.path.join(base, "settings.json")))
+
+    def test_the_real_name_is_back_in_code_docstrings_and_comments(self):
+        hits = []
+        for rel in self.CODE_FILES:
+            with open(os.path.join(BASE, rel), encoding="utf-8") as f:
+                text = f.read()
+            if "the Rip Pack" in text:
+                hits.append(rel)
+        self.assertEqual(hits, [])
+        for rel in self.CODE_FILES:
+            with open(os.path.join(BASE, rel), encoding="utf-8") as f:
+                self.assertNotIn("the the ", f.read(), rel)
+

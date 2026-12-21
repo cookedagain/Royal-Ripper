@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Royal Ripper (formerly the Rip Pack, and before that MediaRipper) - a Windows GUI for yt-dlp, successor to the Rip Pack.
+"""Royal Ripper (formerly TasRip, and before that MediaRipper) - a Windows GUI for yt-dlp, successor to TasRip.
 
 Everything lives next to this file (or the built app):
     bin/            yt-dlp, ffmpeg, ffprobe, aria2c, N_m3u8DL-RE (fetched on demand)

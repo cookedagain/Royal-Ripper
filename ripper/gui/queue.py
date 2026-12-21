@@ -2539,7 +2539,7 @@ class QueueMixin:
         if st.o["subs"]:
             st.status("Getting subs", pct="")
             # From the episode page first; 7plus (and sometimes others) keep captions inside the
-            # stream instead, which is where the Rip Pack fetched them from.
+            # stream instead, which is where TasRip fetched them from.
             fetched = None
             if st.prot and st.prot.get("text_tracks") and tool_path("ffmpeg"):
                 fetched = fetch_text_tracks(st.prot["text_tracks"], st.work, tool_path("ffmpeg"),

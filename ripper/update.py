@@ -64,7 +64,7 @@ def import_setup(src):
 # ------------------------------------------------------------ 1.0.8: Royal Ripper updates and bug reports on GitHub
 APP_REPO = "cookedagain/Royal-Ripper"
 APP_REPO_URL = "https://github.com/" + APP_REPO
-APP_ASSET = r"^(RoyalRipper|the Rip Pack)-v[\d.]+\.zip$"  # the zip attached to each release
+APP_ASSET = r"^(RoyalRipper|TasRip)-v[\d.]+\.zip$"  # the zip attached to each release
 LAST_APP_CHECK_FILE = os.path.join(BIN_DIR, ".last-app-check")
 APP_UPDATE_DIR = os.path.join(BIN_DIR, ".app-update")
 PENDING_UPDATE_FILE = os.path.join(BIN_DIR, ".update-pending.json")
@@ -399,11 +399,11 @@ def finish_pending_update(log=print):
 
 
 # ------------------------------------------------------------ app updates and migration
-OLD_NAMES = ("the Rip Pack", "MediaRipper")
+OLD_NAMES = ("TasRip", "MediaRipper")
 
 
 def migrate_old_install(log=print):
-    """First start: copy settings, archive, engines and tools from an old the Rip Pack or MediaRipper folder
+    """First start: copy settings, archive, engines and tools from an old TasRip or MediaRipper folder
     next to this one, so nothing has to be set up or downloaded again. -> list of what was copied"""
     if os.path.isfile(SETTINGS_FILE):
         return []

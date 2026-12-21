@@ -20,7 +20,7 @@ from ripper.paths import BASE_DIR, IS_MAC, IS_WIN, SIGNIN_BROWSER_CHOICES, _load
 from ripper.net import canonical_site, fetch_text, open_site, url_host, host_matches
 
 # ------------------------------------------------------------- site recipes
-# Ported from the Rip Pack scripts. A recipe site is downloaded as: read the page with
+# Ported from the TasRip scripts. A recipe site is downloaded as: read the page with
 # yt-dlp, try a higher-quality stream address first (falling back to the standard one), fetch
 # subtitles separately, then mux everything into one file with tidy track languages/flags.
 RECIPES = {
@@ -32,7 +32,7 @@ RECIPES = {
     "tvnz.co.nz": {"name": "TVNZ+", "nm3u8": True},      # New Zealand; bring your own NZ connection
     "threenow.co.nz": {"name": "ThreeNow", "nm3u8": True},  # New Zealand; plays from anywhere
 }
-WORK_DIR = ".tasrip-work"  # kept from the the Rip Pack days so unfinished downloads still resume
+WORK_DIR = ".tasrip-work"  # kept from the TasRip days so unfinished downloads still resume
 
 class RecipeFallback(Exception):
     """The recipe couldn't run for this URL; download it the normal way instead."""

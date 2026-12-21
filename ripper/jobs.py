@@ -111,7 +111,7 @@ def build_args(ytdlp, url, o, login=None):
     return a + ["--", url]
 
 
-AUDIO_WORK = ".tasrip-audio-tmp"  # kept from the the Rip Pack days so unfinished downloads still resume
+AUDIO_WORK = ".tasrip-audio-tmp"  # kept from the TasRip days so unfinished downloads still resume
 # What each finished download reports back (its final path, and the details the folder layout needs).
 SAVED_FIELDS = ("%(.{filepath,id,title,series,season_number,episode_number,episode,release_year,"
                 "release_date,upload_date,playlist_title,uploader,channel,description,duration,extractor_key,"
@@ -489,7 +489,7 @@ def _audio_langs(path):
 
 
 def mux_pack(ffmpeg, media, subs, out, meta, on_start=None):
-    """Mux like the Rip Pack: video + audio (each track keeping its own language,
+    """Mux like TasRip: video + audio (each track keeping its own language,
     English where the source doesn't say), subtitles tagged and titled, forced
     subtitles flagged forced, none switched on by default. Streams are copied, never re-encoded.
     media[0] is the main file; any further media files are extra audio tracks."""
@@ -1362,7 +1362,7 @@ def mux_mkvmerge(mkvmerge, media, subs, out, meta, on_start=None):
 
 def convert_subs_subtitleedit(folder, log=lambda t: None):
     """Convert subtitle files ffmpeg/yt-dlp couldn't (DFXP/TTML/odd WebVTT) to SRT with SubtitleEdit,
-    the way the Rip Pack did. Only touches subs.* files that have no .srt yet. -> files made"""
+    the way TasRip did. Only touches subs.* files that have no .srt yet. -> files made"""
     se = tool_path("SubtitleEdit")
     if not se:
         return []

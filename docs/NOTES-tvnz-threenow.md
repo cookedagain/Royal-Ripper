@@ -4550,3 +4550,20 @@ RoyalRipper.bat.
   removes_old_ones, which passed standalone), skipped=28; pyflakes clean; kwarg sweep OK
   (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5-1. README/release notes for
   the rollback are Phase 6.
+
+## 1.4.3 Phase 5a - predecessor names restored (2026-12-21)
+
+- Test-first: PredecessorNameTests (5) in tests/suite_updates.py: fake sibling
+  "TasRip 1.3.0" folder -> migrate_old_install copies settings.json/archive.txt into
+  the new folder (and a "the Rip Pack 1.3.0" folder is not an old install), APP_ASSET
+  matches TasRip-v1.3.0.zip and RoyalRipper-v1.4.2.zip but not the Rip Pack-v1.3.zip,
+  OLD_NAMES exact tuple, and no "the Rip Pack" / "the the " left in the listed code
+  files. All 5 red, then green.
+- ripper/update.py: OLD_NAMES = ("TasRip", "MediaRipper"); APP_ASSET =
+  r"^(RoyalRipper|TasRip)-v[\d.]+\.zip$"; migrate_old_install docstring says TasRip.
+  Comments/docstrings/labels restored to TasRip in ripper/jobs.py (3), ripper/sites.py
+  (2), ripper/tools.py (2), ripper/paths.py (1), ripper/gui/dialogs.py (mkvmerge label),
+  ripper/gui/queue.py (1), royalripper.py docstring; duplicated "the the" fixed in
+  jobs.py and sites.py. README/NOTES history left as-is.
+- Gates: 951 tests OK on 3.14.6 (253.9 s) and 3.12.10 (253.6 s), skipped=28; pyflakes
+  clean; kwarg sweep OK (66); GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5a-1.

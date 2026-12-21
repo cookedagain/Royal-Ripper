@@ -31,7 +31,7 @@ from ripper.net import fetch, fetch_text, host_matches, url_host
 def tool_path(name):
     """Prefer the copy in bin/, fall back to the system PATH (brew/apt installs). None if missing."""
     local = os.path.join(BIN_DIR, name + EXE)
-    if name == "SubtitleEdit":  # bin\SubEdit, the same place the Rip Pack kept it
+    if name == "SubtitleEdit":  # bin\SubEdit, the same place TasRip kept it
         found = glob.glob(os.path.join(BIN_DIR, "SubEdit", "SubtitleEdit" + EXE)) + \
             glob.glob(os.path.join(BIN_DIR, "SubEdit", "**", "SubtitleEdit" + EXE), recursive=True)
         found = [f for f in found if not os.path.basename(f).startswith(".")]
@@ -256,7 +256,7 @@ def auto_assign_engines(log=lambda t: None):
             save_engines(engines)
         except OSError:
             pass
-# ------------------------------------------------------------ the Rip Pack's other tools
+# ------------------------------------------------------------ TasRip's other tools
 # mkvmerge (MKVToolNix) and SubtitleEdit, laid out the way the pack's Extractors folder
 # was (mkvmerge.exe in bin, SubtitleEdit in bin\SubEdit), plus 7zr to unpack MKVToolNix.
 def _need_windows(name):
