@@ -156,7 +156,7 @@ no changes to R1 protected code.
   re-entry in the same thread returns [] without touching the network; the once-per-session
   log line appears once; setting off -> not installed.
 
-## Phase 5d - Silent save failures
+## Phase 5d - Silent save failures - DONE 607b343b3
 - Today save_settings (gui/window.py L1158), save_watch (ripper/library.py L633) and the
   Saver (ripper/saver.py) can fail (disk full, drive gone) with nothing said to the user.
   Fix: report a failure once per session as a plain status/log line, and retry on the next
