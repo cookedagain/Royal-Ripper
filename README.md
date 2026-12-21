@@ -15,11 +15,12 @@ Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - t
 
 ## Version history
 
-Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.2](#new-in-142). The [History](#history) list at the bottom of this page sums each version up in one line.
+Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.3](#new-in-143). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
 [Quick start](#quick-start) ·
 [Version history](#version-history) ·
+[New in 1.4.3](#new-in-143) ·
 [New in 1.4.2](#new-in-142) ·
 [New in 1.4.1](#new-in-141) ·
 [New in 1.4.0](#new-in-140) ·
@@ -56,6 +57,66 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [Test channels](#test-channels) ·
 [Problems](#problems) ·
 [History](#history)
+
+## New in 1.4.3
+
+The "explain itself" update: when something goes wrong the app now says why, and when an
+update misbehaves you can go back to the version that worked.
+
+- **Roll back to an earlier version.** Tools > "Install a different version ..." lists the
+  stable releases from 1.4.0 up (newest first; the version you're running is marked "this
+  one", and releases older than 1.4.0 are greyed as "too old to roll back to"). Pick one
+  and the usual update takes over: the release zip is checked against its SHA-256 sums,
+  staged, and swapped in when the app closes. Your settings, queue, history and downloads
+  are untouched, and `settings.json` is backed up to `settings.json.pre-rollback` first.
+  Settings from a newer version are kept as-is by the older version (its unknown keys stay
+  in the file); when you later update forward again, any keys the older version dropped or
+  reset are restored from that backup, and the backup is renamed
+  `settings.json.restored`. The app won't reinstall the version already running, won't
+  roll back while a download or recording is running, and the launcher's
+  interrupted-update rescue now leaves a roll-back alone instead of copying a leftover
+  newer staging over it.
+
+- **A failed save tells you once.** If saving your settings, watch list, queue, history or
+  log fails (disk full, drive gone), the log says so in one plain line - "Couldn't save
+  <what>: <error> - it will try again on the next change." - and the next change retries.
+  You never get a stream of repeats, and a later success doesn't re-arm the note.
+
+- **"Why only 720p?" is answered.** When the site's best is below the quality you asked
+  for, the row log now says so: "The site's best today is 720p - you asked for 1080p and
+  the site doesn't offer it; kept the best available."
+
+- **A 401 says what to do.** "HTTP Error 401" now reads "The site wants you signed in, or
+  your sign-in ran out - sign in again, then Retry" instead of a generic failure.
+
+- **A stale site session heals itself once.** When a download fails the way an expired
+  cached site session does (an HTTP 401 from the site's saved session), the app clears
+  only that site's cached yt-dlp session and tries once more, saying so in one plain line
+  - it never touches your logins, browser profiles or cookies. Wrong passwords and plain
+  403s are left alone.
+
+- **Subtitles explain themselves.** The two subtitle checkboxes now have a grey caption
+  saying exactly what you'll get: embedded, separate .srt files next to the video, both,
+  or none. The same sentence appears as a "Subtitles" line in Tools > "App checkup ...".
+
+- **No more empty .srt files.** When ffmpeg produces a 0-byte subtitle file, the app
+  removes it and says so in the log ("removed the empty file"), so you never find an empty
+  .srt next to a finished download.
+
+- **Blocked DNS, handled quietly.** When a normal lookup fails, the app can ask a public
+  DNS service as a fallback. That fallback now stays safe when several lookups run at
+  once, notes its first use once per session, and has its own Settings switch: "Work
+  around blocked DNS (ask a public DNS service when the normal lookup fails)" (on by
+  default).
+
+- **Cleaner problem reports.** Reports no longer include the free-form "extra" yt-dlp
+  arguments, and passwords or user names given as `-p`, `-u`, `--password` or any
+  `--*password` option are scrubbed from every report text.
+
+- **Smaller fixes.** Heading-sort saves and watch-list leaving-date saves now write in the
+  background (the window no longer waits on the disk); a failed recipe page read keeps
+  its row log, friendly status and watchdog activity; and TasRip-folder migration and
+  `TasRip-vX.zip` update assets match again.
 
 ## New in 1.4.2
 
@@ -1047,6 +1108,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
+- **1.4.3** - the "explain itself" update: roll back to an earlier version (keeping settings from a newer version), a failed save says so once, the 720p cap explained, a 401 says to sign in again, stale site sessions heal once, the subtitles explainer, empty .srt files removed, the blocked-DNS fallback switch, cleaner problem reports, and background saves that don't stall the window.
 - **1.4.2** - the reliability sweep: crash-proof saves, one copy per folder, interrupted updates that finish themselves, UTF-8 everywhere, the hang watchdog, plain network errors, drive-change safety, time limits on every background program, a faster start, and per-site proxy swaps that can't leave a request unproxied.
 - **1.4.1** - the leaving-soon list with Get them now, plain file naming, Tools > Find missing episodes, queue control (move / pause / resume), start the queue later and sleep or shut down when it's done, option presets, keyboard shortcuts, the remembered layout, offers links you've copied, estimated sizes in the queue, watch list details with per-show options, small fixes (Leaves in Pick episodes, Hibernate wording, polite size lookups, restored-row titles) and the first-time setup wizard.
 - **1.4.0** - weather-aware retries that wait out a rough patch, Tools > "Site status ...", requeue an episode you already have and the app compares it against the site's copy ("The site changed this episode"), the audio-description tick, decode-verify, download receipts, the segment-slice crawl for when both downloaders lose to the weather, "Why is it doing this?" on any queue row, the watch list waits for air dates, Tools > "App checkup ...", an opt-in beta update channel, the built-in plugins labelled "Royal Ripper (built in)", and SBS search that finds the show instead of its 24-hour live channel.

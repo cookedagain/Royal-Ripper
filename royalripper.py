@@ -74,7 +74,7 @@ from ripper.jobs import srt_cues, wait_site_calm
 # The literal VERSION line stays in this file: released 1.3.2 installs read it from
 # the zip's royalripper.py with a ^VERSION = " regex, and RoyalRipper.bat findstr's
 # it. ripper/paths.py carries the same value; a test fails if the two ever differ.
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 
 # ---- Protected (Widevine) streams -------------------------------------------------
