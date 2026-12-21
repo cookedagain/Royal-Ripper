@@ -122,8 +122,8 @@ class QueueSaveAsyncTests(SaveSandbox):
 
         _global_patch(self, ripper.paths, "write_atomic", recorder)
         ripper.jobs.save_queue_async([self._row(1)])
-        self.assertTrue(_wait_for(self, lambda: _os.path.exists(ripper.jobs.QUEUE_FILE)),
-                        "the background save never landed")
+        ripper.jobs.flush_queue()  # the worker writes and this returns only once
+        # it has - reading the file below is not a race with the writer any more
         self.assertTrue(threads and all(t != MAIN for t in threads),
                         "the queue save must not run on the Tk thread")
         got = json.loads(_read(ripper.jobs.QUEUE_FILE))

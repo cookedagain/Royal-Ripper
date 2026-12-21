@@ -4993,3 +4993,38 @@ RoyalRipper.bat.
   Run logs copied to logs/rel144/rehearsal/.
 - Not done until the owner says go: push main + the v1.4.4 tag, publish the GitHub
   release with the zip + SHA256SUMS.txt + RoyalRipper-AV-fix.bat.
+
+## 1.4.4 shipped; follow-ups on main (2026-12-21, same day, owner go)
+
+- Owner's go executed: pushed main (d269ffd..30bbcab) and the v1.4.4 tag, published the
+  GitHub release 'Royal Ripper 1.4.4' (full release, not a pre-release) with the three
+  assets - RoyalRipper-v1.4.4.zip (c5ad0939...649a, re-downloaded from the release and
+  hash-verified byte-for-byte), SHA256SUMS.txt, RoyalRipper-AV-fix.bat; release notes
+  are the README's 'New in 1.4.4' section (the 1.4.3 format).
+- History rewrite paths re-checked on main: history.jsonl stays append-only. Its only
+  appender is _write_history_pending (writes exactly its own snapshot, then prunes
+  exactly those lines); the only rewrite is read_saved_text's one-time UTF-8 conversion,
+  which writes the text decoded from the raw bytes it just read - never a load_history()
+  result - and skips silently (OSError pass) if it collides with an in-flight append.
+  Clear history = forget_history() + os.remove; forget_history only ever removes pending
+  entries, so no path can write a line twice. There is no per-entry 'remove from
+  history' feature at all (the Library tab's Remove selected belongs to the watch list).
+  The tests that pin this: tests.suite_state.NonAsciiRoundTripTests.
+  test_a_read_during_the_savers_write_does_not_double_count (read mid-write, the
+  a5dcae6 port) and .test_clear_history_leaves_nothing_for_the_next_flush (clear).
+  One documented boundary found while re-reading (not fixed, no epoch machinery): if
+  Clear lands while a write is in flight AND a new entry is added inside the writer's
+  snapshot-to-prune window, the writer's positional prune (del pending[:len(snapshot)])
+  can drop that new entry - a loss, never a duplicate.
+- suite_saves race fixed: test_the_running_save_lands_off_the_tk_thread waited for
+  queue.json to exist and then read it - under load the reader opened the file while
+  the writer still held it (the one-off PermissionError in the 1.4.4 gates). It now
+  calls ripper.jobs.flush_queue() (the export path's own pattern) and reads after, so
+  the off-Tk-thread assertion is what proves the save ran on the worker.
+- .keys-refresh-day (the engines-key refresher's live day-stamp) added to .gitignore.
+- VirusTotal from now on via API v3 with the VT_API_KEY environment variable
+  (upload, then poll until status == 'completed'); no browser automation, no reCAPTCHA
+  workarounds, no temp branches. Documented with a runnable snippet in
+  docs/RELEASING.md step 4 (quota notes: 4 req/min, 500/day free key). The key was not
+  in the environment yet on this machine - the first API scan will be the next
+  release's zip; the snippet is compile-checked.

@@ -8,6 +8,8 @@ tvnz-device.json*
 logs/
 receipts/
 queue.json*
+# live state: the day-stamp the engines-key refresher leaves in the tree
+.keys-refresh-day
 history.jsonl*
 watchlist.json*
 archive.txt*

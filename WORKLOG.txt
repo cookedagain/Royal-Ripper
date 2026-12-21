@@ -10,6 +10,17 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-21 (1.4.4 published + follow-ups)
+- v1.4.4 pushed (main + tag) and published with zip + SHA256SUMS.txt + AV-fix bat;
+  uploaded zip re-downloaded and hash-verified.
+- History rewrite paths re-confirmed duplicate-proof (append-only; the only rewrite
+  is the one-time UTF-8 conversion from the file's own bytes); pinned by
+  test_a_read_during_the_savers_write_does_not_double_count and
+  test_clear_history_leaves_nothing_for_the_next_flush. One tiny loss-window noted,
+  not fixed.
+- suite_saves queue.json test now flushes the saver (flush_queue) before reading
+  instead of racing it; .keys-refresh-day gitignored; RELEASING.md documents the
+  VT API v3 scan (VT_API_KEY env var, upload + poll).
 2026-12-21 (1.4.4 release)
 - Committed b2ee5a5, tagged v1.4.4, built RoyalRipper-v1.4.4.zip from the tag
   (sha256 c5ad0939...649a, contents verified). VT: 0/64 engines clean, permalink
