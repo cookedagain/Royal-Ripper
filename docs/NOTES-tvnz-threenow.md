@@ -4838,3 +4838,45 @@ RoyalRipper.bat.
   small user-state files, rehearsal harness + evidence); session working
   directory moved there; old tree left untouched. Rehearsal evidence archived
   at logs/rel143/rehearsal/.
+
+## 1.4.3 Q6-2 fix - 5b rescue through a temp helper (2026-12-21)
+
+- Owner go to fix Q6-2 before the tag. RoyalRipper.bat: the rescue no longer
+  robocopies inside the running launcher. :rescue_copy writes
+  %TEMP%\RoyalRipper-rescue-<random>.bat, which sets RR_RESCUE_DONE=1, cd's to
+  the install, runs the same robocopy (all files, RoyalRipper.bat included),
+  calls the freshly copied RoyalRipper.bat with the same arguments, then
+  deletes itself with (goto) 2>nul & del "%~f0". The running launcher starts
+  the helper with: start "" /b cmd /c call "%RR_RESCUE_HELPER%" & exit /b 0
+  (one parsed line: handoff then exit, no lines read after the handoff). Top
+  of the launcher now jumps with goto :finish_staged_update; the stale branch
+  deletes the old leftover and goes back to :launcher. The fresh launcher
+  sees RR_RESCUE_DONE and skips the rescue so it never loops. The 5b
+  version/rollback guard logic is unchanged.
+- Commits: 98dc865 (temp helper handoff) and 19d082f (cmd /c call so the
+  helper runs as a real child and leaves no /K prompt or lingering cmd).
+  New RollbackRescueTests test (helper deletes itself, no console parse
+  errors) + existing rescue/mixed tests pass both Pythons (13 tests each).
+- Rebuilt zip: logs/rel143/RoyalRipper-v1.4.3.zip, 39 files, 348,752 bytes,
+  SHA-256 70ab7299a15dd876fe3f14108f7dec4ae1fc8613bed329e64bfe1e369503c368;
+  SHA256SUMS.txt verified; RoyalRipper.bat in the zip is the fixed helper
+  build (BOM-free, CRLF, marker 1.4.3).
+- Rehearsal on the rebuilt zip: py leg 1.4.2 -> 1.4.3 checks a-i ALL CHECKS
+  PASS (driver a/h; b/d/f/h/i/c/r; recorded start e zero dialogs; repeat
+  Update RoyalRipper.bat g exit 0 changed 0 files; no helper leftovers).
+  Three real-bat rescue legs ALL PASS: rollback staging to 1.4.0 (starts
+  v1.4.0, bat copied, backup intact, modules pruned), rollback staging to
+  1.4.2 (starts v1.4.2, bat copied, pending marker resolved), interrupted
+  1.4.2 -> 1.4.3 copy restarted through the real RoyalRipper.bat (finished
+  line + Ready, 39/39 files match, staging/marker gone). All three consoles
+  empty: no 'is not recognized' or other cmd parse lines; helper bats
+  deleted; no leftover cmd processes. Evidence refreshed at
+  logs/rel143/rehearsal/.
+- VirusTotal re-scan of the rebuilt zip: 0 of 65 security vendors flagged
+  this file. Permalink:
+  https://www.virustotal.com/gui/file/70ab7299a15dd876fe3f14108f7dec4ae1fc8613bed329e64bfe1e369503c368
+  README line 3 updated to this permalink; old zip 04611364... superseded.
+  FINAL 1.4.3 zip SHA-256:
+  70ab7299a15dd876fe3f14108f7dec4ae1fc8613bed329e64bfe1e369503c368
+- QOL Q6-2 marked resolved; Needs owner decision cleared for it. Tag v1.4.3,
+  GitHub release and asset upload still await the owner's explicit go.
