@@ -49,7 +49,7 @@ no changes to R1 protected code.
 - Test first: simulated row with st.heights = [720] and cap 1080 -> log contains the
   sentence; st.heights = [1080] -> no sentence; no heights known -> no sentence.
 
-## Phase 3 - Auto-heal a stale site session
+## Phase 3 - Auto-heal a stale site session - DONE aa19d90ac
 - Finding (2026-12-21 probes): SBS's playback API now hard-requires a session; unsigned
   POSTs 401 even with Origin/Referer. The sbsfix2026 plugin rides a cached session at
   ~/.cache/yt-dlp/sbs/sbs_data.json; a user whose refresh failed mid-outage (Fred121) sees
