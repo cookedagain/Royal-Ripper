@@ -69,6 +69,10 @@ no changes to R1 protected code.
   cache subfolder cleared, the plain line logged, other cache subfolders untouched; fails
   auth-shaped twice -> no third attempt; fails with a non-auth error -> no cache clear, no
   extra retry.
+- Notes (owner, 2026-12-21): keep "invalid username/password" OUT of the auth-shaped set (a
+  wrong password is the user's mistake, not a stale session); 403 alone is NOT auth-shaped;
+  resolve the cache dir the way yt-dlp does (XDG_CACHE_HOME if set, else ~/.cache/yt-dlp);
+  map site -> cache folder from a fixed table, never from the raw host.
 
 ## Phase 4 - The subtitles explainer
 - Report: smartpatrol "no subs unless embed is ticked" - a settings-discovery problem.
@@ -104,6 +108,84 @@ no changes to R1 protected code.
   before staging; same-version row disabled; dialog smoke.
 - README + release notes must explain the rollback in plain words, including that settings
   from a newer version are kept as-is.
+
+## Phase 5a - restore the predecessor names e66b5da's find/replace broke
+- OLD_NAMES back to ("TasRip", "MediaRipper") and APP_ASSET back to
+  r"^(RoyalRipper|TasRip)-v[\d.]+\.zip$" (ripper/update.py L67, L251): the blunt find/replace
+  turned every "TasRip" into "the Rip Pack" inside code, so old-install migration no longer
+  finds a sibling TasRip folder and a TasRip-vX.zip asset never matches.
+- Fix every functional "the Rip Pack" in code: gui/dialogs.py L756 (mkvmerge checkbox text),
+  gui/queue.py L2529 (comment), jobs.py L114/L441/L1262/L1314, paths.py L82, sites.py
+  L23/L35, tools.py L34/L259, update.py L255 docstring, royalripper.py L2 docstring; and the
+  doubled "the the" comments (jobs.py L114, sites.py L35). Public README text and NOTES
+  history stay as they are - only code, docstrings and comments.
+- Test first: fake old install folder named "TasRip ..." in a temp root -> migrate_old_install
+  copies settings into the new folder; APP_ASSET matches "TasRip-v1.3.0.zip" and
+  "RoyalRipper-v1.4.2.zip" but not "the Rip Pack-v1.3.zip"; OLD_NAMES exact tuple.
+
+## Phase 5b - RoyalRipper.bat rescue guard
+- Today RoyalRipper.bat's "finish an update a power cut interrupted" block re-runs robocopy
+  from bin\.app-update\new\RoyalRipper\ whenever that folder exists. After a rollback (Phase
+  5) the older install would be overwritten by the leftover staging of the newer version on
+  the next start - the rollback would undo itself.
+- Fix: re-copy the staging only when its VERSION (the staged royalripper.py VERSION line) is
+  newer than the installed royalripper.py's, or the rollback marker written by the Phase 5
+  install says the staged version is the chosen target; otherwise delete the staging (and
+  its marker) instead of copying it.
+- Test with the real bat: temp install dir + staged newer tree -> copied; staged older tree,
+  no marker -> deleted, install untouched; staged older tree + rollback marker for that
+  version -> copied; staged tree with VERSION unreadable -> left alone (today's behaviour).
+
+## Phase 5c - DoH per-thread recursion guard and a setting
+- Today ripper/net.py doh_resolve (L135-157) uses one global _doh_state["busy"] flag: a
+  lookup made from inside the DoH hook re-enters and gets [], and one thread's lookup makes
+  the other threads get [] too. Fix: per-thread recursion guard (threading.local()) so the
+  hook only skips the thread it re-entered; three threads resolving at once all succeed.
+  Log once per session when the fallback is first used; new setting "Work around blocked
+  DNS" (default on) gates _install_doh_fallback.
+- Test first: 3 threads calling doh_resolve against a fake resolver all get answers;
+  re-entry in the same thread returns [] without touching the network; the once-per-session
+  log line appears once; setting off -> not installed.
+
+## Phase 5d - Silent save failures
+- Today save_settings (gui/window.py L1158), save_watch (ripper/library.py L633) and the
+  Saver (ripper/saver.py) can fail (disk full, drive gone) with nothing said to the user.
+  Fix: report a failure once per session as a plain status/log line, and retry on the next
+  change (no retry storm; a later success re-arms nothing extra, the once flag holds).
+- Test first: fake failing write -> one plain line; second failure same session -> silent;
+  next change succeeds -> saved.
+
+## Phase 5e - UI-thread fsync
+- Heading-sort saves and the per-episode _watch_leaving save (gui/library.py L235) fsync on
+  the Tk thread and can stall the window on a slow disk. Fix: route both through the
+  debounced Saver off the Tk thread.
+- Test (UiWatch): slow fake disk -> the Tk thread is not blocked while the save lands; the
+  Saver keeps last-write-wins ordering.
+
+## Phase 5f - _capture / run_capture pump threads inherit the calling row's state
+- Today the pump threads in _capture (gui/queue.py L1978) and run_capture (ripper/jobs.py
+  L484) don't carry the thread-local row state (row, item_lines, item_log, cert_failed), so
+  a failed recipe page read loses its friendly status, misses the row's "Why?" log and does
+  not count as watchdog activity. Fix: copy the calling row's thread-local state into the
+  pump threads.
+- Test first: simulated recipe page read failing with an error -> the row's log gets the
+  friendly line and the watchdog sees activity.
+
+## Phase 5g - Problem reports and .gitignore
+- checkup.py L358: drop "extra" from the system.txt settings block; scrub -p, -u and any
+  --*password option together with its value from anything a report includes.
+- .gitignore: add logins.dat*, plugins_cache.json*, .running, *.new, *.broken.
+- Test first: report text with -p secret / -u user:pass / --password=x -> scrubbed;
+  system.txt has no extra key; .gitignore lines present.
+
+## Phase 5h - CLAUDE.md and no local drive paths in tracked docs
+- CLAUDE.md rewritten to match AGENTS.md: package layout (royalripper.py + the ripper/
+  modules), the gates, the current test count (910+ at time of writing), no local drive
+  paths; and no local drive paths (Z:\ or D:\) in tracked docs - AGENTS.md (1 hit),
+  docs/_gui_smoke121.py (3 hits) and the few NOTES lines (4 hits), swept to neutral words
+  keeping their meaning. README, plans, ARCHITECTURE, RELEASING are already clean (verify).
+- Test first: a suite check that no tracked doc under docs/ or root *.md (except the
+  append-only NOTES history, checked by a count bound only) contains Z:\ or D:\.
 
 ## Phase 6 - Release prep
 - README "New in 1.4.3" from the phase results; version bump; suite on 3.12 and 3.14;
