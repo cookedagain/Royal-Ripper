@@ -3118,9 +3118,9 @@ class StaleSessionHealTests(unittest.TestCase):
             self.assertEqual(state["n"], 1)  # no retry
             self.assertTrue(os.path.isfile(os.path.join(sbs, "sbs_data.json")))
             self.assertFalse([c for c in calls if c[0] == "log" and "gone stale" in c[1]])
-            # today a 401 has no friendly mapping, so the row's why is the generic fallback
+            # Phase 5d: a 401 now has its own friendly line (was the generic fallback)
             self.assertEqual(ripper.logs.friendly_error(app.item_lines) or "Failed - see the log",
-                             "Failed - see the log")
+                             "The site wants you signed in, or your sign-in ran out - sign in again, then Retry")
 
 
 class _QTree:

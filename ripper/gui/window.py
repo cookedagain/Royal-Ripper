@@ -154,6 +154,8 @@ class WindowMixin:
         ripper.net.set_use_system_certs(s.get("syscerts"))
         ripper.net.set_doh_fallback(s.get("doh_fallback", True))  # Work around blocked DNS
         ripper.net.set_doh_log(self.log)
+        from ripper.saver import set_save_log
+        set_save_log(self.log)  # a failed settings/watch/queue save says so once, in the log
         ripper.paths.set_use_nightly(s.get("nightly"))
         if ripper.paths.SWITCH_TO_NIGHTLY:
             self.save_settings()
@@ -1175,8 +1177,9 @@ class WindowMixin:
             pass
         try:
             write_atomic(SETTINGS_FILE, json.dumps(self.opts(), indent=2))
-        except OSError:
-            pass
+        except OSError as e:
+            from ripper.saver import note_save_failure
+            note_save_failure("your settings", e)
 
 
 def write_scaling_debug(base, root, sw, sh, dpi, scale, w, h):

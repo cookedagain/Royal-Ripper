@@ -21,16 +21,40 @@ _NONE = object()  # "nothing pending" - distinct from a None payload
 
 SAVE_INTERVAL = 2.0  # the pacing ceiling the queue/history/log savers keep
 
+_SAVE_FAIL = {"noted": False, "log": None}  # one plain line per session, at most
+
+
+def set_save_log(log):
+    """Where the once-per-session 'couldn't save' line goes (the app log)."""
+    _SAVE_FAIL["log"] = log
+
+
+def note_save_failure(what, exc):
+    """A state save failed (disk full, drive gone): tell the user once per
+    session in one plain line. Later failures stay quiet, and the next change
+    tries to save again as usual - a success does not re-arm the note."""
+    if _SAVE_FAIL["noted"]:
+        return False
+    _SAVE_FAIL["noted"] = True
+    log = _SAVE_FAIL.get("log")
+    if log:
+        try:
+            log("Couldn't save %s: %s - it will try again on the next change." % (what, exc))
+        except Exception:
+            pass
+    return True
+
 
 class Saver:
     """One background writer: latest-wins payloads, paced writes, flushable.
     The pacing clock is injectable (clock=): tests advance it by hand so no
     test outcome depends on how fast the machine really waits."""
 
-    def __init__(self, write, interval=2.0, name="saves", start=True, clock=None):
+    def __init__(self, write, interval=2.0, name="saves", start=True, clock=None, label=None):
         self.write = write
         self.interval = interval
         self.name = name
+        self.label = label or name  # plain words for the "couldn't save" line
         self.writes = 0          # payloads written (tests and diagnostics)
         self.last_error = None   # the write fn's last exception, if any
         self._clock = clock or time.monotonic  # tests pace with a fake clock
@@ -158,6 +182,7 @@ class Saver:
                 self.last_error = None
             except Exception as e:  # one bad write must not kill the worker
                 self.last_error = e
+                note_save_failure(self.label, e)
         finally:
             with self._cond:
                 self._writing = False

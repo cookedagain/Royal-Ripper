@@ -69,6 +69,8 @@ FRIENDLY_ERRORS = (
      "The save path is too long for Windows - pick a shorter folder in Settings"),
     (r"http error 404|not found", "Not found - the episode may have expired or been removed"),
     (r"http error 429|too many requests", "The site is limiting you - wait a while, then Retry"),
+    (r"http error 401\b",
+     "The site wants you signed in, or your sign-in ran out - sign in again, then Retry"),
     (r"http error 403|forbidden", "The site refused it - try Update yt-dlp, or sign in"),
     (r"http error 50[23]\b|\bbad gateway\b",
      "The site is having a rough patch on its end (bad gateway) - wait a few minutes, then Retry"),

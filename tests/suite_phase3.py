@@ -65,6 +65,13 @@ class FriendlyDiskFileErrors(unittest.TestCase):
             ["[Error 206] The filename or extension is too long: 'X'"]),
             "The save path is too long for Windows - pick a shorter folder in Settings")
 
+    def test_a_401_says_to_sign_in_again(self):
+        self.assertEqual(ripper.logs.friendly_error(
+            ["ERROR: [youtube] x: Unable to download webpage: HTTP Error 401: Unauthorized"]),
+            "The site wants you signed in, or your sign-in ran out - sign in again, then Retry")
+        self.assertEqual(ripper.logs.friendly_error(["HTTP Error 401"]),
+                         "The site wants you signed in, or your sign-in ran out - sign in again, then Retry")
+
     def test_a_partial_content_http_line_is_not_a_path_error(self):
         self.assertIsNone(ripper.logs.friendly_error(["HTTP Error 206: Partial content"]))
 

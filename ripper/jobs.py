@@ -1418,8 +1418,9 @@ def _write_queue_file(text):
                 os.remove(QUEUE_FILE)
         else:
             write_atomic(QUEUE_FILE, text)
-    except OSError:
-        pass
+    except OSError as e:
+        from ripper.saver import note_save_failure
+        note_save_failure("the queue", e)
 
 
 def save_queue(items):

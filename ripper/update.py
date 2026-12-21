@@ -14,6 +14,7 @@ import zipfile
 
 import ripper.net
 import ripper.paths
+import ripper.saver
 from ripper.paths import (APP_NAME, BASE_DIR, BIN_DIR, DEFAULTS, EXE, GITHUB_API, IS_WIN,
                           LAST_UPDATE_FILE, MIGRATION_NOTES, NO_WINDOW, SETTINGS_FILE, VERSION,
                           _load_json, _save_json, load_settings, write_atomic)
@@ -460,6 +461,7 @@ def headless_update(full=False, log=print):
     ripper.net.set_use_system_certs(s.get("syscerts"))
     ripper.net.set_doh_fallback(s.get("doh_fallback", True))  # Work around blocked DNS
     ripper.net.set_doh_log(log)
+    ripper.saver.set_save_log(log)
     for label, name, fn in SETUP_TOOLS:
         if name == "yt-dlp" or (tool_path(name) and not full):
             continue

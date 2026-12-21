@@ -607,7 +607,9 @@ def _write_history_pending(_poke=None):
             f.writelines(lines)
             f.flush()
             os.fsync(f.fileno())
-    except OSError:
+    except OSError as e:
+        from ripper.saver import note_save_failure
+        note_save_failure("the history", e)
         _history_saver().submit(True)  # try again on the next window
         return
     with _HIST_LOCK:
@@ -633,8 +635,9 @@ def load_watch():
 def save_watch(items):
     try:
         write_atomic(WATCH_FILE, json.dumps(items, indent=2, ensure_ascii=False))
-    except OSError:
-        pass
+    except OSError as e:
+        from ripper.saver import note_save_failure
+        note_save_failure("the watch list", e)
 
 def _entries_with_leaves(rows, dates):
     """The NZ show listings' rows as picker entries: (title, address, season,

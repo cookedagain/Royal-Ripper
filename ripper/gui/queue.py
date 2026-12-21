@@ -84,7 +84,9 @@ def _append_log_lines(_poke=None):
         path = os.path.join(LOG_DIR, "royalripper-%s.txt" % time.strftime("%Y-%m-%d"))
         with open(path, "a", encoding="utf-8") as f:
             f.write("".join(blocks))
-    except OSError:
+    except OSError as e:
+        from ripper.saver import note_save_failure
+        note_save_failure("the log file", e)
         _log_saver().submit(True)  # try again on the next window
         return
     with _LOG_LOCK:

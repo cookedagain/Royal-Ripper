@@ -331,3 +331,148 @@ class CloseAndFinishTests(SaveSandbox):
         src = inspect.getsource(ripper.gui.close_app)
         self.assertLess(src.index("close_all"), src.index("save_queue("),
                         "a stale background write must not land after the close save")
+
+
+class SilentSaveFailureTests(SaveSandbox):
+    """Phase 5d: a state save that fails (disk full, drive gone) says so once
+    per session in one plain line; later failures stay quiet, and the next
+    change still tries to save."""
+
+    def setUp(self):
+        super().setUp()
+        self.lines = []
+        old_noted = ripper.saver._SAVE_FAIL.get("noted")
+        old_log = ripper.saver._SAVE_FAIL.get("log")
+        self.addCleanup(ripper.saver._SAVE_FAIL.update, noted=old_noted, log=old_log)
+        ripper.saver._SAVE_FAIL.update(noted=False, log=self.lines.append)
+
+    def _flaky(self, state, written):
+        def write(path, text):
+            if state[0]:
+                raise OSError("disk full")
+            written.append((path, text))
+        return write
+
+    def test_settings_failure_is_reported_once_and_the_next_change_saves(self):
+        import royalripper as rr
+        import ripper.gui.window
+        state, written = [True], []
+        _global_patch(self, ripper.gui.window, "write_atomic",
+                      self._flaky(state, written))
+        app = SimpleNamespace(opts=lambda: {"quality": "Best"},
+                              _remember_layout=lambda: None)
+        rr.App.save_settings(app)
+        self.assertEqual(len(self.lines), 1, "a failed settings save must say so")
+        self.assertIn("settings", self.lines[0])
+        self.assertIn("disk full", self.lines[0])
+        rr.App.save_settings(app)  # second failure, same session
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+        self.assertEqual(written, [], "nothing could be written while the disk is full")
+        state[0] = False
+        rr.App.save_settings(app)  # the next change saves
+        self.assertEqual(len(written), 1)
+        self.assertEqual(json.loads(written[0][1]), {"quality": "Best"})
+        self.assertEqual(len(self.lines), 1, "a success must not re-arm the note")
+
+    def test_watch_save_failure_is_reported_once_and_the_next_save_lands(self):
+        state, written = [True], []
+        _global_patch(self, ripper.library, "write_atomic",
+                      self._flaky(state, written))
+        ripper.library.save_watch([{"url": "https://www.sbs.com.au/x", "title": TITLE}])
+        self.assertEqual(len(self.lines), 1, "a failed watch-list save must say so")
+        self.assertIn("watch list", self.lines[0])
+        ripper.library.save_watch([{"url": "https://www.sbs.com.au/x", "title": TITLE}])
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+        state[0] = False
+        ripper.library.save_watch([{"url": "https://www.sbs.com.au/y", "title": TITLE}])
+        self.assertEqual(len(written), 1)
+        got = json.loads(written[0][1])
+        self.assertEqual([w["url"] for w in got], ["https://www.sbs.com.au/y"])
+
+    def test_saver_write_failure_is_reported_once_and_a_success_does_not_rearm(self):
+        fail, seen = [True], []
+
+        def write(payload):
+            if fail[0]:
+                raise OSError("disk gone")
+            seen.append(payload)
+        s = ripper.saver.Saver(write, interval=0.01, name="test-save", start=False)
+        s.submit("a")
+        s.flush()
+        self.assertEqual(len(self.lines), 1, "a failed saver write must say so")
+        self.assertIn("disk gone", self.lines[0])
+        self.assertIsInstance(s.last_error, OSError)
+        s.submit("a2")
+        s.flush()
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+        fail[0] = False
+        s.submit("b")
+        s.flush()
+        self.assertEqual(seen, ["b"])
+        self.assertIsNone(s.last_error)
+        fail[0] = True
+        s.submit("c")
+        s.flush()
+        self.assertEqual(len(self.lines), 1,
+                         "a later success must not re-arm the once-per-session note")
+
+    def test_queue_file_failure_is_reported_once_and_the_next_save_lands(self):
+        state, written = [True], []
+        _global_patch(self, ripper.paths, "write_atomic",
+                      self._flaky(state, written))
+        row = {"url": "https://www.10.com.au/x", "opts": {"mode": "Video"},
+               "title": TITLE, "status": "Queued", "shown": "", "size": "",
+               "size_bytes": None}
+        ripper.jobs.save_queue([row])
+        self.assertEqual(len(self.lines), 1, "a failed queue save must say so")
+        self.assertIn("queue", self.lines[0])
+        ripper.jobs.save_queue([row])
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+        state[0] = False
+        ripper.jobs.save_queue([row])
+        self.assertEqual(len(written), 1)
+        self.assertEqual([r["url"] for r in json.loads(written[0][1])],
+                         ["https://www.10.com.au/x"])
+
+    def test_history_append_failure_is_reported_once(self):
+        blocker = _os.path.join(self.base, "blocked")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        _global_patch(self, ripper.library, "HISTORY_FILE",
+                      _os.path.join(blocker, "history.jsonl"))
+        with ripper.library._HIST_LOCK:
+            ripper.library._HIST_PENDING.append('{"url": "https://iview.abc.net.au/a"}\n')
+        self.addCleanup(lambda: ripper.library._HIST_PENDING.clear())
+        ripper.library._write_history_pending()
+        self.assertEqual(len(self.lines), 1, "a failed history append must say so")
+        self.assertIn("history", self.lines[0])
+        with ripper.library._HIST_LOCK:
+            del ripper.library._HIST_PENDING[:]
+        ripper.library._write_history_pending()
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+
+    def test_log_append_failure_is_reported_once(self):
+        blocker = _os.path.join(self.base, "blocked2")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        _global_patch(self, ripper.gui.queue, "LOG_DIR",
+                      _os.path.join(blocker, "logs"))
+        with ripper.gui.queue._LOG_LOCK:
+            ripper.gui.queue._LOG_PENDING.append("a line\n")
+        self.addCleanup(ripper.gui.queue._LOG_PENDING.clear)
+        ripper.gui.queue._append_log_lines()
+        self.assertEqual(len(self.lines), 1, "a failed log append must say so")
+        self.assertIn("log", self.lines[0])
+        with ripper.gui.queue._LOG_LOCK:
+            del ripper.gui.queue._LOG_PENDING[:]
+        ripper.gui.queue._append_log_lines()
+        self.assertEqual(len(self.lines), 1, "a second failure must stay quiet")
+
+    def test_app_and_headless_update_point_the_save_note_at_their_log(self):
+        import royalripper as rr
+        import ripper.gui.window
+        import ripper.update
+        self.assertIn("set_save_log", inspect.getsource(rr.App.__init__),
+                      "the app must point save failures at its own log")
+        self.assertIn("set_save_log", inspect.getsource(ripper.update.headless_update),
+                      "headless Update.bat must point save failures at its log")

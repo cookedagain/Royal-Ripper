@@ -4611,3 +4611,28 @@ RoyalRipper.bat.
   the known unrelated timing flake test_sweep_keeps_fresh_files_and_removes_old_ones,
   passes standalone and on rerun), skipped=28; pyflakes clean; kwarg sweep OK (66);
   GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5c-1.
+
+## 1.4.3 Phase 5d - silent save failures + 401 friendly row (2026-12-21)
+
+- Test-first: SilentSaveFailureTests (7) in tests/suite_saves.py: failed settings
+  save says so once in one plain line, second failure same session stays quiet,
+  next change saves; failed watch save same; Saver write raising reports once and
+  a later success does not re-arm the note; queue file failure reports once and
+  lands on retry; history append and log append failures each report once; App and
+  headless_update both point set_save_log at their log. All red. Also added
+  FriendlyDiskFileErrors.test_a_401_says_to_sign_in_again (red).
+- ripper/saver.py: _SAVE_FAIL {noted, log}, set_save_log, note_save_failure (one
+  plain line per session: "Couldn't save <what>: <error> - it will try again on the
+  next change."), Saver gains label= and reports a raising write once.
+- ripper/gui/window.py save_settings reports "your settings"; ripper/library.py
+  save_watch reports "the watch list" and _write_history_pending "the history";
+  ripper/jobs.py _write_queue_file "the queue"; ripper/gui/queue.py
+  _append_log_lines "the log file". App.__init__ and update.headless_update call
+  set_save_log. ripper/logs.py FRIENDLY_ERRORS gains the 401 row: "The site wants
+  you signed in, or your sign-in ran out - sign in again, then Retry".
+- Existing Phase 3 test StaleSessionHealTests.test_a_9now_401_does_not_clear_anything_or_retry
+  updated: it asserted the old "no friendly mapping for 401" fallback; now expects
+  the owner-requested 401 line (the no-heal / no-retry checks are unchanged).
+- Gates: 970 tests OK on 3.14.6 (257.4 s) and 3.12.10 (256.3 s), skipped=28;
+  pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
+  docs/QOL-1.4.3.md Q5d-1 (401 row per owner note).
