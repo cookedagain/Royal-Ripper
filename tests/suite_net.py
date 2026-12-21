@@ -149,6 +149,19 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("[email]", ripper.logs.scrub("write to me@example.com now"))
         self.assertEqual(ripper.logs.scrub("nothing to hide"), "nothing to hide")
 
+    def test_scrub_hides_short_and_named_password_options(self):
+        for raw, want in (
+                ("yt-dlp -p secret https://x", "yt-dlp -p [removed] https://x"),
+                ("yt-dlp -p=secret https://x", "yt-dlp -p=[removed] https://x"),
+                ("yt-dlp -u user:pass https://x", "yt-dlp -u [removed] https://x"),
+                ("yt-dlp -u=user:pass https://x", "yt-dlp -u=[removed] https://x"),
+                ("--video-password=hunter2", "--video-password=[removed]"),
+                ("--http-password hunter2", "--http-password [removed]"),
+                ("--archive-password 'two words'", "--archive-password [removed]"),
+        ):
+            self.assertEqual(ripper.logs.scrub(raw), want, raw)
+        self.assertEqual(ripper.logs.scrub("no options here"), "no options here")
+
     def test_mask_args_still_stars_account_values(self):
         self.assertEqual(ripper.logs.mask_args(["--username", "u", "--password", "p", "url"]),
                          ["--username", "****", "--password", "****", "url"])

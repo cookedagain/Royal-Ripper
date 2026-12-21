@@ -85,6 +85,11 @@ class EngineDownloadTests(unittest.TestCase):
         self.assertFalse([f for f in ripper.update.SHIPPED_FILES if "/engines/" in f])
         self.assertIn("bin/engines/*.exe", open(os.path.join(BASE, ".gitignore"), encoding="utf-8").read())
 
+    def test_gitignore_covers_local_state_and_scratch_files(self):
+        lines = open(os.path.join(BASE, ".gitignore"), encoding="utf-8").read().splitlines()
+        for line in ("logins.dat*", "plugins_cache.json*", ".running", "*.new", "*.broken"):
+            self.assertIn(line, lines)
+
 class AvFixBatTests(unittest.TestCase):
     """The antivirus-fix launcher: file-only exceptions, quote-proof paths, a remove mode."""
 

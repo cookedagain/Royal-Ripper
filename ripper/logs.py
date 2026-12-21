@@ -111,8 +111,12 @@ _SCRUB = (
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
     (re.compile(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/'\"\r\n]+"), r"\1[user]"),
     (re.compile(r"(/(?:Users|home)/)[^/'\"\r\n]+"), r"\1[user]"),
-    (re.compile(r"(?i)(--pass(?:word)?[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
-    (re.compile(r"(?i)(--username[= ])(\"[^\"]*\"|'[^']*'|\S+)"), r"\1[removed]"),
+    # passwords and user names: --password / --pass / any --*password option and
+    # the short -p / -u forms, with = or whitespace (values may be quoted)
+    (re.compile(r"(?i)((?<!\S)(?:--[\w-]*pass(?:word)?|-p)(?:=|[ \t]+))(\"[^\"]*\"|'[^']*'|\S+)"),
+     r"\1[removed]"),
+    (re.compile(r"(?i)((?<!\S)(?:--username|-u)(?:=|[ \t]+))(\"[^\"]*\"|'[^']*'|\S+)"),
+     r"\1[removed]"),
     # any query parameter whose NAME mentions a credential - by any site, not a fixed list
     # (token/sig/auth/key/hdn/policy/session/jwt anywhere in the parameter name)
     (re.compile(r"(?i)([?&][^=&\s]*(?:token|sig|auth|key|hdn|policy|session|jwt)[^=&\s]*=)[^&\s'\"]+"),

@@ -140,3 +140,56 @@ class UiWatchTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             with ui:
                 ui.pump(0.3, "pumping a stalled window")
+
+
+class ProblemReportScrubTests(unittest.TestCase):
+    """Phase 5g: a problem report never carries the free-form 'extra' yt-dlp
+    arguments (which can hold passwords) from settings, and every text it
+    includes scrubs -p / -u / --*password values."""
+
+    def test_report_scrubs_credentials_and_drops_the_extra_setting(self):
+        import zipfile
+        tmp = tempfile.mkdtemp(prefix="rr-p5g-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        logs = os.path.join(tmp, "logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "royalripper-2026-01-01.txt"), "w", encoding="utf-8") as f:
+            f.write("yt-dlp -p secret-log --video-password=logpw https://x\n")
+        settings = {
+            "extra": "-u logme -p settingsecret --video-password=settingpw",
+            "cookies": "None",
+            "outdir": tmp,
+        }
+        patches = [
+            mock.patch.object(ripper.checkup, "BASE_DIR", tmp),
+            mock.patch.object(ripper.checkup, "LOG_DIR", logs),
+            mock.patch.object(ripper.checkup, "load_settings", lambda: dict(settings)),
+            mock.patch.object(ripper.checkup, "load_engines", lambda: {}),
+            mock.patch.object(ripper.checkup, "installed_plugins", lambda: []),
+            mock.patch.object(ripper.checkup, "tool_version", lambda name: "1.0"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        item = {"url": "https://x/show", "shown": "Failed", "title": "Show S01E01",
+                "opts": {"extra": "--password=itemsecret", "outdir": tmp},
+                "log": ["ERROR: HTTP Error 503",
+                        "yt-dlp -p itemsecret --http-password itempw https://x"]}
+        path = ripper.checkup.make_problem_report(
+            queue_lines=["yt-dlp -u user:pass --archive-password qsecret https://x"], item=item)
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            system = z.read("system.txt").decode("utf-8")
+            failed = z.read("failed-item.txt").decode("utf-8")
+            log = z.read("royalripper-2026-01-01.txt").decode("utf-8")
+        self.assertIn("failed-item.txt", names)
+        self.assertIn("  cookies = None", system)
+        self.assertFalse([l for l in system.splitlines() if l.startswith("  extra")],
+                         "system.txt must not carry the free-form extra setting")
+        text = system + failed + log
+        for secret in ("settingsecret", "settingpw", "logme", "secret-log", "logpw",
+                       "itemsecret", "itempw", "user:pass", "qsecret"):
+            self.assertNotIn(secret, text, "a report leaked %r" % secret)
+        self.assertIn("[removed]", system)
+        self.assertIn("[removed]", failed)
+        self.assertIn("[removed]", log)

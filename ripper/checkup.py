@@ -351,7 +351,9 @@ def make_problem_report(queue_lines=(), item=None):
                  "7zr"):
         info.append("  %-12s %s" % (name, tool_version(name)))
     settings = load_settings()
-    info += ["", "Settings:"] + ["  %s = %s" % (k, scrub(str(v))) for k, v in sorted(settings.items())]
+    # 'extra' is free-form yt-dlp arguments and can hold account details - never report it
+    info += ["", "Settings:"] + ["  %s = %s" % (k, scrub(str(v)))
+                                 for k, v in sorted(settings.items()) if k != "extra"]
     info += ["", "Site engines: %s" % (load_engines() or "none"),
              "Plugins: %s" % ([n for n, _, _ in installed_plugins()] or "none"),
              "", "Queue:"] + ["  " + scrub(l) for l in queue_lines]

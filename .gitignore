@@ -1,6 +1,6 @@
 # Personal data - never upload
 settings.json*
-logins.dat
+logins.dat*
 # the TVNZ+ sign-in's tokens and the registered play device's secret stay local
 tvnz-signin.json*
 tvnz-device.json*
@@ -12,9 +12,13 @@ history.jsonl*
 watchlist.json*
 archive.txt*
 engines.json*
+plugins_cache.json*
 scaling_debug.txt
 *.bak
 *.log
+.running
+*.new
+*.broken
 RoyalRipper-problem-report-*.zip
 RoyalRipper-setup-*.zip
 TasRip-problem-report-*.zip

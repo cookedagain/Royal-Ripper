@@ -4683,3 +4683,23 @@ RoyalRipper.bat.
   skipped=28 (a parallel run that included the not-yet-implemented Phase 5g red
   tests failed only those 3); pyflakes clean; kwarg sweep OK (66); GUI smoke
   all good. Findings: docs/QOL-1.4.3.md Q5f-1.
+
+## 1.4.3 Phase 5g - problem-report scrubbing + .gitignore (2026-12-21)
+
+- Test-first (all red): SecurityTests.test_scrub_hides_short_and_named_password_
+  options (-p secret, -p=secret, -u user:pass, -u=user:pass, --video-password=,
+  --http-password, quoted --archive-password); EngineDownloadTests.test_gitignore_
+  covers_local_state_and_scratch_files (logins.dat*, plugins_cache.json*, .running,
+  *.new, *.broken); ProblemReportScrubTests.test_report_scrubs_credentials_and_
+  drops_the_extra_setting (make_problem_report zip: system.txt has no 'extra'
+  setting line, and settings/queue/failed-item/daily-log text all scrub the
+  secrets).
+- ripper/logs.py _SCRUB: password pattern now covers --password / --pass / any
+  --*password option and -p, with = or whitespace and quoted values; username
+  pattern covers --username and -u the same way. ripper/checkup.py
+  make_problem_report: system.txt Settings block skips the 'extra' key (free-form
+  yt-dlp arguments can hold account details). .gitignore: logins.dat*,
+  plugins_cache.json*, .running, *.new, *.broken.
+- Gates: 981 tests OK on 3.14.6 (258.6 s) and 3.12.10 (258.2 s), skipped=28;
+  pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
+  docs/QOL-1.4.3.md Q5g-1.
