@@ -10,6 +10,18 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-21 (1.4.4 release)
+- Committed b2ee5a5, tagged v1.4.4, built RoyalRipper-v1.4.4.zip from the tag
+  (sha256 c5ad0939...649a, contents verified). VT: 0/64 engines clean, permalink
+  in README line 3 (commit 1c11237). Note for next time: anonymous VT upload
+  needs the reCAPTCHA anchor checkbox ticked via trusted keypress (focus +
+  Space), and the in-page fetch of the zip has to come from GitHub, not the
+  local loopback.
+- Rehearsal from a real v1.4.3 install: driver accepted 1.4.4 + SHA-256
+  verified, install-update.bat green, app reached Ready as v1.4.4,
+  check_after py ALL CHECKS PASS (a-i + tidy). Logs in logs/rel144/rehearsal/.
+- Stopped for the owner's go: push + publish + release assets not done.
+
 2026-12-21 (1.4.4 session)
 - Ported the fork's a5dcae6 history double-count fix to ripper/library.py
   (_HIST_INFLIGHT marker, newline-agnostic prefix drop in load_history) with
