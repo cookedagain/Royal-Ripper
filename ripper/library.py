@@ -632,12 +632,35 @@ def load_watch():
     return [w for w in d if isinstance(w, dict) and w.get("url")] if isinstance(d, list) else []
 
 
-def save_watch(items):
+def _write_watch_file(text):
     try:
-        write_atomic(WATCH_FILE, json.dumps(items, indent=2, ensure_ascii=False))
+        write_atomic(WATCH_FILE, text)
     except OSError as e:
         from ripper.saver import note_save_failure
         note_save_failure("the watch list", e)
+
+
+def save_watch(items):
+    _write_watch_file(json.dumps(items, indent=2, ensure_ascii=False))
+
+
+_WATCH_SAVER = None
+
+
+def _watch_saver():
+    """The watch list's saver (replaced after close_all, like the history one)."""
+    global _WATCH_SAVER
+    if _WATCH_SAVER is None or _WATCH_SAVER.is_closed():
+        from ripper.saver import SAVE_INTERVAL, Saver
+        _WATCH_SAVER = Saver(_write_watch_file, interval=SAVE_INTERVAL,
+                             name="watch-saves", label="the watch list")
+    return _WATCH_SAVER
+
+
+def save_watch_async(items):
+    """Save the watch list off the Tk thread (the per-episode leaving-date
+    records): serialise here, write on the saver thread - the last snapshot wins."""
+    _watch_saver().submit(json.dumps(items, indent=2, ensure_ascii=False))
 
 def _entries_with_leaves(rows, dates):
     """The NZ show listings' rows as picker entries: (title, address, season,

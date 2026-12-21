@@ -2213,7 +2213,7 @@ class LeavingSoonTests(unittest.TestCase):
                               v={"expiring_days": SimpleNamespace(get=lambda: "7")})
         app.saved_watch = []
         self._archive()
-        self._patch("save_watch", lambda items: app.saved_watch.append(json.loads(json.dumps(items))))
+        self._patch("save_watch_async", lambda items: app.saved_watch.append(json.loads(json.dumps(items))))
         app.h_tree, app.w_tree, app.l_tree = _FakeTree(), _FakeTree(), _FakeTree()
         app.h_term = SimpleNamespace(get=lambda: "")
         app.h_count, app.l_count = _Recorder(), _Recorder()

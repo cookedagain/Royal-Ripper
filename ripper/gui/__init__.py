@@ -50,14 +50,14 @@ def close_app(app):
     process. The queue is saved before anything is killed, so even a kill that
     never returns leaves the queue intact - a Working item saves as Queued
     (save_queue does that mapping), ready for the next run. The background
-    savers drain and stop before that final save, so a stale in-flight write
-    can't land after it."""
+    savers drain and stop before the final saves, so a stale in-flight write
+    (an older layout snapshot) can't land after them."""
     try:
-        app.save_settings()
+        ripper.saver.close_all()
     except Exception:
         pass
     try:
-        ripper.saver.close_all()
+        app.save_settings()
     except Exception:
         pass
     try:

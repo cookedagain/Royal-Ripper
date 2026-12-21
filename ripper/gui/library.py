@@ -9,7 +9,7 @@ from tkinter import ttk, messagebox, filedialog
 
 from ripper.checkup import show_in_folder
 from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, in_archive, leave_badge, leave_text,
-                            save_watch, service_label, stamp_age, watch_next_text, write_stamp)
+                            save_watch, save_watch_async, service_label, stamp_age, watch_next_text, write_stamp)
 from ripper.net import tls_args
 from ripper.nz import (air_due, expect_air_note, hold_future_episodes,
                        threenow_air_dates)
@@ -251,7 +251,7 @@ class LibraryMixin:
                         and not isinstance(r.get("expires"), bool) and r["expires"] > now:
                     got[r["aid"]] = r
             w["leaving"] = [got[k] for k in sorted(got, key=lambda k: got[k]["expires"])]
-        save_watch(self.watch)
+        save_watch_async(self.watch)  # leave the fsync to the saver thread, never the Tk thread
         self._fill_watch()
 
     def watch_add(self):

@@ -476,3 +476,105 @@ class SilentSaveFailureTests(SaveSandbox):
                       "the app must point save failures at its own log")
         self.assertIn("set_save_log", inspect.getsource(ripper.update.headless_update),
                       "headless Update.bat must point save failures at its log")
+
+
+class OffThreadLayoutAndWatchSavesTests(SaveSandbox):
+    """Phase 5e: the heading-sort settings save and the per-episode
+    _watch_leaving save used to fsync on the Tk thread; both now go through a
+    debounced Saver, so a slow disk never blocks the calling thread and the
+    last snapshot wins."""
+
+    def setUp(self):
+        super().setUp()
+        import ripper.gui.window
+        _global_patch(self, ripper.gui.window, "SETTINGS_FILE",
+                      _os.path.join(self.base, "settings.json"))
+
+    def _slow_disk(self, module):
+        started, gate, threads, written = threading.Event(), threading.Event(), [], []
+        real = module.write_atomic
+
+        def write(path, text):
+            threads.append(threading.current_thread().name)
+            started.set()
+            gate.wait(10)
+            written.append((path, text))
+            return real(path, text)
+        _global_patch(self, module, "write_atomic", write)
+        return started, gate, threads, written
+
+    def test_a_heading_sort_save_runs_off_the_calling_thread(self):
+        import royalripper as rr
+        import ripper.gui.window
+        started, gate, threads, written = self._slow_disk(ripper.gui.window)
+        app = SimpleNamespace(
+            opts=lambda: {"layout": '{"sort": {"history": ["title", false]}}'},
+            _remember_layout=lambda: None)
+        t0 = time.monotonic()
+        rr.App.save_settings_async(app)
+        elapsed = time.monotonic() - t0
+        self.assertTrue(started.wait(5), "the settings save never reached the disk")
+        self.assertLess(elapsed, 2.0,
+                        "the heading-sort save blocked the Tk thread on the disk")
+        self.assertTrue(threads and all(t != MAIN for t in threads),
+                        "the settings save ran on the calling thread")
+        gate.set()
+        ripper.gui.window._settings_saver().flush()
+        self.assertEqual(len(written), 1)
+        got = json.loads(written[0][1])
+        self.assertEqual(got["layout"], '{"sort": {"history": ["title", false]}}')
+
+    def test_layout_saves_keep_last_snapshot_wins(self):
+        import royalripper as rr
+        import ripper.gui.window
+        started, gate, _threads, written = self._slow_disk(ripper.gui.window)
+        state = {"sort": "title"}
+        app = SimpleNamespace(opts=lambda: {"layout": state["sort"]},
+                              _remember_layout=lambda: None)
+        rr.App.save_settings_async(app)
+        self.assertTrue(started.wait(5), "the first settings save never started")
+        state["sort"] = "when"
+        rr.App.save_settings_async(app)      # while the first write is still blocked
+        gate.set()
+        ripper.gui.window._settings_saver().flush()
+        self.assertEqual(json.loads(written[-1][1]),
+                         {"layout": "when"}, "the last snapshot must win")
+        got = json.loads(_read(_os.path.join(self.base, "settings.json")))
+        self.assertEqual(got, {"layout": "when"})
+
+    def test_a_watch_leaving_save_runs_off_the_calling_thread(self):
+        import royalripper as rr
+        import ripper.gui.library
+        started, gate, threads, written = self._slow_disk(ripper.library)
+        now = time.time()
+        w = {"url": "https://www.tvnz.co.nz/shows/x", "name": "X",
+             "last": "never", "got": 0}
+        app = SimpleNamespace(watch=[w], _fill_watch=lambda: None)
+        app._watch_leaving = rr.App._watch_leaving.__get__(app)
+        t0 = time.monotonic()
+        app._watch_leaving("X", [{"aid": "a1", "url": "u1", "title": "Ep 1",
+                                  "expires": now + 3600}])
+        elapsed = time.monotonic() - t0
+        self.assertTrue(started.wait(5), "the watch save never reached the disk")
+        self.assertLess(elapsed, 2.0,
+                        "the leaving-date save blocked the Tk thread on the disk")
+        self.assertTrue(threads and all(t != MAIN for t in threads),
+                        "the watch save ran on the calling thread")
+        gate.set()
+        ripper.library._watch_saver().flush()
+        self.assertEqual(len(written), 1)
+        got = json.loads(written[0][1])
+        self.assertEqual([r["aid"] for r in got[0]["leaving"]], ["a1"])
+
+    def test_watch_saves_keep_last_snapshot_wins(self):
+        import ripper.library
+        started, gate, _threads, written = self._slow_disk(ripper.library)
+        ripper.library.save_watch_async([{"url": "https://www.sbs.com.au/x", "name": "One"}])
+        self.assertTrue(started.wait(5), "the first watch save never started")
+        ripper.library.save_watch_async([{"url": "https://www.sbs.com.au/y", "name": "Two"}])
+        gate.set()
+        ripper.library._watch_saver().flush()
+        self.assertEqual(json.loads(written[-1][1])[0]["name"], "Two",
+                         "the last snapshot must win")
+        got = json.loads(_read(ripper.library.WATCH_FILE))
+        self.assertEqual([w["name"] for w in got], ["Two"])

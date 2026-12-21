@@ -4636,3 +4636,27 @@ RoyalRipper.bat.
 - Gates: 970 tests OK on 3.14.6 (257.4 s) and 3.12.10 (256.3 s), skipped=28;
   pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
   docs/QOL-1.4.3.md Q5d-1 (401 row per owner note).
+
+## 1.4.3 Phase 5e - heading-sort and leaving-date saves off the Tk thread (2026-12-21)
+
+- Test-first: OffThreadLayoutAndWatchSavesTests (4) in tests/suite_saves.py with a
+  slow fake disk: save_settings_async returns before the blocked write finishes
+  and the write runs on a non-Tk thread; two quick settings snapshots -> the last
+  wins; _watch_leaving returns before the blocked watch write finishes (off the Tk
+  thread); two quick save_watch_async snapshots -> the last wins. Existing
+  LayoutTests sort-click test now expects save_settings_async; LeavingSoonTests
+  patches save_watch_async. All red, then green (22 tests in the targeted run).
+- ripper/gui/window.py: module-level _settings_saver() (Saver, interval 2 s,
+  name settings-saves, label "your settings"), new save_settings_async (remember
+  layout, serialize opts, submit); _install_sort click uses it instead of save_settings.
+- ripper/library.py: _write_watch_file (5d failure note shared), save_watch routes
+  through it, _watch_saver() + save_watch_async; ripper/gui/library.py imports and
+  calls save_watch_async in _watch_leaving.
+- ripper/gui/__init__.py close_app now drains close_all BEFORE the final
+  save_settings + save_queue, so a pending async settings snapshot can never land
+  after the close save.
+- Gates: 974 tests OK on 3.14.6 (258.5 s) and 3.12.10 (256.9 s; the first
+  3.12 run hit the known unrelated timing flake
+  test_sweep_keeps_fresh_files_and_removes_old_ones, passes standalone and on
+  rerun), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
+  Findings: docs/QOL-1.4.3.md Q5e-1.

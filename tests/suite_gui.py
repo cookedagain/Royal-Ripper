@@ -1621,7 +1621,7 @@ class LayoutTests(unittest.TestCase):
     def test_a_sort_click_sorts_then_flips_and_saves(self):
         app = self._app()
         saves = []
-        app.save_settings = lambda: saves.append(1)
+        app.save_settings_async = lambda: saves.append(1)  # heading clicks save off the Tk thread
         app._install_sort(app.h_tree, "history")
         app.h_tree.commands["title"]()               # first click: A to Z
         self.assertEqual(app.h_tree.rows, ["h2", "h1", "h3"])

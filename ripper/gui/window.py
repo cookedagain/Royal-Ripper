@@ -24,6 +24,20 @@ from ripper.update import APP_REPO_URL, APP_UPDATE_DIR, finish_pending_update, r
 # picking any other name in the list applies that preset instead.
 PRESET_ACTIONS = ("Save current options as ...", "Rename", "Delete")
 
+_SETTINGS_SAVER = None
+
+
+def _settings_saver():
+    """The settings saver for off-thread saves (heading-sort clicks); replaced
+    after close_all, like the queue and history savers."""
+    global _SETTINGS_SAVER
+    if _SETTINGS_SAVER is None or _SETTINGS_SAVER.is_closed():
+        from ripper.saver import SAVE_INTERVAL, Saver
+        _SETTINGS_SAVER = Saver(lambda text: write_atomic(SETTINGS_FILE, text),
+                                interval=SAVE_INTERVAL, name="settings-saves",
+                                label="your settings")
+    return _SETTINGS_SAVER
+
 # The main window's keyboard shortcuts (1.4.1 task 7): the bind sequence, the method
 # that handles it, the key's plain name and what it does. Bound on the top window, so
 # they work wherever the focus is; Ctrl+V steps aside while any text box has the
@@ -640,7 +654,7 @@ class WindowMixin:
             col, desc = self._sort_state.get(name, (None, False))
             self._sort_state[name] = (cid, not desc if col == cid else False)
             self._sort_tree(tree, name, *self._sort_state[name])
-            self.save_settings()  # _remember_layout runs inside the save
+            self.save_settings_async()  # _remember_layout runs inside; the fsync stays off the Tk thread
 
         for cid in tree["columns"]:
             tree.heading(cid, command=lambda c=cid: click(c))
@@ -1180,6 +1194,16 @@ class WindowMixin:
         except OSError as e:
             from ripper.saver import note_save_failure
             note_save_failure("your settings", e)
+
+    def save_settings_async(self):
+        """Settings saved off the Tk thread: the caller builds the snapshot
+        (the options and layout only change there), the saver thread writes it -
+        used by heading clicks, which must not wait on the settings file's fsync."""
+        try:  # the layout rides along, as in save_settings
+            self._remember_layout()
+        except Exception:
+            pass
+        _settings_saver().submit(json.dumps(self.opts(), indent=2))
 
 
 def write_scaling_debug(base, root, sw, sh, dpi, scale, w, h):
