@@ -103,9 +103,18 @@ no changes to R1 protected code.
   while a download or recording is running (plain message), and the rollback target must be
   at or above the oldest release that reads the current settings format (cfg_ver) - if the
   list has older ones, they are shown greyed with "too old for your settings".
+- Notes (owner, 2026-12-21):
+  - Only offer releases from v1.4.0 up; older ones are greyed with "too old to roll back to"
+    (before the module split and the update safety). Test the floor (v1.4.0 selectable,
+    v1.3.2 too old).
+  - On the next forward update after a rollback: if settings.json.pre-rollback exists and
+    is from a version >= the one being installed, restore the keys the older version
+    dropped or reset (compare against the backup), then rename the backup to .restored.
+    Log one plain line. Test: 1.4.3 with "Show / Season folders" -> roll back to 1.4.0
+    (resets naming) -> update to 1.4.3 -> naming is "Show / Season folders" again.
 - Test first: fake GitHub JSON (mixed stable/pre-release/draft) -> list shape, current
-  marked, drafts absent; hash mismatch -> refused with plain words; settings backup written
-  before staging; same-version row disabled; dialog smoke.
+  marked, drafts absent, floor; hash mismatch -> refused with plain words; settings backup
+  written before staging; same-version row disabled; dialog smoke.
 - README + release notes must explain the rollback in plain words, including that settings
   from a newer version are kept as-is.
 
@@ -154,6 +163,9 @@ no changes to R1 protected code.
   change (no retry storm; a later success re-arms nothing extra, the once flag holds).
 - Test first: fake failing write -> one plain line; second failure same session -> silent;
   next change succeeds -> saved.
+- Note (owner, 2026-12-21): also add a friendly row in ripper/logs.py FRIENDLY_ERRORS for
+  "HTTP Error 401": "The site wants you signed in, or your sign-in ran out - sign in again,
+  then Retry".
 
 ## Phase 5e - UI-thread fsync
 - Heading-sort saves and the per-episode _watch_leaving save (gui/library.py L235) fsync on
