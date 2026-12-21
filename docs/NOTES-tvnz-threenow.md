@@ -4418,3 +4418,21 @@ RoyalRipper.bat.
   embedded subs (smartpatrol working path) and sidecars both come from the same healthy tracks.
 - Owner-decidable improvements, not implemented: log the site best-quality when the requested
   quality is unavailable; delete/rename zero-byte sidecar files with a plain log line.
+
+## Netflix removed - branch deleted, zero mentions left (2026-12-21)
+
+- The owner asked to remove all Netflix and any mentions of it. Inventory first: the word
+  netflix/pymsl appears NOWHERE on main, the release branches (qol-1.4.1, split, sweep-1.4.2) or
+  any tag (git grep -c across all four refs: no hits), and a filesystem sweep of the whole
+  Z:/Royal-Ripper tree including untracked/ignored files (excluding .git/__pycache__) found zero
+  matches. The only Netflix in the project was the remote branch netflix (452021d31, one commit:
+  Vendor pymsl-web as groundwork - LICENSE, NOTICE and a purely additive pymsl_web/ tree; the
+  diff name-status vs main shows only A entries, no core file touched).
+- Archived before deleting, per the archive-never-delete rule: logs/archive-2026-12-21/
+  netflix-branch-452021d31.bundle (git bundle, complete history, verify OK,
+  ref 452021d31218c042669c28923ba72720556f08a5). Restore with:
+  git fetch logs/archive-2026-12-21/netflix-branch-452021d31.bundle netflix:netflix
+- With the owner go from remove-all-netflix: git push origin --delete netflix. Remote refs now:
+  main (7aedfd40e) and split only. No local netflix branch existed.
+- The parked Netflix item from the SBS-triage list (capture the manifest request shape next) is
+  dropped with it.
