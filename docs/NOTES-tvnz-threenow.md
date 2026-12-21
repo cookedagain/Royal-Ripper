@@ -4880,3 +4880,29 @@ RoyalRipper.bat.
   70ab7299a15dd876fe3f14108f7dec4ae1fc8613bed329e64bfe1e369503c368
 - QOL Q6-2 marked resolved; Needs owner decision cleared for it. Tag v1.4.3,
   GitHub release and asset upload still await the owner's explicit go.
+
+## 1.4.3 published full release + spare-copy update (2026-12-21)
+
+- Owner go: lightweight tag v1.4.3 created on 19d082f
+  (19d082fa4c33963a8a9e08fbc1a656f03c343afb, the final zip's commit) and
+  pushed (remote refs/tags/v1.4.3 verified).
+- GitHub release v1.4.3 created as a FULL release (not pre-release):
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.3 - title
+  'Royal Ripper 1.4.3', notes = README 'New in 1.4.3' verbatim, draft=false,
+  prerelease=false, latest=true (API /releases/latest -> v1.4.3). Assets:
+  RoyalRipper-v1.4.3.zip (348,752 B, sha256 70ab7299a15dd876fe3f14108f7dec4ae1fc8613bed329e64bfe1e369503c368),
+  SHA256SUMS.txt (89 B, sha256 2a9c2d6be136170a0f948beb3cfa06898747f6dc119a678b9519b3f4ee1aa25f),
+  RoyalRipper-AV-fix.bat (4,960 B, sha256 63f9990b66b5bfb9ec740cc3fc3174923a00a209fba99831f6d7102b64d84cd7);
+  GitHub asset digests match.
+- Spare-copy update through the real release: a fresh real v1.4.2 install
+  (install-spare, same realistic state fixture, beta_updates off) ran its OWN
+  updater against api.github.com (no stand-in): check_app_update offered
+  v1.4.3 with the real release asset URL; prepare_app_update fetched the real
+  zip + SHA256SUMS.txt, SHA-256 verified it, downloaded bytes = 348,752 B
+  sha256 70ab7299...; the real install-update.bat + Update bat installed it
+  and the v1.4.3 app started (pythonw, window title 'Royal Ripper v1.4.3',
+  log started/Ready + 'The update to v1.4.3 finished.'); check_after spare
+  ALL CHECKS PASS (39/39 zip files match, settings 70/70 preserved, old_module
+  pruned, bats 1.4.3, staging/marker gone); the updated spare's own
+  check_app_update against the real release -> None (no loop). Evidence in
+  logs/rel143/rehearsal/.

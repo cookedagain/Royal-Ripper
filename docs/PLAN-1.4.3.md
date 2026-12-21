@@ -199,7 +199,7 @@ no changes to R1 protected code.
 - Test first: a suite check that no tracked doc under docs/ or root *.md (except the
   append-only NOTES history, checked by a count bound only) contains a local drive path.
 
-## Phase 6 - Release prep
+## Phase 6 - Release prep - DONE 19d082f
 - README "New in 1.4.3" from the phase results; version bump; suite on 3.12 and 3.14;
   kwarg sweep; GUI smoke; zip build; VirusTotal scan; SHA256SUMS; tag and release ONLY on
   the owner's explicit go. NOTES entry for the whole arc.
