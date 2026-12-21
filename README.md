@@ -1,6 +1,6 @@
 # Royal Ripper
 
-**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.4.2.zip, 0/64 engines (clean)](https://www.virustotal.com/gui/file/ff2e6060537fe2fedc5e9289002153cdfc5270c8dad6774bde5373c265c953e5).
+**VirusTotal:** every release zip is scanned before it ships - latest: [RoyalRipper-v1.4.3.zip, 0/65 engines (clean)](https://www.virustotal.com/gui/file/046113649067895a908cdb20270f47960767e9ac1e9b55a7ddd7dd1c0a57c390).
 
 A Windows GUI for yt-dlp for Australian free-to-air catch-up - ABC iView, 10, SBS On Demand, 7plus and 9Now - plus New Zealand's TVNZ+ and ThreeNow.
 Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - the same app, carried on and renamed.

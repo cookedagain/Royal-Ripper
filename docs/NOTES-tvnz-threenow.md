@@ -4723,3 +4723,35 @@ RoyalRipper.bat.
   35. Logged in docs/QOL-1.4.3.md Q5h-1 and Needs owner decision.
 - Gates: 983 tests OK on 3.14.6 (257.8 s) and 3.12.10 (257.0 s), skipped=28;
   pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
+
+## 1.4.3 Phase 6 - release prep and whole-arc close-out (2026-12-21)
+
+- Prep commit c4b896e95: README "New in 1.4.3" (plain-words rollback including
+  settings-from-newer kept as-is and restored on the next forward update, the
+  401 sign-in row, the blocked-DNS setting, the once-per-session save-failure
+  note, stale-session heal, subtitles explainer, 720p cap note, empty .srt
+  removal, cleaner reports, smaller fixes) + History line + TOC link; VERSION
+  and ripper/paths.py bumped to 1.4.3; the three bat markers stamped 1.4.3
+  (binary replace, BOM-free/CRLF kept); tests/suite_net version check and
+  docs/_gui_smoke121.py VERSION check updated to 1.4.3.
+- Gates for 1.4.3: 983 tests OK on 3.14.6 (257.9 s) and 3.12.10 (258.0 s),
+  skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
+- Zip built with tools/make_release.py: logs/rel143/RoyalRipper-v1.4.3.zip,
+  39 files, 348,394 bytes, SHA-256
+  046113649067895a908cdb20270f47960767e9ac1e9b55a7ddd7dd1c0a57c390; SHA256SUMS.txt
+  verified byte-for-byte; zip carries VERSION 1.4.3 and the New in 1.4.3 README.
+  RoyalRipper-AV-fix.bat ships beside the zip (logs/rel143 copy to be refreshed
+  from the repo copy at upload time: marker now 1.4.3).
+- VirusTotal (no API key; uploaded the exact zip via the in-app browser):
+  "The file has been analyzed. 0 of 65 security vendors flagged this file."
+  Permalink:
+  https://www.virustotal.com/gui/file/046113649067895a908cdb20270f47960767e9ac1e9b55a7ddd7dd1c0a57c390
+- README line 3 updated to that permalink (commit after c4b896e95); the shipped
+  zip's own README still cites the 1.4.2 scan (chicken-and-egg, as before).
+- Phase 6 is NOT marked DONE: tag v1.4.3, GitHub release and asset upload wait
+  for the owner's explicit go (AGENTS/RELEASING rule).
+- Whole-arc phases: 0/1 406c2202d, 2 98e835d97, 3 aa19d90ac, 4 58435919e,
+  5 75b0d251f, 5a ca6b9ed0d, 5b f824251ea, 5c b8ab24c1d, 5d 607b343b3,
+  5e 747d132c0, 5f f43216540, 5g 3503d763b, 5h 3555d2670, prep c4b896e95.
+- Needs owner decision (QOL Q5h-1): NOTES history holds 35 historical
+  drive-path lines; left untouched (append-only), test bounds count at 35.
