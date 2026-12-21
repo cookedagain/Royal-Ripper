@@ -14,7 +14,8 @@ import urllib.parse
 
 import ripper.update
 from ripper.paths import (APP_NAME, BASE_DIR, IS_WIN, LOG_DIR, NO_WINDOW,
-                          SETTINGS_FILE, SIGNIN_HINT, VERSION, load_settings)
+                          SETTINGS_FILE, SIGNIN_HINT, VERSION, load_settings,
+                          subs_explainer)
 from ripper.logs import scrub
 from ripper.tools import (TOOL_UPDATE_FILE, engine_for, load_engines,
                           open_path, popen, tool_path, tool_version)
@@ -193,6 +194,13 @@ def checkup_settings_file():
     return "OK", "it reads"
 
 
+def checkup_subtitles():
+    """What the subtitle options will produce, in the same plain words the caption
+    under the checkboxes shows."""
+    s = load_settings() or {}
+    return "OK", subs_explainer(s.get("subs", True), s.get("sidesubs", False))
+
+
 def checkup_updates():
     """The app's own version against GitHub, and the tools' update check age."""
     words, verdict = [], "OK"
@@ -231,6 +239,7 @@ def default_checkup_checks():
         ("Room on the drive", checkup_disk),
         ("The download folder", checkup_writable),
         ("The settings file", checkup_settings_file),
+        ("Subtitles", checkup_subtitles),
         ("Updates", checkup_updates),
     )
 

@@ -14,7 +14,7 @@ from ripper.library import flush_history, load_history, load_watch
 from ripper.logs import is_noisy_warning
 from ripper.net import set_proxies
 from ripper.nz import set_nz_proxy
-from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings, write_atomic
+from ripper.paths import APP_NAME, AUDIO_FORMATS, BASE_DIR, BROWSERS, CONTAINERS, FRAGMENTS, IS_WIN, LOG_DIR, MIGRATION_NOTES, MIN_QUALITIES, NFO_STYLES, PARALLEL, PRESET_KEYS, QUALITIES, SETTINGS_FILE, TEMPLATES, VERSION, load_settings, subs_explainer, write_atomic
 from ripper.sites import SEARCH_CHANNELS, _sweep_login_configs, supported_link
 from ripper.tools import APP_FILE, auto_assign_engines, open_path, open_url, stale_exe_note, tool_path
 from ripper.update import APP_REPO_URL, APP_UPDATE_DIR, finish_pending_update
@@ -314,10 +314,19 @@ class WindowMixin:
         r = ttk.Frame(opt); r.pack(fill="x", padx=6, pady=3)
         self.w_compat = ttk.Checkbutton(r, text="Prefer H.264/AAC", variable=self.v["compat"])
         self.w_compat.pack(side="left")
-        self.w_subs = ttk.Checkbutton(r, text="Subtitles (embed)", variable=self.v["subs"])
-        self.w_subs.pack(side="left", padx=8)
-        self.w_sidesubs = ttk.Checkbutton(r, text="Sidecar .srt", variable=self.v["sidesubs"])
+        subs_box = ttk.Frame(r)
+        subs_box.pack(side="left", padx=8)
+        subs_row = ttk.Frame(subs_box); subs_row.pack(anchor="w")
+        self.w_subs = ttk.Checkbutton(subs_row, text="Subtitles (embed)", variable=self.v["subs"])
+        self.w_subs.pack(side="left")
+        self.w_sidesubs = ttk.Checkbutton(subs_row, text="Sidecar .srt", variable=self.v["sidesubs"])
         self.w_sidesubs.pack(side="left", padx=8)
+        self._subs_note = tk.StringVar(value=subs_explainer(self.v["subs"].get(), self.v["sidesubs"].get()))
+        ttk.Label(subs_box, textvariable=self._subs_note, foreground="#888").pack(anchor="w")
+        def _show_subs_note(*_a):
+            self._subs_note.set(subs_explainer(self.v["subs"].get(), self.v["sidesubs"].get()))
+        self.v["subs"].trace_add("write", _show_subs_note)
+        self.v["sidesubs"].trace_add("write", _show_subs_note)
         ttk.Checkbutton(r, text="Embed metadata", variable=self.v["meta"]).pack(side="left")
         ttk.Checkbutton(r, text="Embed thumbnail", variable=self.v["thumb"]).pack(side="left", padx=8)
         ttk.Checkbutton(r, text="Save thumbnail (.jpg)", variable=self.v["thumbfile"]).pack(side="left")

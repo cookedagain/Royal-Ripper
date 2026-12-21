@@ -821,6 +821,43 @@ class NudgesTests(unittest.TestCase):
         self.assertEqual(ripper.jobs.disk_minimum_gb("nonsense"), 0)
         self.assertEqual(ripper.jobs.disk_minimum_gb(None), 0)
 
+class SubsExplainerTests(unittest.TestCase):
+    """Phase 4: one plain-words caption under the subtitles checkboxes, updated when
+    either toggles, and the same sentence as a line in the App checkup."""
+
+    BOTH = "Subs go inside the video and as separate .srt files next to it"
+    EMBED = ("Subs go inside the video only - some players (Windows Movies & TV) need the "
+             "separate .srt files instead")
+    SIDECAR = "Separate .srt files next to the video only"
+    NONE = "No subtitles"
+
+    def test_the_four_states_read_plainly(self):
+        e = ripper.paths.subs_explainer
+        self.assertEqual(e(True, True), self.BOTH)
+        self.assertEqual(e(True, False), self.EMBED)
+        self.assertEqual(e(False, True), self.SIDECAR)
+        self.assertEqual(e(False, False), self.NONE)
+
+    def test_the_grey_caption_follows_both_checkboxes(self):
+        import inspect
+        src = inspect.getsource(rr.App._build)
+        self.assertIn("subs_explainer(self.v[\"subs\"].get(), self.v[\"sidesubs\"].get())", src)
+        self.assertIn("self._subs_note = tk.StringVar", src)
+        self.assertIn("ttk.Label(subs_box, textvariable=self._subs_note, foreground=\"#888\")", src)
+        for key in ("subs", "sidesubs"):
+            self.assertIn('self.v["%s"].trace_add("write"' % key, src)
+
+    def test_the_checkup_carries_the_same_sentence(self):
+        with mock.patch.object(ripper.checkup, "load_settings",
+                               lambda: {"subs": False, "sidesubs": True}):
+            self.assertEqual(ripper.checkup.checkup_subtitles(), ("OK", self.SIDECAR))
+        with mock.patch.object(ripper.checkup, "load_settings", lambda: {}):
+            self.assertEqual(ripper.checkup.checkup_subtitles(), ("OK", self.EMBED))
+        titles = [t for t, _ in ripper.checkup.default_checkup_checks()]
+        self.assertIn("Subtitles", titles)
+        self.assertLess(titles.index("Subtitles"), titles.index("Updates"))
+
+
 class CheckupTests(unittest.TestCase):
     """The app checkup: a read-only mechanic's report. Every check answers in
     plain words with an OK/NOTE/FIX verdict, one bad probe can't sink the
@@ -828,7 +865,7 @@ class CheckupTests(unittest.TestCase):
 
     TITLES = ("The download tools", "The optional tools", "The sign-ins", "The sites",
               "The NZ connection", "Room on the drive", "The download folder",
-              "The settings file", "Updates")
+              "The settings file", "Subtitles", "Updates")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="checkup-")
@@ -890,6 +927,8 @@ class CheckupTests(unittest.TestCase):
         self.assertEqual(rows[4][0], "OK")            # the NZ connection
         self.assertEqual(rows[6], ("OK", "The download folder", "takes writes"))
         self.assertEqual(rows[7], ("OK", "The settings file", "it reads"))
+        self.assertEqual(rows[8][0:2], ("OK", "Subtitles"))
+        self.assertIn("Subs go inside the video only", rows[8][2])
         self.assertEqual(os.listdir(self.tmp), ["settings.json"])  # the write probe tidied itself
 
     def test_every_probe_failing_still_produces_the_full_report(self):

@@ -225,6 +225,19 @@ DEFAULTS = {
                              # connections or touchy accounts)
 }
 
+def subs_explainer(subs, sidesubs):
+    """What the two subtitle options will produce, in plain words (the caption under
+    the checkboxes and the App checkup's Subtitles line)."""
+    if subs and sidesubs:
+        return "Subs go inside the video and as separate .srt files next to it"
+    if subs:
+        return ("Subs go inside the video only - some players (Windows Movies & TV) need the "
+                "separate .srt files instead")
+    if sidesubs:
+        return "Separate .srt files next to the video only"
+    return "No subtitles"
+
+
 # The Options panel's keys - what an option preset captures and fills (Task 6).
 # The save folder stays out of a preset: presets travel between machines in the
 # setup zip, and a folder from another PC would be a bad thing to fill in.

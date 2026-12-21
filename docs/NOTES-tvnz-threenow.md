@@ -4491,3 +4491,19 @@ RoyalRipper.bat.
   once; a second auth failure falls through as before. 923 tests OK on 3.14.6 (253.0 s) and
   3.12.10 (252.1 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all good.
   Findings: docs/QOL-1.4.3.md Q3-1.
+
+## 1.4.3 Phase 3 follow-up tests + Phase 4 subtitles explainer (2026-12-21)
+
+- Pinned the untabled-site case for Phase 3 (commit 0bca02a18): StaleSessionHealTests now
+  also covers 10's "login required" (site not in SITE_CACHE_DIRS) and a 9Now 401 - neither
+  clears any cache folder nor retries; the row fails as before, 10 with its normal plain
+  words ("10 needs your 10 email and password ...") and 9Now's 401 with the generic
+  fallback (no friendly mapping today - noted).
+- Phase 4 test-first: SubsExplainerTests (3) in tests/suite_gui.py (red: 3 failures +
+  2 errors), then: ripper/paths.py subs_explainer(subs, sidesubs) with the four exact
+  sentences; ripper/gui/window.py _build packs the two subtitle checkboxes in a subs_box
+  with a grey caption (self._subs_note) under them, trace_add on subs and sidesubs;
+  ripper/checkup.py checkup_subtitles() + "Subtitles" row in default_checkup_checks before
+  Updates, same sentence; CheckupTests.TITLES updated. 928 tests OK on 3.14.6 (254.0 s)
+  and 3.12.10 (252.5 s), skipped=28; pyflakes clean; kwarg sweep OK (66); GUI smoke all
+  good. Findings: docs/QOL-1.4.3.md Q4-1.
