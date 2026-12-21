@@ -4436,3 +4436,19 @@ RoyalRipper.bat.
   main (7aedfd40e) and split only. No local netflix branch existed.
 - The parked Netflix item from the SBS-triage list (capture the manifest request shape next) is
   dropped with it.
+
+## Planning 1.4.3 - the explain-itself update (2026-12-21)
+
+- Owner asked what QoL/ease-of-use/optimisation work to do, then picked: the SBS-triage trio
+  (zero-byte sidecar hygiene, the site-best quality note, auto-heal stale site sessions), the
+  subtitles explainer, and a new rollback feature (install a previous version). Plan written
+  to docs/PLAN-1.4.3.md with per-phase test-first rules and exact hook points.
+- Key hook points found during planning: sidecar zero-byte branch jobs.py L2097-2103 (logs but
+  leaves the empty file); quality note queue.py L2466-2470 (already logs Got Np and best on
+  offer - only the requested-above-best case is silent); auth-shaped retry belongs in the
+  download retry loop with the site cache under ~/.cache/yt-dlp/<key>; subs caption under
+  window.py L317-320; rollback reuses ripper/update.py prepare_app_update + install script,
+  with a settings.json.pre-rollback backup and cfg_ver guardrail.
+- Out of scope, parked: phase-5 watchdog joins suite_perf, real-network soak, drag-and-drop,
+  History CSV export, auto-retry failed rows, reproducible zips (.gitattributes +
+  SOURCE_DATE_EPOCH).
