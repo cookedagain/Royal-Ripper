@@ -29,7 +29,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, auth_failure, build_args, cached_session_folder, clear_stale_session, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, join_row_pump, ohash_from_streamhash, parse_progress, pick_subs, probe_size, quality_cap_note, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, start_row_pump, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, RenameStuck, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, auth_failure, build_args, cached_session_folder, clear_stale_session, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, join_row_pump, ohash_from_streamhash, parse_progress, pick_subs, probe_size, quality_cap_note, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, start_row_pump, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -2625,6 +2625,8 @@ class QueueMixin:
                 try:
                     mux_mkvmerge(mkvmerge, tracks, st.subs, new_final, meta, on_start=self._set_proc)
                     self.log("Muxed with mkvmerge")
+                except RenameStuck:
+                    raise  # the mux itself succeeded - a re-mux can't fix a held file
                 except RuntimeError as e:
                     self.log("%s - using ffmpeg instead" % e)
                     mux_pack(ffmpeg, tracks, st.subs, new_final, meta, on_start=self._set_proc)

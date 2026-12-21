@@ -540,6 +540,39 @@ class GoneFolderRowFlow(unittest.TestCase):
                          "the words the failed row shows come from the ffmpeg fallback")
 
 
+    def test_a_stuck_final_rename_fails_gracefully_without_a_remux(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        app, logged = self._recipe_app()
+        st = self._st(d.name)
+        item = {"opts": st.o}
+
+        def log_like_the_app(text):
+            logged.append(text)
+            if ripper.jobs.keeps_item_line(text):
+                app.item_lines.append(text)
+
+        app.log = log_like_the_app
+        stuck = ripper.jobs.RenameStuck(
+            "Couldn't move the finished file into place - another program kept holding "
+            "it (often the antivirus scanning a fresh download): [WinError 5] "
+            "Access is denied: some path")
+        patches = self._recipe_patches([
+            mock.patch.object(ripper.gui.queue, "mux_mkvmerge", mock.MagicMock(side_effect=stuck)),
+            mock.patch.object(ripper.gui.queue, "mux_pack",
+                              mock.MagicMock(side_effect=AssertionError("the mux re-ran")))])
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.assertEqual(app._recipe_finish("yt-dlp", "i1", item, st), ("Failed", 1))
+        ripper.gui.queue.mux_pack.assert_not_called()
+        self.assertEqual(ripper.logs.friendly_error(app.item_lines),
+                         "The finished file was held by another program (often the "
+                         "antivirus scanning a fresh download) - Retry; the download "
+                         "resumes where it left off",
+                         "not the save-folder advice - the folder is fine")
+
+
 class ObservedGoodPins(unittest.TestCase):
     """The probe behaviours that were already right, pinned so they stay (check 1)."""
 

@@ -10,6 +10,24 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-21 (1.4.5 started: the SBS bugs)
+- Martin's SBS report: the final .mrtmp -> finished rename died with [WinError 5]
+  Access is denied after a fully successful download + mux on a USB drive, shown as
+  "Can't save there - pick another folder" (wrong advice), no auto-retry, full
+  re-download on retry. Root cause: _replace_when_free re-raised OSError and
+  _recipe_finish catches only RuntimeError, so it crashed past the graceful path.
+  Fixed: escalating waits (about a minute), read-only destination cleared,
+  copy-into-place fallback, RenameStuck (a RuntimeError) that skips the re-mux
+  fallback, an honest friendly_error line, FILELOCK_TEXT covers the new wording.
+  Test-first: six new tests, all failing on the untouched code first.
+- Gates green on 3.14 (992 OK/28 skips, perf 8 OK alone, pyflakes clean, kwarg
+  sweep OK (66), GUI smoke all good). NOTE: Python 3.12.10 is not installed on
+  this machine - the 3.12 gate leg is owed by the other device.
+- Next: PLAN-1.4.5 Phase 2 (Martin's CBC tail-resume idea, R&D against a fixture
+  work dir), Phase 3 (README DRM-wording pass, owner can strike it).
+- Owner's framing: Paramount Plus (and anything beyond Aussie/NZ) is a separate
+  project - not tracked or backlog-ed here.
+
 2026-12-21 (1.4.4 published + follow-ups)
 - v1.4.4 pushed (main + tag) and published with zip + SHA256SUMS.txt + AV-fix bat;
   uploaded zip re-downloaded and hash-verified.

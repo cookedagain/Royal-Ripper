@@ -400,22 +400,50 @@ def pick_subs(files):
     return out
 
 
-def _replace_when_free(src, dest, tries=8, wait=1):
-    """os.replace that waits out the antivirus briefly holding a just-written file open."""
-    for n in range(tries):
+class RenameStuck(RuntimeError):
+    """The finished file couldn't take its final name - another program kept holding it."""
+
+
+def _replace_when_free(src, dest, waits=(1, 1, 2, 3, 5, 8, 13, 21)):
+    """os.replace that waits out the antivirus briefly holding a just-written file open.
+    The waits escalate (about a minute in all - a multi-GB file on a slow USB drive can
+    be scanned for far longer than the old 8 x 1 s). A read-only destination is cleared -
+    the attribute alone blocks the rename with the same Access-denied. When the rename
+    still won't go, the file is copied into place instead (reading a held file usually
+    still works) and the .mrtmp temp is removed best-effort - one that won't delete
+    stays for a later run to tidy. Raises RenameStuck (never OSError) when even the
+    copy fails, so callers' RuntimeError handling sees a graceful failure."""
+    err = None
+    for n in range(len(waits) + 1):
         try:
             os.replace(src, dest)
             return
-        except OSError:
-            if n == tries - 1:
-                raise
-            time.sleep(wait)
+        except OSError as e:
+            err = e
+            if os.path.exists(dest):  # a read-only leftover blocks the rename
+                try:
+                    os.chmod(dest, 0o666)
+                except OSError:
+                    pass
+            if n < len(waits):
+                time.sleep(waits[n])
+    try:
+        shutil.copyfile(src, dest)
+    except OSError:
+        raise RenameStuck(
+            "Couldn't move the finished file into place - another program kept holding "
+            "it (often the antivirus scanning a fresh download): %s" % err)
+    try:
+        os.remove(src)
+    except OSError:
+        pass  # the .mrtmp stays; a later run tidies it
 
 
 # One automatic retry is worth it for failures that usually clear themselves: a file the
 # antivirus held for a moment, a network hiccup, SBS refusing a stale cookie session.
 FILELOCK_TEXT = re.compile(r"being used by another process|winerror 32|permission denied|"
-                           r"error opening file|unable to rename|failed to rename", re.I)
+                           r"error opening file|unable to rename|failed to rename|"
+                           r"couldn't move the finished file", re.I)
 NET_RETRY_TEXT = re.compile(r"timed out|timeout|connection reset|connection refused|"
                             r"unable to download webpage|temporary failure|getaddrinfo failed|"
                             r"http error 5\d\d|remote end closed|no connection could be made|"

@@ -1674,6 +1674,93 @@ class TrackLanguagesTests(unittest.TestCase):
         self.assertEqual(args[args.index("--sub-langs") + 1], "all,-live_chat")
         self.assertIn("--embed-subs", args)
 
+class FinalRenameTests(unittest.TestCase):
+    """1.4.5: the final .mrtmp -> finished rename can't be blocked into a hard fail.
+    Martin's report (2026-12-21, RR on a USB drive): a fully successful SBS download and
+    mux died at the rename with [WinError 5] Access is denied, was shown as "Can't save
+    there - pick another folder in Settings" (wrong - the folder was fine) and a retry
+    re-downloaded everything. The waits now escalate, a read-only destination is cleared,
+    a rename that won't go is answered by a copy into place, and only a copy that fails
+    too raises - RenameStuck, a RuntimeError, so the graceful Failed path sees it."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = d.name
+        self.src = os.path.join(self.d, "ep.mrtmp.mkv")
+        self.dest = os.path.join(self.d, "ep.mkv")
+        open(self.src, "wb").write(b"muxed")
+
+    class _OsWrap:
+        """The real os module with a replace that blocks the first `blocks` calls."""
+
+        def __init__(self, real, blocks):
+            self._real, self.blocks, self.calls = real, blocks, 0
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def replace(self, src, dest):
+            self.calls += 1
+            if self.blocks > 0:
+                self.blocks -= 1
+                raise OSError(13, "Access is denied")
+            return self._real.replace(src, dest)
+
+    def _with_os(self, blocks):
+        wrap = self._OsWrap(ripper.jobs.os, blocks)
+        real = ripper.jobs.os
+        ripper.jobs.os = wrap
+        self.addCleanup(setattr, ripper.jobs, "os", real)
+        return wrap
+
+    def test_a_briefly_held_rename_waits_it_out(self):
+        wrap = self._with_os(blocks=3)
+        ripper.jobs._replace_when_free(self.src, self.dest, waits=[0, 0, 0, 0])
+        self.assertTrue(os.path.isfile(self.dest))
+        self.assertFalse(os.path.exists(self.src))
+        self.assertEqual(wrap.calls, 4)  # three blocks, then the fourth try went through
+
+    def test_a_read_only_destination_is_cleared_and_replaced(self):
+        self._with_os(blocks=99)
+        open(self.dest, "wb").write(b"old")
+        os.chmod(self.dest, 0o444)  # read-only - the rename alone can't shift it
+        self.addCleanup(os.chmod, self.dest, 0o666)  # let the temp dir clean up
+        ripper.jobs._replace_when_free(self.src, self.dest, waits=[0])
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), b"muxed")
+        self.assertFalse(os.path.exists(self.src))
+
+    def test_a_rename_that_never_frees_copies_into_place(self):
+        self._with_os(blocks=99)
+        ripper.jobs._replace_when_free(self.src, self.dest, waits=[0, 0])
+        self.assertTrue(os.path.isfile(self.dest))
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), b"muxed")
+        self.assertFalse(os.path.exists(self.src), "the .mrtmp temp is gone once published")
+
+    def test_a_copy_that_fails_too_raises_renamestuck_and_keeps_the_temp(self):
+        self._with_os(blocks=99)
+        real_copy = ripper.jobs.shutil.copyfile
+        self.addCleanup(setattr, ripper.jobs.shutil, "copyfile", real_copy)
+
+        def held(src, dest):
+            raise OSError(13, "Access is denied")
+
+        ripper.jobs.shutil.copyfile = held
+        with self.assertRaises(ripper.jobs.RenameStuck) as ctx:
+            ripper.jobs._replace_when_free(self.src, self.dest, waits=[0, 0])
+        self.assertIn("Couldn't move the finished file into place", str(ctx.exception))
+        self.assertTrue(os.path.isfile(self.src), "the finished file is kept for a retry")
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_the_stuck_rename_counts_as_a_filelock_for_the_auto_retry(self):
+        self.assertTrue(ripper.jobs.filelock_hit(
+            ["Couldn't move the finished file into place - another program kept holding "
+             "it (often the antivirus scanning a fresh download): [WinError 5] "
+             "Access is denied: some path"]))
+
+
 class OnlyNewTests(unittest.TestCase):
     """The queue-only-new preference: a show page queues only the episodes the
     history doesn't have, matched loosely enough to survive the ways the same

@@ -60,6 +60,9 @@ FRIENDLY_ERRORS = (
     (r"certificate_verify_failed|certificate verify failed",
      "A security check was blocked (antivirus?) - see the log"),
     (r"no space left|errno 28|disk full|not enough space|low on space", "The save drive is full"),
+    (r"couldn't move the finished file into place",
+     "The finished file was held by another program (often the antivirus scanning a fresh "
+     "download) - Retry; the download resumes where it left off"),
     (r"permission denied|access is denied|errno 13", "Can't save there - pick another folder in Settings"),
     (r"cannot find the path|no such file or directory",
      "The save folder is gone - plug the drive back in or pick another folder in Settings"),

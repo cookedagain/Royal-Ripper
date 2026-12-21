@@ -5028,3 +5028,44 @@ RoyalRipper.bat.
   docs/RELEASING.md step 4 (quota notes: 4 req/min, 500/day free key). The key was not
   in the environment yet on this machine - the first API scan will be the next
   release's zip; the snippet is compile-checked.
+
+## 1.4.5 started: the SBS final-rename fix (2026-12-21)
+
+- Martin's report (USB thumb drive M:, RR 1.1.8): SBS Mastermind S08E83 - download and mux
+  succeeded, then [WinError 5] Access is denied moving ...mrtmp.mkv onto the final name,
+  shown as "Can't save there - pick another folder in Settings" (wrong - the folder was
+  fine), the item Failed, and a full re-download on retry. Owner's framing: everything
+  beyond Aussie/NZ (Paramount Plus included) is a separate project, NOT tracked here; this
+  branch is the SBS bugs. Plan: docs/PLAN-1.4.5.md (4 phases: the rename fix, Martin's CBC
+  tail-resume idea, a README DRM-wording pass, release prep).
+- Root cause (verified live in 1.4.4 too, and present in Martin's 1.1.8): _replace_when_free
+  (ripper/jobs.py) retried the rename 8 x 1 s then re-raised OSError; the mux tail
+  (gui/queue.py _recipe_finish) catches only RuntimeError, so the OSError bypassed both the
+  mkvmerge->ffmpeg fallback and the graceful Failed path into the generic handler (the
+  "Couldn't download ..." line), and logs.py mapped "access is denied" to the save-folder
+  advice. No auto-retry classifier matched, so it was a hard fail every time.
+- Fix: _replace_when_free now waits with escalating waits (1,1,2,3,5,8,13,21 - about a
+  minute, for antivirus scans of multi-GB files on slow USB), clears a read-only
+  destination, and on final rename failure copies the file into place (reading a held file
+  usually still works), then removes the .mrtmp best-effort - a temp that won't delete
+  stays for a later run to tidy. If even the copy fails: new ripper.jobs.RenameStuck (a
+  RuntimeError) with an honest message - it takes the graceful Failed path, and
+  _recipe_finish re-raises it past the mkvmerge->ffmpeg fallback (a re-mux can't fix a held
+  file). logs.py gives the wording its own friendly line ABOVE the access-denied rule
+  (first match wins); FILELOCK_TEXT also matches the new line, so the queue's existing
+  one-more-attempt filelock retry covers it (the retry resumes yt-dlp's fragments from the
+  surviving work dir).
+- Test-first: five FinalRenameTests in tests/suite_queue.py (a brief lock is waited out; a
+  read-only destination is cleared and replaced; a never-freeing rename -> the copy
+  publishes and the temp is gone; a copy that fails too -> RenameStuck with the temp kept;
+  the new line counts as a filelock for the auto-retry) plus
+  GoneFolderRowFlow.test_a_stuck_final_rename_fails_gracefully_without_a_remux in
+  tests/suite_phase3.py ((Failed, 1) not the crash path, mux_pack never called,
+  friendly_error returns the held-file line, not the save-folder advice). All failed on the
+  untouched code first (TypeError / AttributeError / False), then passed.
+- Gates on 3.14 ONLY - Python 3.12.10 is not installed on this machine (C:/Python312
+  missing, py launcher lists only 3.14): full suite 992 OK (28 skips; 986 + these six new
+  tests; the skip count varies with environment), perf suite alone 8 OK, pyflakes clean
+  (royalripper.py, tests/test_royalripper.py, every tests/suite_*.py), kwarg sweep OK (66),
+  GUI smoke "all good", protected block + working-folder guard green inside the full suite.
+  The 3.12 leg is owed by the other device (WORKLOG carries the handover note).
