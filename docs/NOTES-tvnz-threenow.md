@@ -4382,3 +4382,39 @@ RoyalRipper.bat.
   Contents index now start at New in 1.4.2 - both had been missed by the FINAL-prep stamp (the
   sweep's version gates checked stamps, not the TOC). No other README text claimed pre-release
   status; the beta-channel section is feature documentation, unchanged.
+
+## The SBS triage - Discord reports after the 1.4.2 publish (2026-12-21)
+
+- Reports from the Discord chat: BanjoJ six zero-byte .srt sidecars on 1.4.2 (S07E07, Going Places
+  with Ernie Dingo); Fred121 errors on SBS and only 720p (reinstalled 1.4.1, still 720p);
+  smartpatrol no subtitles unless embed-subtitles ticked, on an older version too, also 720p.
+- Read-only probes (C:/Users/oopsc/AppData/Local/Temp/opencode/sbs_probe/probe*.py, live public
+  reads + the live install's yt-dlp/plugin tree, no real downloads, no user state touched):
+- 720p is SBS-side, sitewide, all versions affected. Playback-API manifest heights for three shows
+  across three eras: S07E07 [270,432,576,720], Hudson & Rex S8E1 [270,432,576,720], Dateline
+  [224,360,576,720]. The catalogue (catalogue.pr.sbsod.com/mpx-media/<id>) advertises
+  qualities: [HD] - nothing above HD exists for the title. The app's -S res:1080 already takes
+  the best available; 720 is what SBS serves.
+- No alternate pathway still serves 1080: the playback API (playback.pr.sbsod.com/stream/<id>)
+  rejects every body variant with 400 (omit streamProviders, empty list, AES_HLS-only, DASH
+  provider names, no-drm key) - only the plugin's exact body is accepted; of the three requested
+  providers only AES_HLS returns a real URL, the two GoogleDAI ones come back with empty urls
+  (yt-dlp skips them, as always).
+- Zero-byte srts did NOT reproduce: today all six advertised textTracks (ar/en/ko/vi/zh-Hans/
+  zh-Hant) fetch at 119,540-150,089 B and yt-dlp --write-subs --skip-download produced six healthy
+  69-96 KB srts, exit 0. Points at a transient SBS outage window Dec 19-20 (Fred's errors the same
+  day corroborate). The app is already clean on this path: jobs.write_srt_sidecars logs and skips
+  zero-byte ffmpeg writes, and the mux skips blank tracks (srt_cues check) - BanjoJ's empty files
+  most likely came from yt-dlp's own --write-subs during the outage, not the app's writer.
+- New finding: SBS playback API now requires a session. Unsigned POSTs get HTTP 401 (Origin/
+  Referer do not help); the Bearer from the cached session works. The sbsfix2026 plugin
+  self-authenticates anonymously and caches the session at ~/.cache/yt-dlp/sbs/sbs_data.json
+  (JWT, exp 14:41 same-day, refreshed by app runs) - which is why yt-dlp runs keep working. A user
+  whose session refresh failed during the Dec 19-20 outage would see exactly errors-on-SBS
+  until yt-dlp re-authenticates; clearing the yt-dlp cache or simply retrying later re-auths.
+- Verdict for the Discord replies: (1) 720p is the site cap today, not an app bug - nothing
+  above 720 exists on SBS side (their own catalogue says HD); any version would get 720.
+  (2) the zero-byte srts look like the transient SBS outage of Dec 19-20, not reproducible now;
+  embedded subs (smartpatrol working path) and sidecars both come from the same healthy tracks.
+- Owner-decidable improvements, not implemented: log the site best-quality when the requested
+  quality is unavailable; delete/rename zero-byte sidecar files with a plain log line.
