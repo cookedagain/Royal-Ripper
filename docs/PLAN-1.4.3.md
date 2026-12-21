@@ -190,7 +190,7 @@ no changes to R1 protected code.
 - Test first: report text with -p secret / -u user:pass / --password=x -> scrubbed;
   system.txt has no extra key; .gitignore lines present.
 
-## Phase 5h - CLAUDE.md and no local drive paths in tracked docs
+## Phase 5h - CLAUDE.md and no local drive paths in tracked docs - DONE 3555d2670
 - CLAUDE.md rewritten to match AGENTS.md: package layout (royalripper.py + the ripper/
   modules), the gates, the current test count (981 at time of writing), no local drive
   paths; and no local drive paths in tracked docs - AGENTS.md, the plans and SWEEP
