@@ -198,7 +198,7 @@ DEFAULTS = {
     "template": "Title", "compat": True, "subs": True, "sidesubs": False, "meta": True, "thumb": False,
     "playlist": True, "archive": False, "cookies": "None", "signin_browser": "Auto (Firefox first)",
     "rate": "", "extra": "", "frags": "4",
-    "aria2": False, "recipes": True, "syscerts": False, "nightly": True,
+    "aria2": False, "recipes": True, "syscerts": False, "nightly": True, "doh_fallback": True,
     "advanced": False, "autoupdate": True, "recipes_off": "",
     "ten_season": False,  # on 10, a pasted episode link queues its whole season (opt-in)
     "onlynew": True,  # queueing a show page queues only the episodes the history doesn't have

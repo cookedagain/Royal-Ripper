@@ -649,11 +649,90 @@ class DohTests(unittest.TestCase):
     def test_blank_or_busy_lookups_answer_nothing(self):
         self.assertEqual(ripper.net.doh_resolve(""), [])
         self.assertEqual(ripper.net.doh_resolve(None), [])
-        ripper.net._doh_state["busy"] = True
+        ripper.net._doh_local.busy = True
         try:
             self.assertEqual(ripper.net.doh_resolve("x.example"), [])
         finally:
-            ripper.net._doh_state["busy"] = False
+            ripper.net._doh_local.busy = False
+
+    def test_three_threads_resolving_at_once_all_get_answers(self):
+        barrier = threading.Barrier(3)
+
+        def fake(template, host):
+            barrier.wait(timeout=5)
+            return ["10.0.0." + host.split(".")[0].lstrip("t")]
+        ripper.net._doh_query = fake
+        results = {}
+
+        def work(n):
+            results[n] = ripper.net.doh_resolve("t%d.example" % n)
+        ts = [threading.Thread(target=work, args=(n,)) for n in (1, 2, 3)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=15)
+        self.assertEqual(results, {1: ["10.0.0.1"], 2: ["10.0.0.2"], 3: ["10.0.0.3"]})
+
+    def test_re_entry_on_the_same_thread_answers_nothing_without_a_lookup(self):
+        seen, nested = [], []
+
+        def fake(template, host):
+            seen.append(host)
+            if host == "outer.example":
+                nested.append(ripper.net.doh_resolve("inner.example"))
+                return ["1.2.3.4"]
+            return ["9.9.9.9"]
+        ripper.net._doh_query = fake
+        self.assertEqual(ripper.net.doh_resolve("outer.example"), ["1.2.3.4"])
+        self.assertEqual(nested, [[]])
+        self.assertEqual(seen, ["outer.example"])
+        self.assertNotIn("inner.example", ripper.net._doh_cache)
+
+    def test_the_fallback_is_logged_once_per_session(self):
+        import socket as socket_mod
+        real_orig, real_resolve = ripper.net._doh_state["orig"], ripper.net.doh_resolve
+        self.addCleanup(ripper.net._doh_state.__setitem__, "orig", real_orig)
+        self.addCleanup(setattr, ripper.net, "doh_resolve", real_resolve)
+        self.addCleanup(ripper.net._doh_state.__setitem__, "noted",
+                        ripper.net._doh_state.get("noted"))
+        self.addCleanup(ripper.net._doh_state.__setitem__, "log",
+                        ripper.net._doh_state.get("log"))
+
+        def refused(host, port, *a, **kw):
+            raise socket_mod.gaierror(11001, "lookup failed")
+        ripper.net._doh_state["orig"] = refused
+        ripper.net._doh_state["noted"] = False
+        lines = []
+        ripper.net.set_doh_log(lines.append)
+        ripper.net.doh_resolve = lambda host: ["203.0.113.9"]
+        socket_mod.getaddrinfo("one.example", 443)
+        socket_mod.getaddrinfo("two.example", 443)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("DNS", lines[0])
+
+    def test_doh_fallback_setting_defaults_on_and_off_uninstalls_it(self):
+        import socket as socket_mod
+        self.assertIs(ripper.paths.DEFAULTS["doh_fallback"], True)
+        self.addCleanup(ripper.net.set_doh_fallback, True)
+        self.assertTrue(ripper.net._doh_state["on"])
+        ripper.net.set_doh_fallback(False)
+        self.assertFalse(ripper.net._doh_state["on"])
+        self.assertIs(socket_mod.getaddrinfo, ripper.net._doh_state["orig"])
+        ripper.net.set_doh_fallback(True)
+        self.assertTrue(ripper.net._doh_state["on"])
+        self.assertEqual(getattr(socket_mod.getaddrinfo, "__module__", ""), "ripper.net")
+
+    def test_the_workaround_setting_is_wired_into_the_app_and_settings_dialog(self):
+        import inspect
+        import ripper.gui.dialogs
+        import ripper.gui.updates
+        src = inspect.getsource(ripper.gui.dialogs.DialogsMixin.settings_dialog)
+        self.assertIn("Work around blocked DNS", src)
+        self.assertIn('self.v["doh_fallback"]', src)
+        self.assertIn("_doh_changed", src)
+        self.assertIn("set_doh_fallback", inspect.getsource(rr.App.__init__))
+        self.assertIn("set_doh_log", inspect.getsource(rr.App.__init__))
+        self.assertIn("set_doh_fallback", inspect.getsource(ripper.update.headless_update))
 
     def test_a_failed_lookup_falls_back_to_doh(self):
         import socket as socket_mod

@@ -458,6 +458,8 @@ def headless_update(full=False, log=print):
         log(MIGRATION_NOTES.pop(0))
     ripper.paths.set_use_nightly(s.get("nightly"))
     ripper.net.set_use_system_certs(s.get("syscerts"))
+    ripper.net.set_doh_fallback(s.get("doh_fallback", True))  # Work around blocked DNS
+    ripper.net.set_doh_log(log)
     for label, name, fn in SETUP_TOOLS:
         if name == "yt-dlp" or (tool_path(name) and not full):
             continue

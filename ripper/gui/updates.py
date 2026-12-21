@@ -433,6 +433,12 @@ class UpdatesMixin:
         self.log("Windows certificate checks %s." % ("on" if ripper.net.USE_SYSTEM_CERTS else "off"))
         self.save_settings()
 
+    def _doh_changed(self):
+        on = self.v["doh_fallback"].get()
+        ripper.net.set_doh_fallback(on)
+        self.save_settings()
+        self.log("Blocked-DNS workaround %s." % ("on" if on else "off"))
+
     def diagnose_clicked(self):
         """Ask for a URL, list what the site offers for it, and save a shareable report."""
         if self.busy_tools or self.running:

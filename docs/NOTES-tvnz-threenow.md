@@ -4587,3 +4587,27 @@ RoyalRipper.bat.
 - Gates: 957 tests OK on 3.14.6 (256.3 s) and 3.12.10 (256.5 s), skipped=28;
   pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
   docs/QOL-1.4.3.md Q5b-1.
+
+## 1.4.3 Phase 5c - DoH recursion guard per thread + workaround setting (2026-12-21)
+
+- Test-first: 5 new tests in tests/suite_net.py DohTests (plus the existing busy
+  test moved to _doh_local): three threads calling doh_resolve at once through a
+  barrier all get answers; re-entry on the same thread returns [] without a query
+  or cache entry; the fallback is logged once per session (two failed lookups -> one
+  line); doh_fallback defaults on and set_doh_fallback(False) restores the original
+  getaddrinfo while True re-installs it; the Settings dialog/App/headless_update
+  wiring ("Work around blocked DNS", self.v["doh_fallback"], _doh_changed,
+  set_doh_fallback, set_doh_log). All red, then green (12 DoH tests).
+- ripper/net.py: _doh_state["busy"] global replaced by threading.local()
+  _doh_local.busy so one thread's lookup never blanks another's and only the
+  re-entering thread gets []. _doh_state gains "noted"/"log"; set_doh_log,
+  _note_doh_used (DOH_NOTE logged once per session on the first successful
+  fallback), _uninstall_doh_fallback and set_doh_fallback.
+- ripper/paths.py DEFAULTS doh_fallback True; ripper/gui/dialogs.py Settings General
+  checkbox "Work around blocked DNS ..."; ripper/gui/updates.py _doh_changed saves
+  and logs; ripper/gui/window.py App.__init__ calls set_doh_fallback + set_doh_log;
+  ripper/update.py headless_update does the same.
+- Gates: 962 tests OK on 3.12.10 (256.6 s) and 3.14.6 (256.6 s; first 3.14 run hit
+  the known unrelated timing flake test_sweep_keeps_fresh_files_and_removes_old_ones,
+  passes standalone and on rerun), skipped=28; pyflakes clean; kwarg sweep OK (66);
+  GUI smoke all good. Findings: docs/QOL-1.4.3.md Q5c-1.

@@ -152,6 +152,8 @@ class WindowMixin:
         set_proxies(s.get("proxies", ""))
         set_nz_proxy(s.get("nz_proxy", ""))
         ripper.net.set_use_system_certs(s.get("syscerts"))
+        ripper.net.set_doh_fallback(s.get("doh_fallback", True))  # Work around blocked DNS
+        ripper.net.set_doh_log(self.log)
         ripper.paths.set_use_nightly(s.get("nightly"))
         if ripper.paths.SWITCH_TO_NIGHTLY:
             self.save_settings()

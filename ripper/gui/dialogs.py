@@ -629,6 +629,8 @@ class DialogsMixin:
             "and you'll go back to the normal releases at the next stable release.")).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Use Windows certificate checks (for antivirus HTTPS scanning / filtered networks)",
                         variable=self.v["syscerts"], command=self._syscerts_changed).pack(anchor="w", **pad)
+        ttk.Checkbutton(g, text="Work around blocked DNS (ask a public DNS service when the normal lookup fails)",
+                        variable=self.v["doh_fallback"], command=self._doh_changed).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="On 10, a pasted episode link queues its whole season (not just that episode)",
                         variable=self.v["ten_season"]).pack(anchor="w", **pad)
         ttk.Checkbutton(g, text="Offer links I've copied",

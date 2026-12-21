@@ -9,6 +9,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -119,7 +120,26 @@ def open_site(req, timeout, *a, **kw):
 _DOH_RESOLVERS = ["https://1.1.1.1/dns-query?name=%s&type=A",
                   "https://8.8.8.8/resolve?name=%s&type=A"]
 _doh_cache = {}          # host -> (expires, [ip, ...])
-_doh_state = {"on": False, "orig": None, "busy": False}
+_doh_state = {"on": False, "orig": None, "noted": False, "log": None}
+_doh_local = threading.local()  # per-thread recursion guard: one thread's lookup never blocks another
+DOH_NOTE = "The usual name lookup didn't work, so Royal Ripper asked a public DNS service instead."
+
+
+def set_doh_log(log):
+    """Where the once-per-session 'fallback was used' line goes (the app log)."""
+    _doh_state["log"] = log
+
+
+def _note_doh_used():
+    if _doh_state["noted"]:
+        return
+    _doh_state["noted"] = True
+    log = _doh_state.get("log")
+    if log:
+        try:
+            log(DOH_NOTE)
+        except Exception:
+            pass
 
 
 def _doh_query(template, host):
@@ -136,12 +156,12 @@ def doh_resolve(host):
     """The addresses for host via the public DoH resolvers (the system resolver already
     said no). -> [] when they don't know it either; results are cached for a bit."""
     host = (host or "").strip().strip(".").lower()
-    if not host or _doh_state["busy"]:
+    if not host or getattr(_doh_local, "busy", False):
         return []
     hit = _doh_cache.get(host)
     if hit and hit[0] > time.time():
         return list(hit[1])
-    _doh_state["busy"] = True
+    _doh_local.busy = True
     try:
         for template in _DOH_RESOLVERS:
             try:
@@ -154,7 +174,7 @@ def doh_resolve(host):
         _doh_cache[host] = (time.time() + 60, [])  # nobody knows it - don't hammer them
         return []
     finally:
-        _doh_state["busy"] = False
+        _doh_local.busy = False
 
 
 def _install_doh_fallback():
@@ -172,11 +192,29 @@ def _install_doh_fallback():
             ips = doh_resolve(host)
             if not ips:
                 raise
+            _note_doh_used()
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
                      (ip, port if isinstance(port, int) else 0)) for ip in ips]
 
     socket.getaddrinfo = getaddrinfo
     _doh_state["on"] = True
+
+
+def _uninstall_doh_fallback():
+    if not _doh_state["on"]:
+        return
+    orig = _doh_state.get("orig")
+    if orig is not None:
+        socket.getaddrinfo = orig
+    _doh_state["on"] = False
+
+
+def set_doh_fallback(on):
+    """Switch the public-DoH fallback at runtime (Settings > Work around blocked DNS)."""
+    if on:
+        _install_doh_fallback()
+    else:
+        _uninstall_doh_fallback()
 
 
 _install_doh_fallback()
