@@ -4755,3 +4755,86 @@ RoyalRipper.bat.
   5e 747d132c0, 5f f43216540, 5g 3503d763b, 5h 3555d2670, prep c4b896e95.
 - Needs owner decision (QOL Q5h-1): NOTES history holds 35 historical
   drive-path lines; left untouched (append-only), test bounds count at 35.
+
+## 1.4.3 release rehearsal on the built zip (2026-12-21)
+
+- Owner-requested rehearsal before the tag, on the built zip
+  046113649067895a908cdb20270f47960767e9ac1e9b55a7ddd7dd1c0a57c390 (verified
+  against SHA256SUMS.txt) with the real shipped v1.4.2 zip (ff2e6060...) and
+  the real shipped v1.4.0 zip (b035d9d8...) against a local GitHub stand-in.
+  Harness + evidence archived at logs/rel143/rehearsal/ (81 files).
+- Forward 1.4.2 -> 1.4.3, checks a-i ALL CHECKS PASS on BOTH the .py and the exe
+  legs (the exe leg first built its own real v1.4.2 RoyalRipper.exe with --build,
+  self-check reports v1.4.2): (a) v1.4.2's own updater accepted v1.4.3 as newer;
+  (b) user files preserved - 70/70 fixture settings values, archive/history/
+  watchlist/logins/engines/store plugin/ffmpeg/ffprobe/aria2c/N_m3u8DL-RE/7zr
+  unchanged; only settings.json (app save; added doh_fallback + serial keys),
+  bin/yt-dlp.exe and the bundled plugins updated by the app itself; (c) app
+  started from the .py (pythonw, window title 'Royal Ripper v1.4.3') and from the
+  rebuilt exe (RoyalRipper process, same title, exe --version self-check 1.4.3,
+  bin/.exe-version 1.4.3); (d) old_module.py + pycache pruned by the MANIFEST;
+  (e) recorded main() start on both legs: zero dialogs, no wizard, settings
+  preserved, started/Ready logged; (f) updated code VERSION 1.4.3, plugins rows
+  right (storeplug with repo, bundled 'Royal Ripper (built in)'), watchlist/
+  history/archive loaded, first_run_needed False, 1.4.3 code markers aboard;
+  (g) updated install's own check_app_update against the same v1.4.3 -> None,
+  and a full repeat Update RoyalRipper.bat exit 0 changed 0 files on py (exe:
+  only RoyalRipper.exe rebuilt to 1.4.3, allowed), app started Ready; (h)
+  SHA256SUMS fetched and zip SHA-256 verified, downloaded bytes equal the built
+  zip, 39/39 zip files landed and match the zip; (i) both bats stamped 1.4.3,
+  BOM-free, CRLF, @echo off; staging + pending marker tidied.
+- Interrupted copy leg (int): real v1.4.2 install, v1.4.2's prepare wrote the
+  pending marker; install-update.bat killed (robocopy stopped) as the new 1.4.3
+  launcher landed (caught entry 1.4.3, launcher 1.4.3, old_module still there,
+  marker + staging present, 25 ripper py files); restarted through the real
+  RoyalRipper.bat: the 5b rescue re-ran the copy, the app logged 'The update to
+  v1.4.3 finished.' + Ready; check_after int ALL CHECKS PASS (39/39 zip files
+  match, staging and marker gone, user files preserved, bats 1.4.3).
+- Rollback end to end (real 1.4.3 install with 'Show / Season folders', real
+  1.4.3 App + real Tools > Install a different version dialog against the
+  stand-in): dialog rows v1.4.3 'this one' (greyed), v1.4.2 and v1.4.0
+  selectable, v1.3.2 'too old to roll back to' (greyed); selecting the running
+  version kept Install disabled, selecting 1.4.0 enabled it; Install fetched
+  and SHA-256 verified the real v1.4.0 zip, wrote settings.json.pre-rollback
+  (+ .version 1.4.3), rollback.json and the rollback pending marker; the real
+  install-update.bat + 1.4.0 Update bat installed and started v1.4.0 (window
+  title 'Royal Ripper v1.4.0', log started/Ready). Closing 1.4.0 saved its
+  defaults (naming reset to 'Title', newer keys dropped, 64 keys) and its
+  MANIFEST pruned saver.py/lock.py/gui/gaps.py; backup intact; ALL CHECKS PASS.
+- Rollback forward 1.4.0 -> 1.4.3: 1.4.0's own check_app_update against
+  latest=v1.4.0 returned None three times (never re-offers itself in a loop);
+  against latest=v1.4.3 it offered v1.4.3 forward; 1.4.0's own prepare fetched
+  and SHA-256 verified the built zip; the real install-update.bat + 1.4.3 Update
+  bat delivered: naming restored to 'Show / Season folders', nfo Off, all 70
+  fixture values preserved, newer keys restored (size_estimates True,
+  clipboard_offer False), backup renamed settings.json.pre-rollback.restored
+  (+ .restored.version 1.4.3), staging gone, the stale rollback pending marker
+  resolved away, v1.4.3 started/Ready, recorded start zero dialogs/no wizard;
+  updated 1.4.3's own check against the same release None (no loop). ALL CHECKS
+  PASS.
+- 5b guard leg: in a clean 1.4.3 install, 1.4.3's own rollback_releases +
+  prepare_app_update(rollback=True) staged a real rollback (rollback.json
+  {version 1.4.0, from 1.4.3}, pending rollback true, backup .version 1.4.3,
+  staged real 1.4.0 zip tree including RoyalRipper.bat); started directly via
+  the real RoyalRipper.bat (not install-update.bat): the 5b guard let the
+  chosen rollback staging through - installed became 1.4.0, bat stamped 1.4.0,
+  modules pruned, backup intact, staging removed, v1.4.0 started/Ready; a
+  variant target 1.4.2 also copied through and started 1.4.2 with its pending
+  marker resolved. ALL CHECKS PASS.
+- Finding Q6-2 (reported, zip unchanged): in the guard rescue when the staged
+  launcher differs from the running one, robocopy overwrites the running
+  RoyalRipper.bat mid-script; for the 1.4.0 target cmd printed one harmless
+  console line ("'ER_SHA256' is not recognized as an internal or external
+  command, operable program or batch file.") before continuing into the staged
+  launcher's startup and starting 1.4.0; the 1.4.2 target was clean. Both apps
+  started correctly and all state was right. Zip stays
+  046113649067895a908cdb20270f47960767e9ac1e9b55a7ddd7dd1c0a57c390; VT scan
+  (0/65 clean) and README line 3 are unchanged. Owner decision whether to
+  harden the launcher (would change the zip -> rebuild + VT re-scan + README
+  line 3 update). Tag/release still await the owner's explicit go.
+- Working copy moved to the Y drive: a clean clone of origin main at
+  4fa94b5ee (compact history, 32 MB repo vs 10.6 GB of duplicate packs in the
+  old tree) with the needed artifacts copied (logs rel120/rel140/rel142/rel143,
+  small user-state files, rehearsal harness + evidence); session working
+  directory moved there; old tree left untouched. Rehearsal evidence archived
+  at logs/rel143/rehearsal/.
