@@ -6,6 +6,16 @@ A Windows GUI for yt-dlp for Australian free-to-air catch-up - ABC iView, 10, SB
 Successor to TasRip (formerly MediaRipper, and before that the Tas Rip Pack) - the same app, carried on and renamed.
 **TVNZ+ only plays in New Zealand, and Royal Ripper never sets a VPN up - you bring the NZ connection** (the easiest way: connect a system-wide VPN to a New Zealand server and you're done; a proxy address goes into Tools > 'Per-site proxies ...'). ThreeNow plays from anywhere. The whole how-to is at [The NZ connection, step by step](#the-nz-connection-step-by-step-tvnz) below.
 
+## Tutorial: your first download in 5 steps
+
+1. **Download and unzip.** Get the latest zip from [Releases](../../releases) and unzip it into its own folder anywhere (for example `RoyalRipper` on your Desktop). Keep everything inside that folder together.
+2. **Start it.** Double-click `RoyalRipper.bat`. The first start only, Royal Ripper fetches the tools it needs (yt-dlp, ffmpeg and friends) - wait until the log says "Ready.".
+3. **Paste a link.** Copy a show or episode link from one of the supported sites and paste it into the **URLs** box.
+4. **Pick what to download.** A single episode link is ready to go. For a whole show, press **Pick episodes ...** and tick the seasons and episodes you want. In **Save to**, choose where the files go.
+5. **Queue it, then Start.** Press **Add to queue**, then **Start** on the Downloads tab. Finished episodes show a tick in the Status column - click **Open** beside Save to for the folder, or check the **History** tab later.
+
+That's it. If a row fails, double-click it for the plain-words reason and the row's log. Some sites (SBS On Demand, 10) need you signed in - use Tools > 'Sign in to a site ...' when asked. TVNZ+ needs your own NZ connection; the walkthrough is [below](#the-nz-connection-step-by-step-tvnz).
+
 ## Quick start
 
 - **Get it:** download the zip from [Releases](../../releases), unzip anywhere, double-click `RoyalRipper.bat`. The first start downloads every tool it needs (yt-dlp, ffmpeg, N_m3u8DL-RE, aria2c, Streamlink, mkvmerge, SubtitleEdit) - see [First run](#first-run).
@@ -19,6 +29,7 @@ Every release tells its own story in a "New in ..." section below, newest first 
 
 **Contents:**
 [Quick start](#quick-start) ·
+[Tutorial](#tutorial-your-first-download-in-5-steps) ·
 [Version history](#version-history) ·
 [New in 1.4.3](#new-in-143) ·
 [New in 1.4.2](#new-in-142) ·
