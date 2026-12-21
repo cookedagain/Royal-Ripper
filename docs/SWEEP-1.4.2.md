@@ -32,7 +32,7 @@ for Phase 8; they get a real status when their phase reaches them.
 Everything below was measured on this machine (the dev PC) in throwaway sandboxes under
 `C:\Users\oopsc\AppData\Local\Temp\opencode\p0\` (scripts kept there: `make_sandbox.py`,
 `baseline.py`, `month.py`, `longfuncs.py`). A sandbox is a real install shape (royalripper.py +
-`ripper/`, bin tools copied read-only from the RR_TEST_BIN folder `Z:\scratch rip\bin`,
+`ripper/`, bin tools copied read-only from the RR_TEST_BIN folder (the runtime snapshot's `bin`),
 streamlink/mkvmerge/SubtitleEdit as placeholders - nothing at startup runs them), with the app
 launched as `pythonw royalripper.py` (Python 3.14.6) and `RR_BASE_DIR` pointed at the sandbox so
 every file the app writes lands inside it. The real install, its files and the network are never
@@ -41,7 +41,7 @@ touched: fresh `.last-watch-check`/`.last-ytdlp-update`/`.last-app-check`/`.extr
 `size_estimates` off, empty watch list. Runs used 3 cold starts each (median), window killed via
 `taskkill /T /F` after sampling.
 
-### Suite (both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+### Suite (both Pythons, RR_TEST_BIN=the runtime snapshot's bin)
 
 | gate | 3.14.6 | 3.12.10 |
 |------|--------|---------|
@@ -151,7 +151,7 @@ ruff 0.17.7, bandit 1.9.4, vulture 2.16. Scope per the plan: `royalripper.py` + 
   path still gates the call. App behaviour change: users' app folders stop gaining a
   `scaling_debug.txt` each start (existing files are left alone, not deleted).
 
-### Gate results (both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+### Gate results (both Pythons, RR_TEST_BIN=the runtime snapshot's bin)
 
 | gate | 3.14.6 | 3.12.10 |
 |------|--------|---------|
@@ -214,7 +214,7 @@ network off, pythonw 3.14.6): 18/18 checks passed -
 - cp1252-written history.jsonl: start reaches "Ready.", the file is rewritten as UTF-8
   (byte-exact), and the log says so.
 
-### Gate results (final code, both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+### Gate results (final code, both Pythons, RR_TEST_BIN=the runtime snapshot's bin)
 
 | gate | 3.14.6 | 3.12.10 |
 |------|--------|---------|
@@ -345,7 +345,7 @@ Observed-good, pinned as regression tests where cheap:
 Needs owner decision: none. Both fixes are additive (new mapping rows; a prefix on a hidden
 work folder name only).
 
-### Gate results (final code, both Pythons, RR_TEST_BIN='Z:\scratch rip\bin')
+### Gate results (final code, both Pythons, RR_TEST_BIN=the runtime snapshot's bin)
 
 | gate | 3.14.6 | 3.12.10 |
 |------|--------|---------|

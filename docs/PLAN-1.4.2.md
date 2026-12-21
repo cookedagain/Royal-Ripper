@@ -4,7 +4,7 @@
 - One phase per session: commit, run every gate on Python 3.12.10 and 3.14, report, stop.
 - AGENTS.md rules apply: R1 protected code untouched, explicit imports, no test deleted or
   weakened, never push/merge/tag, don't change system settings, never read my real browser
-  profiles, logins.dat, settings.json outside tests, logs/ or anything under Z:\scratch rip
+  profiles, logins.dat, settings.json outside tests, logs/ or anything under the runtime snapshot folder
   except RR_TEST_BIN reads.
 - No new features. This release only fixes bugs and makes things faster or lighter.
 - Every bug follows the same order: write a test that reproduces it and FAILS, commit nothing yet,

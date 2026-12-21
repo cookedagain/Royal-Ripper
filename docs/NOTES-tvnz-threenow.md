@@ -4703,3 +4703,23 @@ RoyalRipper.bat.
 - Gates: 981 tests OK on 3.14.6 (258.6 s) and 3.12.10 (258.2 s), skipped=28;
   pyflakes clean; kwarg sweep OK (66); GUI smoke all good. Findings:
   docs/QOL-1.4.3.md Q5g-1.
+
+## 1.4.3 Phase 5h - CLAUDE.md + no local drive paths in tracked docs (2026-12-21)
+
+- Test-first: DocPathHygieneTests (2) in tests/suite_release.py: root *.md and
+  docs/*.md + docs/*.py (except the append-only NOTES history) carry no local
+  drive-letter paths (red: AGENTS.md, CLAUDE.md, PLAN-1.4.2, PLAN-1.4.3,
+  SWEEP-1.4.2, docs/_gui_smoke121.py); the NOTES history is exempt from zero and
+  bounded at 35 lines so it cannot grow.
+- CLAUDE.md rewritten to match AGENTS.md: package layout (royalripper.py + the
+  ripper/ modules and ripper/gui mixins), full gates on both Pythons (981 tests),
+  kwarg sweep, GUI smoke, live-tree and user-state rules; no local drive paths.
+  AGENTS.md tree/gate wording neutralised; PLAN-1.4.2, PLAN-1.4.3 and SWEEP-1.4.2
+  references neutralised to 'the runtime snapshot'; docs/_gui_smoke121.py finds
+  the tree from its own file, points BIN_DIR at RR_TEST_BIN or the tree's bin,
+  and uses neutral fake smoke paths (GUI smoke still all good).
+- NOTES history left untouched (append-only evidence): it has 35 historical
+  drive-path lines, not the 4 the plan estimated; the test bounds the count at
+  35. Logged in docs/QOL-1.4.3.md Q5h-1 and Needs owner decision.
+- Gates: 983 tests OK on 3.14.6 (257.8 s) and 3.12.10 (257.0 s), skipped=28;
+  pyflakes clean; kwarg sweep OK (66); GUI smoke all good.

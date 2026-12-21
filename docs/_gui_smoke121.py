@@ -6,9 +6,10 @@ Post-split every gui mixin carries its own ``from tkinter import messagebox``
 binding, so the smoke patches messagebox on every module that holds one and
 RECORDS the calls instead of letting a real dialog appear on screen."""
 import json
+import os
 import sys
 
-sys.path.insert(0, r"Z:\Royal-Ripper")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tkinter as tk
 
 import royalripper as rr
@@ -25,8 +26,10 @@ def _holders(name):
 
 
 # the clone's bin is git-tracked stubs; point every BIN_DIR holder at the real tools
+# (RR_TEST_BIN when set, else the tree's own bin folder)
 for _m in _holders("BIN_DIR"):
-    _m.BIN_DIR = r"Z:\scratch rip\bin"
+    _m.BIN_DIR = os.environ.get("RR_TEST_BIN") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 
 # record every messagebox call; no real dialog may appear during the smoke
 popped = []
@@ -213,7 +216,7 @@ def _watch_options_smoke():
     # the real watch list is put straight back and nothing is saved)
     saved = list(app.watch)
     app.watch = saved + [{"url": "https://smoke.test/show", "name": "Smoke Show", "last": "never",
-                          "got": 0, "quality": "1080p", "outdir": "Z:\\smoke", "template": "Title"}]
+                          "got": 0, "quality": "1080p", "outdir": "smoke", "template": "Title"}]
     try:
         return open_and_close("watchopts", lambda: app.watch_options_dialog(len(saved)))()
     finally:
@@ -272,7 +275,7 @@ def _gaps_probe(mismatch):
     else:
         missing, had, unmatched, files = entries[1:], [{"entry": entries[0], "by": "number"}], 0, 1
     w = tk.Toplevel(root)
-    app._gaps_result(w, "https://x/show", "Z:\\fake\\Show", entries, missing, had, unmatched, files,
+    app._gaps_result(w, "https://x/show", os.path.join("fake", "Show"), entries, missing, had, unmatched, files,
                      app.opts())
     for _ in range(6):
         root.update()
@@ -301,7 +304,7 @@ def check_gaps_show_have():
                {"title": "Ep 2", "url": "https://x/2", "season": "1", "episode": "2"}]
     missing, had = entries[1:], [{"entry": entries[0], "by": "number"}]
     w = tk.Toplevel(root)
-    app._gaps_result(w, "https://x/show", "Z:\\fake\\Show", entries, missing, had, 0, 1, app.opts())
+    app._gaps_result(w, "https://x/show", os.path.join("fake", "Show"), entries, missing, had, 0, 1, app.opts())
     for _ in range(6):
         root.update()
     w._gaps_have.set(True)

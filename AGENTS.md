@@ -14,11 +14,11 @@ owner asked for, done or not, with its commit hash (or exactly what blocked it).
 Then the rest of the report.
 
 ## FOUR copies of the tree — check which you are in
-- `Z:\Royal-Ripper` — **THE live git working copy. Development happens here.** Has `.git`; remote = `cookedagain/Royal-Ripper`. May carry uncommitted work-in-progress — check `git status`/`git log` before assuming anything. `git -C` needs the `D:/Royal-Ripper`-style native path (MSYS `/z/...` paths fail).
-- `Z:\scratch rip` — runtime/install snapshot (the copy the user actually runs; `settings.json` points here). Its `royalripper.py` can LAG the git copy by whole releases.
-- `D:\Hermes Ripper` — mirror/staging snapshot; also lags.
-- `D:\Royal-Ripper` — an older checkout (mid-1.3.x).
-- The version constant (`grep -m1 "^VERSION" royalripper.py`) and `git log` tell copies apart. NEVER review or "fix" code in a snapshot and call it current — check `Z:\Royal-Ripper` first. Several "missing fix" false alarms have come from exactly this.
+- The live git working copy (the folder holding `.git`; remote = `cookedagain/Royal-Ripper`) — **development happens here.** May carry uncommitted work-in-progress — check `git status`/`git log` before assuming anything. `git -C` needs a native Windows path, not an MSYS-style one.
+- The runtime/install snapshot (the copy the user actually runs; `settings.json` points there). Its `royalripper.py` can LAG the git copy by whole releases.
+- A mirror/staging snapshot; also lags.
+- An older checkout (mid-1.3.x).
+- The version constant (`grep -m1 "^VERSION" royalripper.py`) and `git log` tell copies apart. NEVER review or "fix" code in a snapshot and call it current — check the live git working copy first. Several "missing fix" false alarms have come from exactly this.
 - None of the snapshot copies is a git repo. Never delete anything there — archive instead.
 
 ## Canonical state files
@@ -29,7 +29,7 @@ Then the rest of the report.
 - `logs/` — app logs, `nzproxy.log`, release staging (`rel120/`).
 
 ## Quality gates (run before claiming anything works)
-From the tree you actually changed (dev = `Z:\Royal-Ripper`), on BOTH Python 3.14
+From the tree you actually changed (the live git working copy), on BOTH Python 3.14
 (`C:/Python314/python.exe`) and Python 3.12.10 (`C:/Python312/python.exe`):
 1. `python -m unittest tests.test_royalripper` — ~900 tests, ~4.5 min. (pytest is NOT installed.)
 2. `python -m unittest tests.suite_perf` — the perf gate, run ALONE (idle machine): the

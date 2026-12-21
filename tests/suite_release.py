@@ -316,3 +316,37 @@ class HeadlessUpdateTests(unittest.TestCase):
         self.assertNotIn("install_extras", calls)  # the extras thread isn't the full pass's business
         self.assertIn("ensure_engines", calls)
 
+
+class DocPathHygieneTests(unittest.TestCase):
+    """Phase 5h: tracked docs carry no local drive paths; the append-only NOTES
+    history is exempt from zero and only bounded so it can't grow."""
+
+    PAT = re.compile(r"(?:Z:|D:)[\\/]")
+    NOTES_BOUND = 35
+
+    @staticmethod
+    def _doc_files():
+        root = [f for f in os.listdir(BASE)
+                if f.endswith(".md") and os.path.isfile(os.path.join(BASE, f))]
+        docs = [os.path.join("docs", f)
+                for f in sorted(os.listdir(os.path.join(BASE, "docs")))
+                if f.endswith((".md", ".py"))]
+        return sorted(root + docs)
+
+    def test_no_local_drive_paths_in_tracked_docs(self):
+        bad = []
+        for rel in self._doc_files():
+            if rel.replace("\\", "/") == "docs/NOTES-tvnz-threenow.md":
+                continue
+            with open(os.path.join(BASE, rel), encoding="utf-8-sig") as fh:
+                for n, line in enumerate(fh, 1):
+                    if self.PAT.search(line):
+                        bad.append("%s:%d" % (rel, n))
+        self.assertEqual(bad, [], "tracked docs carry local drive paths: %s" % bad)
+
+    def test_the_append_only_notes_history_stays_within_its_recorded_bound(self):
+        with open(os.path.join(BASE, "docs", "NOTES-tvnz-threenow.md"), encoding="utf-8-sig") as fh:
+            n = sum(1 for line in fh if self.PAT.search(line))
+        self.assertLessEqual(n, self.NOTES_BOUND,
+                             "NOTES gained local drive paths (%d > %d)" % (n, self.NOTES_BOUND))
+

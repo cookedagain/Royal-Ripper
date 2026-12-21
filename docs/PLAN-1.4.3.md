@@ -10,7 +10,7 @@ no changes to R1 protected code.
   3.12.10 and 3.14, report, stop. No fix without a failing test.
 - AGENTS.md rules apply: R1 protected code untouched, explicit imports, no test deleted or
   weakened, never push/merge/tag without the owner's explicit go, never read real browser
-  profiles / logins.dat / settings.json outside tests / logs/ / anything under Z:\scratch rip
+  profiles / logins.dat / settings.json outside tests / logs/ / anything under the runtime snapshot folder
   except RR_TEST_BIN reads.
 - Simulations never touch the real network or real services: fakes, temp folders, fake clocks.
 - Anything that changes behaviour users would notice beyond the item's own wording, or is
@@ -192,12 +192,12 @@ no changes to R1 protected code.
 
 ## Phase 5h - CLAUDE.md and no local drive paths in tracked docs
 - CLAUDE.md rewritten to match AGENTS.md: package layout (royalripper.py + the ripper/
-  modules), the gates, the current test count (910+ at time of writing), no local drive
-  paths; and no local drive paths (Z:\ or D:\) in tracked docs - AGENTS.md (1 hit),
-  docs/_gui_smoke121.py (3 hits) and the few NOTES lines (4 hits), swept to neutral words
-  keeping their meaning. README, plans, ARCHITECTURE, RELEASING are already clean (verify).
+  modules), the gates, the current test count (981 at time of writing), no local drive
+  paths; and no local drive paths in tracked docs - AGENTS.md, the plans and SWEEP
+  report, docs/_gui_smoke121.py swept to neutral words keeping their meaning. NOTES
+  history left untouched (append-only; 35 historical hits, not 4 - see QOL Q5h-1).
 - Test first: a suite check that no tracked doc under docs/ or root *.md (except the
-  append-only NOTES history, checked by a count bound only) contains Z:\ or D:\.
+  append-only NOTES history, checked by a count bound only) contains a local drive path.
 
 ## Phase 6 - Release prep
 - README "New in 1.4.3" from the phase results; version bump; suite on 3.12 and 3.14;
