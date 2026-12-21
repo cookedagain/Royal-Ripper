@@ -2975,8 +2975,9 @@ class StaleSessionHealTests(unittest.TestCase):
     DETAILS = RunRecipeCharacterisationTests.DETAILS
     SITE = ("sbs.com.au", {"name": "SBS On Demand"})
 
-    def _app(self, tmp, calls, outcomes):
+    def _app(self, tmp, calls, outcomes, site=None):
         """outcomes: list of (code, line-or-None) for each fake yt-dlp call, in order."""
+        site = site or self.SITE
         o = dict(ripper.paths.DEFAULTS, outdir=tmp, subs=False)
         details = dict(self.DETAILS)
         state = {"n": 0}
@@ -3011,7 +3012,7 @@ class StaleSessionHealTests(unittest.TestCase):
                      "_pause_for_save_folder"):
             setattr(app, name, getattr(rr.App, name).__get__(app, rr.App))
         for owner, target, value in (
-                (ripper.gui.queue, "recipe_for", lambda url: self.SITE),
+                (ripper.gui.queue, "recipe_for", lambda url: site),
                 (ripper.gui.queue, "tool_path", lambda name: "ffmpeg.exe" if name == "ffmpeg" else None),
                 (ripper.gui.queue, "video_height", lambda path: 1080),
                 (ripper.gui.queue, "mux_pack", lambda ff, tracks, subs, out, meta, on_start=None: (
@@ -3025,9 +3026,10 @@ class StaleSessionHealTests(unittest.TestCase):
             self.addCleanup(setattr, owner, target, saved)
         return app, o, state
 
-    def _run(self, tmp, app, o):
-        item = {"url": "https://www.sbs.com.au/ondemand/video/abc123", "opts": o}
-        return app._run_recipe("yt-dlp", "i1", item, self.SITE, None)
+    def _run(self, tmp, app, o, site=None, url="https://www.sbs.com.au/ondemand/video/abc123"):
+        site = site or self.SITE
+        item = {"url": url, "opts": o}
+        return app._run_recipe("yt-dlp", "i1", item, site, None)
 
     def _cache(self, tmp):
         cache = os.path.join(tmp, "xdg")
@@ -3080,6 +3082,45 @@ class StaleSessionHealTests(unittest.TestCase):
             self.assertEqual(state["n"], 1)
             self.assertTrue(os.path.isfile(os.path.join(sbs, "sbs_data.json")))
             self.assertFalse([c for c in calls if c[0] == "log" and "gone stale" in c[1]])
+
+    def test_a_site_without_a_cached_session_folder_is_left_alone(self):
+        # 10's "login required" is auth-shaped, but 10 isn't in the cached-session table:
+        # nothing to clear, so no retry - the row fails with the normal plain words.
+        calls = []
+        site = ("10play.com.au", {"name": "10 play"})
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, sbs, other = self._cache(tmp)  # present, to prove nothing is touched
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                app, o, state = self._app(
+                    tmp, calls, [(1, "ERROR: [10play] login required to access this video"),
+                                 (0, None)], site=site)
+                got = self._run(tmp, app, o, site=site,
+                                url="https://10play.com.au/show/episode")
+            self.assertNotEqual(got[0], "Done")
+            self.assertEqual(state["n"], 1)  # no retry
+            self.assertTrue(os.path.isfile(os.path.join(sbs, "sbs_data.json")))
+            self.assertFalse([c for c in calls if c[0] == "log" and "gone stale" in c[1]])
+            self.assertEqual(ripper.logs.friendly_error(app.item_lines),
+                             "10 needs your 10 email and password - press 'Sign in to a site' and choose 10")
+
+    def test_a_9now_401_does_not_clear_anything_or_retry(self):
+        calls = []
+        site = ("9now.com.au", {"name": "9Now"})
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, sbs, other = self._cache(tmp)
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                app, o, state = self._app(
+                    tmp, calls, [(1, "ERROR: [9Now] HTTP Error 401: Unauthorized"), (0, None)],
+                    site=site)
+                got = self._run(tmp, app, o, site=site,
+                                url="https://www.9now.com.au/show/episode")
+            self.assertNotEqual(got[0], "Done")
+            self.assertEqual(state["n"], 1)  # no retry
+            self.assertTrue(os.path.isfile(os.path.join(sbs, "sbs_data.json")))
+            self.assertFalse([c for c in calls if c[0] == "log" and "gone stale" in c[1]])
+            # today a 401 has no friendly mapping, so the row's why is the generic fallback
+            self.assertEqual(ripper.logs.friendly_error(app.item_lines) or "Failed - see the log",
+                             "Failed - see the log")
 
 
 class _QTree:
