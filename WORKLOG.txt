@@ -10,6 +10,18 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-22 (1.4.5 Phase 2: the CBC padding fix)
+- R&D proved Martin's recipe and found the trap: plain retry dies again (yt-dlp trusts
+  the truncated fragment), and deleting the .ytdl doubles the file's start. The rule:
+  drop ONLY *.part-FragN files whose size isn't a 16-multiple; keep .part + .ytdl.
+  Fixture + probes in logs/rel145/rd/.
+- Second discovery: _recipe_run's retry wiped the whole work dir every attempt - the
+  recipe route never resumed at all. The CBC retry now skips the wipe.
+- jobs.py cbc_hit() + tidy_short_fragments(); gui/queue.py one-shot cbc_healed branch.
+  4 new tests (failing first). Suite also caught the StartLater midnight test bug
+  (fixed to be hour-robust). Gates green on 3.14 (996 OK, perf 8 OK, pyflakes, sweep,
+  GUI smoke). 3.12 leg still owed by the other device.
+
 2026-12-21 (1.4.4 all-around bug test)
 - Shipped zip re-verified from scratch: local sha256 == SHA256SUMS.txt == the GitHub
   release asset's digest; zip contents correct (51 members, VERSION 1.4.4 both files,

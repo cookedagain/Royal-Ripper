@@ -5106,3 +5106,51 @@ RoyalRipper.bat.
   machine). Verdict: 1.4.4 passes everything this machine can throw at it. Next per
   docs/PLAN-1.4.5.md: Phase 2 (Martin's CBC tail-resume idea, R&D against a fixture work
   dir).
+
+## 1.4.5 Phase 2: the CBC padding fix (2026-12-22)
+
+- R&D first, per the plan, against a local AES-128 HLS fixture (logs/rel145/rd/): 6
+  encrypted segments from ffmpeg via -hls_key_info_file, served by a stand-in
+  (server.py) that deterministically truncates seg4 to a third of its bytes with no
+  Content-Length - the shape a dying CDN connection leaves. Probe 1 (probe.py) drove
+  the bundled yt-dlp (2026.12.18.232715) with RR's exact arg shape (-N 4):
+  - run A dies with "ERROR: Data must be padded to 16 byte boundary in CBC mode" and
+    leaves video.mp4.part (the appended prefix), the TRUNCATED part-Frag5 (8778 bytes,
+    %16=10), a complete part-Frag6, and the .ytdl index.
+  - run B, a plain resume, says "part-Frag5 has already been downloaded" and dies with
+    CBC AGAIN - yt-dlp trusts the short file, so RR's existing retries could loop on it
+    forever. The truncated fragment MUST be dropped.
+  - Martin's full recipe (delete the fragment AND the .ytdl) completed, but re-fetched
+    ALL six segments - the .ytdl is the append-point index; deleting it makes yt-dlp
+    re-download the whole prefix, doubling the start of the file (a 6 s fixture plays
+    ~10 s). Deleting the .ytdl is a mistake.
+- Probe 2 (probe2.py) proved the tidy rule: drop ONLY the *.part-FragN files whose size
+  is not a multiple of 16 (encrypted fragments are always whole AES blocks, so a short
+  one is provably the broken one), keep .part, .ytdl and complete fragments. Result:
+  "part-Frag6 has already been downloaded", the missing segment re-fetched, final file
+  6.037 s - a clean resume, not a restart.
+- Deeper discovery in the code: _recipe_run's option loop calls _clear_work_video at
+  the TOP OF EVERY ATTEMPT, and that wipe deletes every video* file in the work dir -
+  .part, .ytdl, fragments all gone. RR's retries never resumed at all on the recipe
+  route; Martin's complaint exactly.
+- The fix: jobs.py gains CBC_TEXT + cbc_hit() (the padded-to-16-byte line) and
+  tidy_short_fragments(work, log) implementing the proven rule with the plain-English
+  line "A fragment was cut short mid-download - dropped 1 half-written piece; the retry
+  resumes where it left off." gui/queue.py _recipe_run gains a one-shot cbc_healed
+  branch: on a CBC failure it tidies, re-queues the same option once, and SKIPS the
+  work-dir wipe for that attempt (keep_work) so the resume state survives.
+- Tests first: 4 new - CbcResumeTests (3: the classifier, the tidy rule incl. keeping
+  .part/.ytdl/complete fragments and untouched non-fragment files, silent without a
+  work dir) + the recipe-route wiring test in RunRecipeCharacterisationTests (CBC on
+  attempt 1 -> exactly one retry, short fragment gone, prefix and .ytdl intact,
+  Done, the friendly line logged).
+- Bonus gate fix found the honest way: the full suite FAILED at 00:0x on
+  StartLaterTests.test_a_time_that_has_already_gone_today_is_refused - the test's
+  "an hour ago" was (hour-1) % 24, which is 23:xx during the midnight hour, i.e. in
+  the FUTURE today. The app was right; the test wasn't hour-robust. Fixed to use
+  hour-1 when hour>=1 and 00:00 today during hour 0 (always gone; equality refuses).
+  Strengthened, not weakened.
+- Gates on 3.14 (2026-12-22): full suite 996 OK (28 skips) incl. the protected-block
+  hash and the working-folder guard; perf alone 8 OK; pyflakes clean over royalripper.py
+  and every suite; kwarg sweep OK (66); GUI smoke "== all good". The 3.12 leg stays
+  owed by the other device.

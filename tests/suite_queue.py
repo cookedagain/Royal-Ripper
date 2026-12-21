@@ -1761,6 +1761,52 @@ class FinalRenameTests(unittest.TestCase):
              "Access is denied: some path"]))
 
 
+class CbcResumeTests(unittest.TestCase):
+    """1.4.5 Phase 2: a CDN connection that dies mid-segment leaves a short encrypted
+    fragment in the work dir, and every plain retry then dies again with "Data must be
+    padded to 16 byte boundary in CBC mode" - yt-dlp trusts the short file it finds
+    (the 1.4.5 R&D probes against a local AES-128 HLS fixture). The recipe route now
+    drops the short piece and retries the option once; the retry re-downloads just that
+    fragment and resumes where it left off. The appended prefix (.part) and the .ytdl
+    index must survive: deleting the .ytdl makes yt-dlp re-download the whole prefix."""
+
+    def test_the_cbc_error_line_is_recognised(self):
+        self.assertTrue(ripper.jobs.cbc_hit(
+            ["ERROR: Data must be padded to 16 byte boundary in CBC mode"]))
+        self.assertFalse(ripper.jobs.cbc_hit(["ERROR: HTTP Error 404: Not Found"]))
+
+    def test_only_truncated_fragment_files_are_dropped(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        part = os.path.join(d, "video.mp4.part")
+        with open(part, "wb") as f:
+            f.write(b"x" * 106408)     # the appended plaintext prefix
+        short = os.path.join(d, "video.mp4.part-Frag5")
+        with open(short, "wb") as f:
+            f.write(b"x" * 8778)       # truncated: not a 16-byte-block multiple
+        whole = os.path.join(d, "video.mp4.part-Frag6")
+        with open(whole, "wb") as f:
+            f.write(b"x" * 27264)      # a complete encrypted fragment
+        ytdl = os.path.join(d, "video.mp4.ytdl")
+        with open(ytdl, "w") as f:
+            f.write('{"downloader": {"current_fragment": {"index": 4}}}')
+        other = os.path.join(d, "notes.txt")
+        with open(other, "wb") as f:
+            f.write(b"x" * 33)         # not a fragment file - untouched
+        logs = []
+        gone = ripper.jobs.tidy_short_fragments(d, logs.append)
+        self.assertEqual(gone, 1)
+        self.assertFalse(os.path.exists(short))
+        for keep in (part, whole, ytdl, other):
+            self.assertTrue(os.path.exists(keep), keep)
+        self.assertEqual(len(logs), 1)
+        self.assertIn("resumes where it left off", logs[0])
+
+    def test_the_tidy_stays_silent_without_a_work_dir(self):
+        self.assertEqual(ripper.jobs.tidy_short_fragments(
+            os.path.join(tempfile.gettempdir(), "no-such-dir-rr-1445-cbc")), 0)
+
+
 class OnlyNewTests(unittest.TestCase):
     """The queue-only-new preference: a show page queues only the episodes the
     history doesn't have, matched loosely enough to survive the ways the same
@@ -3021,6 +3067,46 @@ class RunRecipeCharacterisationTests(unittest.TestCase):
             with open(os.path.join(tmp, "archive.txt"), encoding="utf-8") as f:
                 self.assertEqual(f.read().splitlines(), ["testsite abc123"])
 
+    def test_a_cbc_failure_drops_the_short_fragment_and_retries_once(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = "Show S01E01 [abc123].mp4\n" + json.dumps(self.DETAILS) + "\n"
+            app, o = self.app(tmp, calls, lambda args, cwd=None: (0, out, ""))
+            state = {"n": 0}
+
+            def fake_ytdlp(args, iid, oo, title=None):
+                state["n"] += 1
+                work = os.path.join(oo["outdir"], ripper.sites.WORK_DIR, "abc123")
+                os.makedirs(work, exist_ok=True)
+                if state["n"] == 1:
+                    with open(os.path.join(work, "video.mp4.part"), "wb") as f:
+                        f.write(b"x" * 106408)
+                    with open(os.path.join(work, "video.mp4.part-Frag5"), "wb") as f:
+                        f.write(b"x" * 8778)
+                    with open(os.path.join(work, "video.mp4.part-Frag6"), "wb") as f:
+                        f.write(b"x" * 27264)
+                    with open(os.path.join(work, "video.mp4.ytdl"), "w") as f:
+                        f.write('{"downloader": {"current_fragment": {"index": 4}}}')
+                    cbc = "ERROR: Data must be padded to 16 byte boundary in CBC mode"
+                    app.item_lines.append(cbc)  # as the real capture feeds the row's lines
+                    return 1, cbc
+                self.assertFalse(os.path.exists(os.path.join(work, "video.mp4.part-Frag5")),
+                                 "the short fragment was dropped before the retry")
+                self.assertTrue(os.path.isfile(os.path.join(work, "video.mp4.part")),
+                                "the appended prefix stays - the retry resumes on top of it")
+                self.assertTrue(os.path.isfile(os.path.join(work, "video.mp4.ytdl")),
+                                "the progress index stays")
+                with open(os.path.join(work, "video.mp4"), "wb") as f:
+                    f.write(b"v" * 64)
+                return 0, ""
+
+            app._run_ytdlp = fake_ytdlp
+            got, item = self.run_recipe(tmp, o, app)
+            self.assertEqual(got, ("Done", 0))
+            self.assertEqual(state["n"], 2)
+            self.assertTrue(any("resumes where it left off" in c[1]
+                                for c in calls if c[0] == "log"))
+
     def test_an_unreadable_page_raises_the_fallback(self):
         import ripper.sites
         calls = []
@@ -3736,7 +3822,11 @@ class StartLaterTests(unittest.TestCase):
         saved_mb = ripper.gui.queue.messagebox
         self.addCleanup(setattr, ripper.gui.queue, "messagebox", saved_mb)
         ripper.gui.queue.messagebox = SimpleNamespace(showinfo=lambda *a, **k: shown.append(a))
-        past = "%02d" % ((time.localtime().tm_hour - 1) % 24)  # an hour ago (23:xx just after midnight)
+        lt = time.localtime()
+        if lt.tm_hour >= 1:
+            past = "%02d" % (lt.tm_hour - 1)   # an hour ago
+        else:
+            past = "00"                        # midnight today has gone all hour 0
         self.assertEqual(app._timed_start_set(past, "00", "today"), False)
         self.assertEqual(len(shown), 1)                     # the plain-English refusal
         self.assertEqual(app.root.afters, [])               # nothing was armed

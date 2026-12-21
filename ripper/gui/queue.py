@@ -29,7 +29,7 @@ import tempfile
 import ripper
 from ripper.checkup import needs_account_hint, show_in_folder
 from ripper.jobs import (phase_of, fingerprint_why, thumb_supported,
-                           AUDIO_WORK, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, RenameStuck, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, auth_failure, build_args, cached_session_folder, clear_stale_session, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, join_row_pump, ohash_from_streamhash, parse_progress, pick_subs, probe_size, quality_cap_note, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, start_row_pump, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
+                           AUDIO_WORK, CBC_TEXT, FILELOCK_TEXT, NET_RETRY_TEXT, SAVED_FIELDS, RenameStuck, SBS_REGISTERED_TEXT, SaveFolderGone, SmoothProgress, VIDEO_EXTS, _receipts_file, _sha256_file, aria2_args, auth_args, auth_failure, build_args, cached_session_folder, cbc_hit, clear_stale_session, convert_subs_subtitleedit, decode_verified, disk_free_gb, disk_minimum_gb, encode_file, encoder_name, explain_row_text, filelock_hit, fingerprints_match, load_queue, manifest_of, media_duration, media_fingerprint, move_finished, mux_mkvmerge, mux_pack, nm_phase, nm_row_text, notify, join_row_pump, ohash_from_streamhash, parse_progress, pick_subs, probe_size, quality_cap_note, run_capture, run_nm3u8, run_nm3u8_captured, safe_name, save_folder_problem, save_queue_async, scheduled_rate, seven_stream_state, seven_title_args, size_text, site_tagged_path, start_disk_note, start_row_pump, stored_fingerprint, stream_heights, sub_info, subtitle_problems, swap_candidates, tidy_short_fragments, verify_media, video_height, volume_serial, wait_site_calm, with_outdir, write_srt_sidecars)
 from ripper.library import (add_history, archive_id, days_setting, expiry_of, in_archive, leaving_day,
                             leaving_note, probe_media, save_thumbnail, show_season_move, show_season_rel,
                             unseen_episodes, write_nfo)
@@ -2279,6 +2279,8 @@ class QueueMixin:
         fallback_small = None
         retried = {}
         auth_healed = False
+        cbc_healed = False
+        keep_work = False  # the CBC retry keeps the work dir so yt-dlp can resume in it
         n = 0
         while n < len(tries):
             label, src = tries[n]
@@ -2286,7 +2288,9 @@ class QueueMixin:
             lines_before = len(self.item_lines or [])
             if self.stop_flag:
                 return "Stopped", 0
-            self._clear_work_video(st.work)
+            if not keep_work:
+                self._clear_work_video(st.work)
+            keep_work = False
             self.log("Downloading with N_m3u8DL-RE ..." if label == "N_m3u8DL-RE" else "Downloading the %s ..." % label)
             st.status("Downloading", pct="")
             if label == "N_m3u8DL-RE" or label == "protected stream":
@@ -2493,6 +2497,17 @@ class QueueMixin:
                     tries.insert(n, (label, src))
                     st.media = []
                     continue
+            if code != 0 and not cbc_healed and cbc_hit((self.item_lines or [])[lines_before:]):
+                # a CDN connection that died mid-segment leaves a short encrypted fragment
+                # in the work dir, and every plain retry then dies again on the CBC
+                # padding (yt-dlp trusts the short file it finds). Drop the short piece -
+                # the retry re-downloads just that fragment and resumes where it left off.
+                cbc_healed = True
+                tidy_short_fragments(st.work, self.log)
+                keep_work = True  # the wipe would throw away the resume state itself
+                tries.insert(n, (label, src))
+                st.media = []
+                continue
             if code != 0 and filelock_hit(self.item_lines):
                 waits = (10, 25, 50)   # escalating backoff - the lock is usually the antivirus
                 done = retried.get((label, src), 0)

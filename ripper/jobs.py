@@ -450,6 +450,7 @@ NET_RETRY_TEXT = re.compile(r"timed out|timeout|connection reset|connection refu
                             r"winerror 10054|winerror 10060|network is down|"
                             r"ssl:|eof occurred in violation of protocol|unexpected eof", re.I)
 SBS_REGISTERED_TEXT = re.compile(r"only available for registered users", re.I)
+CBC_TEXT = re.compile(r"padded to 16 byte boundary", re.I)
 
 
 def filelock_hit(lines):
@@ -458,6 +459,44 @@ def filelock_hit(lines):
     access the file because it is being used by another process") - a .NET crash line
     never says WinError 32, which is why the protected-stream retry used to miss it."""
     return any(FILELOCK_TEXT.search(l) for l in (lines or []))
+
+
+def cbc_hit(lines):
+    """True if any collected output line reports the truncated-fragment CBC error:
+    a CDN connection that dies mid-segment leaves a short encrypted fragment in the
+    work dir, and every plain retry then dies again on the AES padding (yt-dlp trusts
+    the short file). See tidy_short_fragments."""
+    return any(CBC_TEXT.search(l) for l in (lines or []))
+
+
+def tidy_short_fragments(work, log=lambda t: None):
+    """Drop the fragment files a cut-short download left behind, so the next run resumes
+    instead of dying on the CBC padding (Martin's recipe, proven by the 1.4.5 R&D probes
+    against a local AES-128 HLS fixture). Encrypted fragments are always whole 16-byte
+    AES blocks, so any .part-Frag file whose size isn't a multiple of 16 is provably the
+    short one. The appended prefix (.part) and yt-dlp's progress index (.ytdl) must stay:
+    delete the .ytdl and the prefix gets downloaded again, doubling the start of the
+    file. -> how many were dropped."""
+    gone = 0
+    try:
+        names = os.listdir(work)
+    except OSError:
+        return 0
+    for name in names:
+        if ".part-Frag" not in name:
+            continue
+        path = os.path.join(work, name)
+        try:
+            if os.path.getsize(path) % 16 == 0:
+                continue
+            os.remove(path)
+            gone += 1
+        except OSError:
+            continue  # held or already gone - the retry will sort it out
+    if gone:
+        log("A fragment was cut short mid-download - dropped %d half-written piece%s; "
+            "the retry resumes where it left off." % (gone, "" if gone == 1 else "s"))
+    return gone
 
 
 def keeps_item_line(text):
