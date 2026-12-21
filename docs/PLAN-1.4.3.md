@@ -85,7 +85,7 @@ no changes to R1 protected code.
   both off -> "No subtitles". The same sentence appears as a line in the App checkup.
 - Test first: label text for each of the four states; checkup line present.
 
-## Phase 5 - Install a different version (rollback)
+## Phase 5 - Install a different version (rollback) - DONE 75b0d251f
 - Owner-requested feature: go back to an earlier release without downloading by hand.
 - Design: Tools > "Install a different version ...". Reuses the update machinery
   (ripper/update.py): list stable releases from the GitHub API (newest first, current
