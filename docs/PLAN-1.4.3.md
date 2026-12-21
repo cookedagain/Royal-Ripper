@@ -145,7 +145,7 @@ no changes to R1 protected code.
   no marker -> deleted, install untouched; staged older tree + rollback marker for that
   version -> copied; staged tree with VERSION unreadable -> left alone (today's behaviour).
 
-## Phase 5c - DoH per-thread recursion guard and a setting
+## Phase 5c - DoH per-thread recursion guard and a setting - DONE b8ab24c1d
 - Today ripper/net.py doh_resolve (L135-157) uses one global _doh_state["busy"] flag: a
   lookup made from inside the DoH hook re-enters and gets [], and one thread's lookup makes
   the other threads get [] too. Fix: per-thread recursion guard (threading.local()) so the
