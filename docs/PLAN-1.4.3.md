@@ -118,7 +118,7 @@ no changes to R1 protected code.
 - README + release notes must explain the rollback in plain words, including that settings
   from a newer version are kept as-is.
 
-## Phase 5a - restore the predecessor names e66b5da's find/replace broke
+## Phase 5a - restore the predecessor names e66b5da's find/replace broke - DONE ca6b9ed0d
 - OLD_NAMES back to ("TasRip", "MediaRipper") and APP_ASSET back to
   r"^(RoyalRipper|TasRip)-v[\d.]+\.zip$" (ripper/update.py L67, L251): the blunt find/replace
   turned every "TasRip" into "the Rip Pack" inside code, so old-install migration no longer
