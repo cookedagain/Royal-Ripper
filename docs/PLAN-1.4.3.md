@@ -183,7 +183,7 @@ no changes to R1 protected code.
 - Test first: simulated recipe page read failing with an error -> the row's log gets the
   friendly line and the watchdog sees activity.
 
-## Phase 5g - Problem reports and .gitignore
+## Phase 5g - Problem reports and .gitignore - DONE 3503d763b
 - checkup.py L358: drop "extra" from the system.txt settings block; scrub -p, -u and any
   --*password option together with its value from anything a report includes.
 - .gitignore: add logins.dat*, plugins_cache.json*, .running, *.new, *.broken.
