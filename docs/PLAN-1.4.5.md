@@ -42,7 +42,7 @@ tracked or backlog-ed here; this branch is the SBS bugs.
   the new wording; the mux tail returns Failed with the friendly line (not "Can't save
   there") and does not re-mux.
 
-## Phase 2 - CBC padding error: detect, tidy the tail, resume
+## Phase 2 - CBC padding error: detect, tidy the tail, resume - DONE c5b413d
 - Report: Martin (earlier, an external yt-dlp PR-aggregation build): roughly 1 in 4 SBS
   downloads died with "ERROR: Data must be padded to 16 byte boundary in CBC mode" after
   repeated CDN read timeouts; deleting the final incomplete fragment made the next run
@@ -55,6 +55,15 @@ tracked or backlog-ed here; this branch is the SBS bugs.
   fix, record findings and bring the decision here instead of shipping a guess.
 - Fix (test-driven on the fixture): detect the CBC line in the item output, tidy the work
   dir the way Martin found, retry the option once, one plain log line about resuming.
+- Done 2026-12-22 (c5b413d). The R&D corrected Martin's recipe before shipping it: the
+  .ytdl must STAY (deleting it re-downloads the whole prefix and doubles the file's
+  start), and only fragment files whose size isn't a multiple of 16 are provably short.
+  Second discovery: _clear_work_video wiped the whole work dir at the top of every
+  attempt, so the recipe route never resumed at all - the CBC retry now skips the wipe.
+  jobs.py: CBC_TEXT + cbc_hit() + tidy_short_fragments(); gui/queue.py _recipe_run:
+  one-shot cbc_healed branch with keep_work. 4 new tests (failing first); the full
+  suite also exposed the StartLater midnight-hour test bug, fixed hour-robust. All
+  3.14 gates green (996 OK / perf 8 OK / pyflakes / sweep 66 / GUI smoke all good).
 
 ## Phase 3 - Don't advertise the decryption (README-only)
 - Report: Martin (2026-12-21): stay quiet about DRM decryption (the TubeDigger approach) -
