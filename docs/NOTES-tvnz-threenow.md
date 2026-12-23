@@ -5183,3 +5183,15 @@ RoyalRipper.bat.
   "== all good". Logs: logs/rel145/gate-fix-314.txt and gate-fix-312.txt.
 - Still open per docs/PLAN-1.4.5.md: Phase 3 (README DRM wording, owner may
   strike) and Phase 4 (release prep, needs owner go). Not pushed.
+## 2026-12-23 - 1.4.5 Phase 3: README wording says key exchange, not DRM cracking (0d3f109)
+
+- Owner correction recorded in PLAN-1.4.5.md: Royal Ripper is not cracking DRM - it
+  simply downloads through the key exchange the browser already provides. Martin's
+  2026-12-21 request to stay quiet about decryption still holds for the prose.
+- README-only pass: feature-facing lines outside History now say protected streams use
+  the key exchange your browser already provides (Chrome, Edge, Brave, Opera, Vivaldi
+  or Firefox); prose no longer names decryption, Widevine or CDM. Literal paths and
+  package names (`bin\widevine`, pywidevine) stay where instructions need them.
+  History entries at the bottom stay verbatim (they are the changelog).
+- No code/tests changed. DocPathHygieneTests + the README sign-in wording test green.
+  Committed 0d3f109; PLAN-1.4.5 Phase 3 marked DONE in this docs commit. Not pushed.

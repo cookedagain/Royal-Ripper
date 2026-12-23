@@ -65,15 +65,18 @@ tracked or backlog-ed here; this branch is the SBS bugs.
   suite also exposed the StartLater midnight-hour test bug, fixed hour-robust. All
   3.14 gates green (996 OK / perf 8 OK / pyflakes / sweep 66 / GUI smoke all good).
 
-## Phase 3 - Don't advertise the decryption (README-only)
+## Phase 3 - Say what it is: the browser's own key exchange, not DRM cracking (README-only) - DONE 0d3f109
 - Report: Martin (2026-12-21): stay quiet about DRM decryption (the TubeDigger approach) -
-  advertising it invites takedown attention.
+  advertising it invites takedown attention. Owner's correction (2026-12-23): "we are NOT
+  cracking DRM on this one, we are simply downloading from the key exchange provided."
 - Today: the README spells it out ("your browser's own Widevine signs the licence and
   decrypts", "decrypts every sample through the hosted browser CDM").
-- Fix: README-only wording pass - soften the feature-facing lines to "protected streams
-  download through your browser's own sign-in" style without naming decryption/Widevine/
-  CDM; History entries stay verbatim (they are the changelog). No code, no tests moved.
-  Owner can strike this phase if the wording should stay as is.
+- Fix: README-only wording pass - feature-facing lines now say protected streams use the
+  key exchange the browser already provides (Chrome, Edge, Brave, Opera, Vivaldi or
+  Firefox) and never name decryption/Widevine/CDM in prose; History entries stay verbatim
+  (they are the changelog). Literal folder/package names (`bin\widevine`, pywidevine) stay
+  where the instructions need them. No code, no tests moved. Done 0d3f109 (README only;
+  DocPathHygieneTests + the README sign-in wording test green).
 
 ## Phase 4 - Release prep + ship - NOT STARTED (needs the owner's go)
 - VERSION 1.4.4 -> 1.4.5 in royalripper.py + ripper/paths.py (docstring line included),
