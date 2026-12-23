@@ -10,6 +10,27 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-23 (bug-fix + optimisation sweep)
+- Committed 94fce87 (no version/release change). Test-first: 10 new tests, all
+  failing before their fixes, then green.
+- Performance: archive.txt cached by (path, mtime_ns, size); archive_set and
+  in_archive no longer re-read a year-sized archive on every checklist row/queue
+  item. gaps_missing archive match uses a suffix set instead of a lines x entries
+  scan (100 eps x 20k lines: 0.77 s -> 0.010 s, ~75x). _get_leaving reads the
+  archive once instead of once per leaving row. Log flush trims a >3000-line
+  burst to the surviving last 2500 before handing it to Tk (same display).
+- Bugs: load_history and load_engines cache keys now include file size, so a
+  same-mtime rewrite (USB/FAT granularity) can't serve stale state - caught live
+  by CorruptionTests after the history fix alone. N_m3u8DL-RE readers
+  (run_nm3u8/run_nm3u8_captured) flush a final pending line with no newline.
+  _restore_shipped refuses to restore without a verifiable SHA256SUMS checksum.
+  scheduled_rate(now=0) treats 0 as a time, not "missing". Closed file handles
+  in srt_cues/_auto_update/_watch_mark_existing/clean_mac_junk; removed the unused
+  CBC_TEXT import.
+- Gates both Python 3.14 and 3.12.10: full suite 1006 OK (31 skips), perf suite 8
+  OK alone, pyflakes clean over royalripper.py + ripper + tests, kwarg sweep OK
+  (66), GUI smoke "== all good". Logs in logs/rel145/gate-fix-*.txt.
+
 2026-12-22 (1.4.5 Phase 2: the CBC padding fix)
 - R&D proved Martin's recipe and found the trap: plain retry dies again (yt-dlp trusts
   the truncated fragment), and deleting the .ytdl doubles the file's start. The rule:

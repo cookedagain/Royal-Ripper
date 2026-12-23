@@ -5154,3 +5154,32 @@ RoyalRipper.bat.
   hash and the working-folder guard; perf alone 8 OK; pyflakes clean over royalripper.py
   and every suite; kwarg sweep OK (66); GUI smoke "== all good". The 3.12 leg stays
   owed by the other device.
+## 2026-12-23 - 1.4.5 interlude: bug-fix + optimisation sweep (94fce87)
+
+- Requested as a broad Royal Ripper bug-fix/optimisation run (not a plan phase;
+  version stays 1.4.4, no release/tag). Test-first: 10 new tests, all failing on
+  the untouched code before the fixes.
+- Optimisation: archive.txt is cached by (path, mtime_ns, size) and shared by
+  archive_set()/in_archive(), so a year-sized archive isn't re-read for every
+  checklist row or queued item. gaps_missing builds a suffix set once instead of
+  scanning every archive line per entry (benchmark 100 episodes x 20,000 lines:
+  0.774 s -> 0.0104 s, ~75x). _get_leaving reads the archive once per click
+  instead of once per row. _fill_leaving still honours a caller-supplied set.
+  The log box trims a >3000-line burst to its surviving last 2500 lines before
+  the Tk insert (the perf gate's 5,000-line flush had once measured 256 ms).
+- Bug fixes: load_history and load_engines cache keys now include size as well
+  as mtime - quick same-mtime rewrites no longer serve stale state (the full
+  suite exposed the engines case as a CorruptionTests failure before the fix).
+  run_nm3u8/run_nm3u8_captured now flush trailing pending output that has no
+  trailing newline - previously the last INFO/ERROR line was dropped at EOF.
+  _restore_shipped requires a verifiable SHA256SUMS checksum before restoring a
+  missing shipped file (it previously skipped verification when the checksum
+  couldn't be fetched). scheduled_rate(now=0) treats epoch zero as a time, not
+  as "use the current clock". Closed file handles in srt_cues, _auto_update,
+  _watch_mark_existing and clean_mac_junk; removed an unused CBC_TEXT import.
+- Gates on BOTH Python 3.14 and 3.12.10: full suite 1006 OK (31 skips), perf
+  alone 8 OK, pyflakes clean over royalripper.py + ripper/ + tests/ (also
+  removed the one pre-existing unused import), kwarg sweep OK (66), GUI smoke
+  "== all good". Logs: logs/rel145/gate-fix-314.txt and gate-fix-312.txt.
+- Still open per docs/PLAN-1.4.5.md: Phase 3 (README DRM wording, owner may
+  strike) and Phase 4 (release prep, needs owner go). Not pushed.
