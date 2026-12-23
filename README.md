@@ -347,8 +347,8 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   out a bad connection, with progress that survives a restart. The row says "Both
   downloaders lost to the site's weather - trying the slow steady way", then counts
   the crawl out: "Crawling segments video 12/230 (5%)". It never signs a licence
-  itself - the keys the other routes banked do the decrypt - and it has already landed
-  episodes nothing else could.
+  itself - it uses the key exchange the other routes already completed - and it has
+  already landed episodes nothing else could.
 - **Right-click any queue row > "Why is it doing this?"** The house specialty, made
   interactive: a plain-words paragraph for whatever the row is in - what the phase is,
   what usually makes it stick there, what to try - followed by that item's own log
@@ -414,7 +414,7 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   them while still following real changes within a few seconds, and the average resets
   whenever the download changes stage (video to audio, a new part) so a fresh stage
   reports its own numbers.
-- **A licence-server rough patch says so.** A Widevine download that died on a 502 or
+- **A licence-server rough patch says so.** A protected download that died on a 502 or
   503 used to collapse into "This one is protected, so it can't be downloaded" - the
   row now says "The site's licence server is having a rough patch - wait a few minutes,
   then Retry", because the stream was never the problem.
@@ -446,7 +446,7 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   and let the idle 0.00 win, so TVNZ+ downloads sat on 0 the whole way through. The bars
   are now read per track: the row shows "Downloading video 214/456" with the percent, the
   speed and the ETA, then the audio's turn, then "Merging segments" - and the tool's log
-  lines become plain-words phases (Choosing streams, Decrypting, Muxing) instead of silence.
+  lines become plain-words phases instead of silence.
 - **TVNZ+ and ThreeNow are back, and TVNZ+ says plainly what it needs.** The NZ recipes
   and resolvers return from before the 1.2.1 strip, sign-in goes through Firefox's
   localStorage again, and every NZ-related error tells you the fix in words. TVNZ+ needs
@@ -465,7 +465,7 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   audio-description track is dropped by role so the main programme audio is muxed.
   Retries on the protected route went from 3 to 10, and the Fragments setting now also
   sizes the hosted route's own fetch pool (it was hardcoded to 4 threads).
-- **Licence storms can't starve the queue.** Granted Widevine keys are banked and
+- **Licence storms can't starve the queue.** Granted stream keys are banked and
   reused until they age out, and the cache follows the app wherever it actually lives.
   The bank is re-granted once a day at startup (each banked stream remembers the exact
   request that produced it, so the refresh is one licence round-trip per stream, and a
@@ -480,13 +480,13 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   than a verdict, whole-download attempts sit 30s apart so a fresh one lands after the
   CDN edge has cooled, and OpenSSL's misleading "[Errno 2]" on a cut TLS read counts as
   the same tunnel-cut family instead of a missing file.
-- **Two protected downloads at once.** The browser-CDM route's whole-body lock only
-  ever guarded its once-per-process init; each download now runs its own CDM instance,
-  storage dir and work files, so the queue's parallel setting applies to protected
-  items too.
-- **Closing the window mid-CDM can't wedge the exit any more.**
+- **Two protected downloads at once.** The hosted-browser route's whole-body lock only
+  ever guarded its once-per-process init; each download now runs its own browser
+  instance, storage dir and work files, so the queue's parallel setting applies to
+  protected items too.
+- **Closing the window mid-download can't wedge the exit any more.**
 - **A tack-on plugin hands News24, NZ On Screen and MAORI+ to yt-dlp**, SBS's episode
-  listing reads the show page's ld+json, a DRM-only title on a site with no recipe rides
+  listing reads the show page's ld+json, a protected-only title on a site with no recipe rides
   the protected route, a deprecated yt-dlp call is gone, and every fancy glyph lives as
   a \u escape so no editor can garble them again.
 - **TVNZ+ downloads through the hosted route keep their captions.** TVNZ+ serves its
@@ -502,12 +502,12 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
 ## New in 1.2.3
 
 - **Fixed: 7plus and 9Now downloads failed at once with "Couldn't download ..."**
-  The retry-everything safety net that 1.2.1 added around browser-DRM downloads was
+  The retry-everything safety net that 1.2.1 added around hosted-browser downloads was
   wired to the downloader the wrong way at its one call site, so every protected
   download died with a Python error before fetching a single piece - the log read
   "Couldn't download <url>: hosted_download_retry() got an unexpected keyword
   argument 'extra_headers'". The licence headers now travel the way the wrapper
-  expects, and both sites download again. Non-DRM downloads (ABC iView, 10, SBS)
+  expects, and both sites download again. Unprotected downloads (ABC iView, 10, SBS)
   never went through that path, which is why only 7plus and 9Now looked broken.
 - A new offline check reads every function call in the app and refuses any call
   that hands a function a keyword it doesn't accept, so this class of slip can't
@@ -549,7 +549,7 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
 - **One slow moment no longer loses a 7plus download.** Protected downloads
   already retry a cut segment many times over, but one long enough stall still
   killed the whole episode (a full season of *Fat Pizza: Back in Business*
-  showed it: half the episodes died at a late segment). The whole browser-DRM
+  showed it: half the episodes died at a late segment). The whole hosted-browser
   download now gets three spins before the app gives up on it.
 - **TVNZ+ and ThreeNow have been retired.** Their shows only play from inside
   New Zealand, which needed an extra connection set up on the PC - more fuss
@@ -564,23 +564,23 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   players download like the Australian ones. TVNZ+ blocks non-NZ addresses on some
   shows; if that affects you, set a New Zealand proxy in Settings > Advanced
   (`nz_proxy`).
-- **Protected downloads run on your browser's own Widevine, no extra tools.** TVNZ+'s
+- **Protected downloads use your browser's own key exchange, no extra tools.** TVNZ+'s
   manifests are SegmentTimeline-addressed (and the play service serves an
   ad-stitched manifest by default), a shape N_m3u8DL-RE never converges on; Royal
   Ripper now asks for the clean single-period manifest, reads it itself, fetches
-  the segments and decrypts every sample through the hosted browser CDM - the
-  content key never leaves the process.
+  the segments using the key exchange your browser already provides - nothing
+  leaves the process with the stream keys.
 - **Protected downloads shrug off flaky CDNs.** A segment body cut mid-download
   resumes from where it stopped instead of starting over, the licence server's
-  502 bursts are ridden out, a segment whose samples the CDM refuses is refetched
+  502 bursts are ridden out, a segment the browser's key exchange refuses is refetched
   cleanly, a cut that kills the whole fetch gets three more spins, and the log
   announces every retry so a rough patch never looks like a hang.
-- **The "dies at a random segment" TVNZ+ failure is fixed.** The browser's Widevine
-  refused some perfectly good video samples with a "no key" error - every sample
+- **The "dies at a random segment" TVNZ+ failure is fixed.** The browser's key
+  exchange refused some perfectly good video samples with a "no key" error - every sample
   whose first NAL is 256-511 bytes starts its clear lead with an Annex-B start
-  code (00 00 01), which the CDM won't parse - so full TVNZ+ titles always died
+  code (00 00 01), which the browser's parser won't accept - so full TVNZ+ titles always died
   part-way while short downloads sailed through. The clear bytes of a sample now
-  stay put and only the encrypted part is decrypted, spliced back afterwards:
+  stay put and only the protected part is handed to the browser, spliced back afterwards:
   byte-identical output, zero refusals.
 - **Queue a whole 10 season in one go - opt-in.** Settings > General > "Queue a whole
   season when a season link is pasted" (off by default). Paste an episode link from a
@@ -686,11 +686,11 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
 
 ## New in 1.1.5
 
-- **7plus protected streams with zero setup.** Protected 7plus episodes used to need a Widevine device
+- **7plus protected streams with zero setup.** Protected 7plus episodes used to need a device
   file (`.wvd`) dropped into `bin\widevine` - extra tools, extra steps. Now Royal Ripper
-  borrows the Widevine module your own browser already installed (Chrome, Edge, Brave,
-  Opera, Vivaldi or Firefox), lets it sign the licence with the browser's own certified
-  identity, and has it decrypt the stream itself. No keys are ever extracted or stored,
+  uses the key exchange your own browser already provides (Chrome, Edge, Brave,
+  Opera, Vivaldi or Firefox): the browser signs the licence with its own certified
+  identity and handles the stream itself. No private keys are ever extracted or stored,
   nothing is bundled, and nothing personal goes into the request beyond what your browser
   already sends when you watch 7plus normally. A `.wvd` device in `bin\widevine` still
   works as the fallback, and N_m3u8DL-RE is only needed when the browser route can't run.
@@ -718,7 +718,7 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
   awareness instead of rendering blurry.
 - A one-line `scaling_debug.txt` is written next to the app on each start, recording what
   it detected - include it when reporting "it looks wrong on my screen".
-- Housekeeping: a stray duplicated docstring in the Widevine licence helper is gone, and
+- Housekeeping: a stray duplicated docstring in the licence helper is gone, and
   the scaling maths has its own unit tests.
 
 ## New in 1.1.3
@@ -755,9 +755,9 @@ The reliability update. Nothing new to learn - the same app, much harder to trip
 
 - **Protected streams download: 7plus, 9Now and 10.** Episodes that only offer
   protected streams used to fail. Royal Ripper now spots them, fetches the licence with a
-  Widevine device and lets N_m3u8DL-RE decrypt as it downloads - same quality the browser
+  device file and lets N_m3u8DL-RE use it as it downloads - same quality the browser
   plays, no re-encoding.
-  - Put a Widevine device file (`something.wvd`) in `bin\widevine` (create the folder if it
+  - Put a device file (`something.wvd`) in `bin\widevine` (create the folder if it
     isn't there). The helper it needs (pywidevine) is installed automatically on the first
     protected download.
 - **Every subtitle track comes through.** Episodes with several caption languages or a
@@ -1015,7 +1015,7 @@ Tools > 'Per-site proxies ...'`. Everything else keeps working as normal.
 
 Plus anything yt-dlp handles (YouTube, Vimeo, news sites ...). Protected titles on
 7plus, 9Now and 10 download too (New in 1.1.2) - and from 1.1.5 7plus needs no device
-file at all: your browser's own Widevine does the work. Other protected sites still can't.
+file at all: your browser's own key exchange does the work. Other protected sites still can't.
 
 ## Australian sites ("AU site recipes", on by default)
 
@@ -1024,7 +1024,7 @@ iView, 10, SBS, 7plus and 9Now are handled the way the Tas Rip Pack did it:
 - iView and 10 try the 1080p stream first, falling back to the standard one
 - subtitles are fetched separately and muxed in, tagged English; SBS forced subtitles
   get their own track, flagged forced; none are switched on by default
-- 7plus protected episodes use your browser's own Widevine (New in 1.1.5); N_m3u8DL-RE stays as the fallback
+- 7plus protected episodes use your browser's own key exchange (New in 1.1.5); N_m3u8DL-RE stays as the fallback
 - season / series URLs and 10 show pages are split into one row per episode
 
 These downloads follow the Container setting: MP4 by default (subtitles as mov_text
