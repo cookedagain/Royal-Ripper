@@ -10,6 +10,21 @@ The matching file lives in the private fork Y:\The-Royal-Bastard
 (github.com/cookedagain/The-Royal-Bastard) - work on either tree
 gets its own entry in its own file.
 
+2026-12-23 (1.4.5 released - d8b0a4d, tag v1.4.5)
+- Release prep d8b0a4d: VERSION 1.4.5 in royalripper.py + ripper/paths.py, three bats
+  re-stamped, README New in 1.4.5 + Contents + History, test_version_bumped. Gates both
+  Pythons: 1006 OK / 31 skips, perf 8 OK, pyflakes clean, sweep 66, GUI smoke all good.
+- Built zip from clean tag v1.4.5: RoyalRipper-v1.4.5.zip 353,432 B 39 files SHA-256
+  5f469cfffc32f6be66144e3ade653a099c115a3b511a175b8c954885aff980e8; SHA256SUMS matches.
+  VirusTotal: 0/65 engines clean via in-app browser (no VT_API_KEY on this machine);
+  README line 3 permalink in 637b61b.
+- Rehearsal from real v1.4.4 install (logs/rel145/rehearsal): forward py leg ALL CHECKS
+  PASS (a-i; 39/39 zip files landed, 70/70 settings preserved, stale module pruned,
+  plugins/version/log/tidy good).
+- Published full GitHub release v1.4.5 (draft=false prerelease=false latest=true) with
+  zip + SHA256SUMS + RoyalRipper-AV-fix.bat; notes = README New in 1.4.5 verbatim.
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.5
+
 2026-12-23 (1.4.5 Phase 3: README wording - 0d3f109)
 - Owner correction: Royal Ripper is not cracking DRM - it downloads through the key
   exchange the browser already provides. README feature-facing lines (outside History)

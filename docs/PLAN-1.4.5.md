@@ -78,11 +78,24 @@ tracked or backlog-ed here; this branch is the SBS bugs.
   where the instructions need them. No code, no tests moved. Done 0d3f109 (README only;
   DocPathHygieneTests + the README sign-in wording test green).
 
-## Phase 4 - Release prep + ship - NOT STARTED (needs the owner's go)
+## Phase 4 - Release prep + ship - DONE d8b0a4d (tag v1.4.5 published)
 - VERSION 1.4.4 -> 1.4.5 in royalripper.py + ripper/paths.py (docstring line included),
-  the three launcher bats re-stamped, README "New in 1.4.5" + Contents link + History line,
-  test_version_bumped updated.
-- Gates on both Pythons; rehearsal in logs/rel145/rehearsal; the VT scan goes through the
-  API v3 path documented in docs/RELEASING.md step 4 (needs VT_API_KEY in the environment -
-  the first API scan); build from a clean checkout of the tag; publish only on the owner's
-  explicit go.
+  the three launcher bats re-stamped 1.4.5, README "New in 1.4.5" + Contents link +
+  History line, test_version_bumped updated (d8b0a4d, tag v1.4.5).
+- Gates both Pythons (3.14 + 3.12.10): full suite 1006 OK (31 skips), perf alone 8 OK,
+  pyflakes clean, kwarg sweep OK (66), GUI smoke all good.
+- Release zip built from a clean checkout of the tag: RoyalRipper-v1.4.5.zip
+  (353,432 B, 39 files, SHA-256 5f469cfffc32f6be66144e3ade653a099c115a3b511a175b8c954885aff980e8);
+  SHA256SUMS.txt matches; contents checked (both VERSION lines 1.4.5, bats 1.4.5 CRLF/no-BOM,
+  README inside carries "New in 1.4.5", no tests, AV-fix bat not inside).
+- VirusTotal (in-app browser upload, exact zip): 0 of 65 engines clean; README line 3
+  points at the permalink (637b61b):
+  https://www.virustotal.com/gui/file/5f469cfffc32f6be66144e3ade653a099c115a3b511a175b8c954885aff980e8
+- Rehearsal from a real v1.4.4 install against the local GitHub stand-in
+  (logs/rel145/rehearsal, Y:\rehearsal145, py leg): updater accepted v1.4.5, SHA-256
+  verified, install-update.bat -> Update RoyalRipper.bat -> app reached Ready as v1.4.5;
+  check_after.py: ALL CHECKS PASS (a-i, 39/39 zip files landed, settings values 70/70
+  preserved, stale module pruned, plugins/version/log/cleanup good). Stand-in stopped.
+- Published full GitHub release v1.4.5 (draft=false, prerelease=false, latest=true) with
+  the zip, SHA256SUMS.txt and RoyalRipper-AV-fix.bat; release notes = README "New in 1.4.5"
+  verbatim. https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.5

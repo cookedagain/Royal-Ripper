@@ -5195,3 +5195,40 @@ RoyalRipper.bat.
   History entries at the bottom stay verbatim (they are the changelog).
 - No code/tests changed. DocPathHygieneTests + the README sign-in wording test green.
   Committed 0d3f109; PLAN-1.4.5 Phase 3 marked DONE in this docs commit. Not pushed.
+## 1.4.5 released (2026-12-23, d8b0a4d, tag v1.4.5)
+
+- Release prep (d8b0a4d): VERSION 1.4.5 in royalripper.py + ripper/paths.py (docstring
+  updated), the three launcher bats re-stamped 1.4.5 (CRLF, BOM-free), README "New in
+  1.4.5" + Contents link + History line, test_version_bumped -> 1.4.5.
+- Gates on BOTH Python 3.14 and 3.12.10 (final prep tree): full suite 1006 OK
+  (31 skips), perf alone 8 OK, pyflakes clean (royalripper.py + ripper/ + tests/),
+  kwarg sweep OK (66), GUI smoke "== all good". Logs logs/rel145/gate-rel-314.txt and
+  gate-rel-312.txt.
+- Zip built from a clean git-archive of tag v1.4.5 (in Y:\rehearsal145\tag-v145):
+  RoyalRipper-v1.4.5.zip, 353,432 B, 39 files, SHA-256
+  5f469cfffc32f6be66144e3ade653a099c115a3b511a175b8c954885aff980e8; SHA256SUMS.txt
+  matches. Contents opened + checked: VERSION 1.4.5 in both files, launcher bats
+  stamped 1.4.5 CRLF/no-BOM, README carries "New in 1.4.5", no tests, no AV-fix bat
+  inside.
+- VirusTotal: no VT_API_KEY on this machine, so the exact zip was uploaded through the
+  in-app browser (hidden #fileSelector in home-view shadow DOM -> vt-ui-main-upload-form
+  shadowRoot, files.upload on server-local workspace file, Confirm upload). Result:
+  0 of 65 security vendors flagged RoyalRipper-v1.4.5.zip; permalink
+  https://www.virustotal.com/gui/file/5f469cfffc32f6be66144e3ade653a099c115a3b511a175b8c954885aff980e8
+  README line 3 updated in 637b61b (after the tag, as in 1.4.4).
+- Rehearsal from a real v1.4.4 shipped zip against the local GitHub stand-in (py leg,
+  Y:\rehearsal145; archived logs/rel145/rehearsal): driver check a accepted v1.4.5
+  as newer, prepare fetched + SHA-256 verified the zip against SHA256SUMS, pending
+  marker 1.4.5; real install-update.bat -> Update RoyalRipper.bat -> app started as
+  v1.4.5 and logged Ready; check_after.py: LEG PY ALL CHECKS PASS (a-i, 39/39 zip files
+  landed and differ none, settings 70/70 preserved + doh_fallback/outdir serial keys
+  added, stale module + pyc pruned, plugins/version/log/leftovers tidy). Stand-in
+  stopped.
+- Tag v1.4.5 (d8b0a4d) and main (637b61b) pushed to origin. GitHub release v1.4.5
+  published FULL (draft=false, prerelease=false, latest=true) with assets:
+  RoyalRipper-v1.4.5.zip digest sha256:5f469cff...80e8,
+  SHA256SUMS.txt digest sha256:c2cb3ba8...7c0c0,
+  RoyalRipper-AV-fix.bat digest sha256:d04fb061...e9674; release notes = README
+  "New in 1.4.5" section verbatim (1900 chars). URL:
+  https://github.com/cookedagain/Royal-Ripper/releases/tag/v1.4.5
+- PLAN-1.4.5 Phase 4 marked DONE in this docs commit; all phases of 1.4.5 now DONE.
