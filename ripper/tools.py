@@ -170,12 +170,12 @@ _ENGINES_CACHE: dict = {"key": None, "val": {}}
 
 
 def load_engines():
-    """{site domain: exe file name in bin/engines} - cached by (file, mtime); the file
-    is tiny but was re-read on every queue item and checkup."""
+    """{site domain: exe file name in bin/engines} - cached by (file, mtime, size);
+    the file is tiny but was re-read on every queue item and checkup."""
     try:
-        key = (ENGINES_FILE, os.path.getmtime(ENGINES_FILE))
+        key = (ENGINES_FILE, os.path.getmtime(ENGINES_FILE), os.path.getsize(ENGINES_FILE))
     except OSError:
-        key = (ENGINES_FILE, None)
+        key = (ENGINES_FILE, None, None)
     if _ENGINES_CACHE["key"] == key:
         return dict(_ENGINES_CACHE["val"])
     d = _load_json(ENGINES_FILE, None, shape=dict)  # corrupt -> .broken + a plain line
@@ -590,9 +590,14 @@ def clean_mac_junk(root=None, log=lambda t: None):
         for f in files:
             full = os.path.join(dirpath, f)
             try:
-                if f == ".DS_Store" or (f.startswith("._") and open(full, "rb").read(4) == APPLEDOUBLE):
+                if f == ".DS_Store":
                     os.remove(full)
                     n += 1
+                elif f.startswith("._"):
+                    with open(full, "rb") as fh:
+                        if fh.read(4) == APPLEDOUBLE:
+                            os.remove(full)
+                            n += 1
             except OSError:
                 pass
     if n:

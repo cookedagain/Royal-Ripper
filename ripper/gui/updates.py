@@ -322,7 +322,8 @@ class UpdatesMixin:
     def _auto_update(self):
         """Sites change often, so check for a newer yt-dlp once a day, in the background."""
         try:
-            last = float(open(LAST_UPDATE_FILE, encoding="utf-8").read().strip())
+            with open(LAST_UPDATE_FILE, encoding="utf-8") as fh:
+                last = float(fh.read().strip())
         except (OSError, ValueError):
             last = 0
         if not self.v["autoupdate"].get():

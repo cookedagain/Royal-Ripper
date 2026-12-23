@@ -2525,6 +2525,34 @@ class LeavingSoonTests(unittest.TestCase):
         self.assertEqual(allgot.logs[-1],
                          "Get them now: nothing to queue - they're downloaded or already in the queue.")
 
+    def test_get_them_now_reads_the_archive_once(self):
+        now = time.time()
+        leaving = [{"aid": "sbs 111", "url": "https://www.sbs.com.au/ondemand/video/111",
+                    "title": "S1 E1", "expires": now + 3600},
+                   {"aid": "sbs 222", "url": "https://www.sbs.com.au/ondemand/video/222",
+                    "title": "S1 E2", "expires": now + 2 * 86400},
+                   {"aid": "sbs 333", "url": "https://www.sbs.com.au/ondemand/video/333",
+                    "title": "S1 E3", "expires": now + 3 * 86400}]
+        w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
+              "match": "", "last": "never", "got": 0, "leaving": leaving}]
+        app = self._app(watch=w)
+        self._archive(["sbs 222"])
+        app.items = {}
+        app._fill_leaving()
+        calls = []
+        real = ripper.library.archive_set
+
+        def counted():
+            calls.append(1)
+            return real()
+
+        self._patch("archive_set", counted)
+        app._get_leaving()
+        self.assertEqual(len(calls), 1, "Get them now read the archive more than once")
+        self.assertEqual([u for u, _o in app.queued],
+                         ["https://www.sbs.com.au/ondemand/video/111",
+                          "https://www.sbs.com.au/ondemand/video/333"])
+
     def test_a_watch_row_notes_its_own_leaving_episodes(self):
         now = time.time()
         w = [{"url": "https://www.sbs.com.au/ondemand/tv-series/the-dry", "name": "The Dry",
@@ -4708,4 +4736,23 @@ class PumpRowStateTests(unittest.TestCase):
         self.assertEqual(ripper.logs.friendly_error(item_lines), self.FRIENDLY)
         self.assertGreater(app._watch_acts["i1"]["out"], before,
                            "the recipe page-read pump thread never refreshed the watchdog")
+
+
+class ScheduledRateTests(unittest.TestCase):
+    """scheduled_rate: the daytime speed limit inside its hours, else the normal one."""
+
+    def test_an_epoch_zero_clock_is_a_time_not_missing(self):
+        o = {"sched_on": True, "sched_from": "00:00", "sched_to": "00:01",
+             "sched_rate": "2M", "rate": "8M"}
+        # localtime(0) = 00:00:30 (inside the window); "no argument" = midday (outside)
+        zero = time.struct_time((1970, 1, 1, 0, 0, 30, 3, 1, -1))
+        noon = time.struct_time((2026, 1, 1, 12, 0, 0, 3, 1, -1))
+
+        def fake_localtime(secs=None):
+            return zero if secs is not None else noon
+
+        with mock.patch.object(ripper.jobs.time, "localtime", side_effect=fake_localtime):
+            self.assertEqual(ripper.jobs.scheduled_rate(o, now=0), "2M",
+                             "now=0 fell through to the current wall clock")
+            self.assertEqual(ripper.jobs.scheduled_rate(o, now=None), "8M")
 

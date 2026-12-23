@@ -629,8 +629,11 @@ def _restore_shipped(missing, log, base):
         log("  fetching the v%s release zip to restore them ..." % VERSION)
         fetch(zip_url, zpath, log)
         want = checksum_from_sumfile(assets.get("SHA256SUMS.txt", ""), os.path.basename(zip_url))
-        if want:
-            _sha_check(sha256_of(zpath), want, "the release zip")
+        if not want:
+            log("  couldn't verify the missing files: the release has no readable SHA256SUMS.txt "
+                "checksum - not restored.")
+            return
+        _sha_check(sha256_of(zpath), want, "the release zip")
         with zipfile.ZipFile(zpath) as z:
             names = z.namelist()
             for rel_path in missing:

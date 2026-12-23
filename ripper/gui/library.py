@@ -8,7 +8,7 @@ from royalripper import refresh_banked_keys
 from tkinter import ttk, messagebox, filedialog
 
 from ripper.checkup import show_in_folder
-from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, forget_history, in_archive, leave_badge, leave_text,
+from ripper.library import (WATCH_DAILY_GAP, archive_set, expiring_soon, forget_history, leave_badge, leave_text,
                             save_watch, save_watch_async, service_label, stamp_age, watch_next_text, write_stamp)
 from ripper.net import tls_args
 from ripper.nz import (air_due, expect_air_note, hold_future_episodes,
@@ -219,9 +219,10 @@ class LibraryMixin:
         if not picks:
             return
         known = {i["url"] for i in self.items.values() if i["status"] in ("Queued", "Working")}
+        got = archive_set()
         queued = 0
         for _exp, name, r in picks:
-            if in_archive(r.get("aid")) or r["url"] in known:
+            if r.get("aid") in got or r["url"] in known:
                 continue  # already downloaded, or already waiting in the queue
             w = next((x for x in self.watch if (x.get("name") or x["url"]) == name), None)
             o = self._watch_opts(w) if w else dict(self.opts(), archive=True, playlist=True,
@@ -290,7 +291,11 @@ class LibraryMixin:
                 urls = ten_show_seasons(show, self.log) or urls
             elif is_audio_page(entry["url"]):
                 urls = [find_feed(entry["url"]) or entry["url"]]
-            count = lambda: sum(1 for _ in open(ARCHIVE_FILE, encoding="utf-8")) if os.path.isfile(ARCHIVE_FILE) else 0
+            def count():
+                if not os.path.isfile(ARCHIVE_FILE):
+                    return 0
+                with open(ARCHIVE_FILE, encoding="utf-8", errors="replace") as fh:
+                    return sum(1 for _ in fh)
             before = count()
 
             def mark(u):

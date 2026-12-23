@@ -89,6 +89,19 @@ class NonAsciiRoundTripTests(StateSandbox):
         # and the file on disk really is UTF-8, not escapes or mojibake
         self.assertIn("M\u0101ori Weather \U0001f3ac", _read_bytes(ripper.library.HISTORY_FILE).decode("utf-8"))
 
+    def test_history_cache_notices_a_same_mtime_rewrite(self):
+        # a USB stick's mtime granularity is seconds (or worse): a rewrite inside
+        # one tick with a different size must still be seen, not served from cache
+        p = ripper.library.HISTORY_FILE
+        with open(p, "w", encoding="utf-8") as f:
+            f.write('{"title": "A"}\n')
+        with mock.patch.object(os.path, "getmtime", return_value=1234567890.0):
+            self.assertEqual([e["title"] for e in ripper.library.load_history()], ["A"])
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"title": "B - a longer line"}\n')
+            self.assertEqual([e["title"] for e in ripper.library.load_history()],
+                             ["B - a longer line"])
+
     def test_a_read_during_the_savers_write_does_not_double_count(self):
         # Found live 2026-12-21 in the The-Royal-Bastard fork (one failure in a
         # full-suite run under load; ported here together with its fix): a read
@@ -368,6 +381,17 @@ class CorruptionTests(StateSandbox):
                         self.assertEqual(load(), expect)
                         self.assertTrue(self._broken(path))
                         self.assertTrue(any(fname in n for n in ripper.paths.MIGRATION_NOTES))
+
+    def test_engines_cache_notices_a_same_mtime_rewrite(self):
+        path = ripper.tools.ENGINES_FILE
+        _wrote(path, b'{"a": "b"}')
+        with mock.patch.object(_os.path, "getmtime", return_value=1234567890.0):
+            self.assertEqual(ripper.tools.load_engines(), {"a": "b"})
+            _wrote(path, b'{"a": [1, 2')   # corrupt, and a different size
+            _notes_cleared(self)
+            self.assertEqual(ripper.tools.load_engines(), {})
+        self.assertTrue(self._broken(path))
+        self.assertTrue(any("engines.json" in n for n in ripper.paths.MIGRATION_NOTES))
 
     def test_a_huge_state_file_is_quarantined_not_parsed(self):
         _wrote(ripper.paths.SETTINGS_FILE, b'{"a":1' + b" " * (64 * 1024 * 1024 + 1) + b"}")

@@ -810,6 +810,11 @@ def run_nm3u8(args, on_text, on_pct, set_proc, on_tracks=None):
                         on_text(line)
             elif p.poll() is not None:
                 break
+        for line in re.split(r"[\r\n]+", pending):
+            line = line.strip()
+            if re.search(r"\b(INFO|WARN|ERROR)\s*:", line) and line != last:
+                last = line
+                on_text(line)
     finally:
         os.close(master)
     return p.wait()
@@ -1218,6 +1223,10 @@ def run_nm3u8_captured(args, on_text, on_pct, set_proc, on_tracks=None):
                     if piece != last:
                         last = piece
                         on_text(piece)
+        for piece in split_nm3u8_log(pending):
+            if piece != last:
+                last = piece
+                on_text(piece)
     finally:
         if p.stdout:
             p.stdout.close()
@@ -1586,7 +1595,8 @@ _SRT_TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(
 
 def srt_cues(path):
     try:
-        text = open(path, encoding="utf-8-sig", errors="replace").read()
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
     except OSError:
         return []
     out = []
@@ -1624,7 +1634,7 @@ def scheduled_rate(o, now=None):
     """The speed limit to use right now: the daytime limit inside its hours, else the normal one."""
     if not o.get("sched_on"):
         return o.get("rate", "")
-    lt = time.localtime(now) if now else time.localtime()
+    lt = time.localtime(now) if now is not None else time.localtime()
     cur = lt.tm_hour * 60 + lt.tm_min
 
     def mins(t):

@@ -30,12 +30,33 @@ def archive_id(info):
     return ("%s %s" % (ek.lower(), vid)) if ek and vid else None
 
 
-def in_archive(aid):
+_ARCHIVE_CACHE = {"key": None, "ids": set()}
+
+
+def archive_set():
+    """The archive file's ids in one read (the leaving-soon view checks a batch at a
+    time). Cached until the file's size/mtime changes - a year-sized archive is not
+    re-read for every checklist row or every queued item."""
     try:
-        with open(ARCHIVE_FILE, encoding="utf-8") as f:
-            return aid in {l.strip() for l in f}
+        st = os.stat(ARCHIVE_FILE)
+        key = (ARCHIVE_FILE, st.st_mtime_ns, st.st_size)
     except OSError:
-        return False
+        key = (ARCHIVE_FILE, None, None)
+    if _ARCHIVE_CACHE["key"] == key:
+        return set(_ARCHIVE_CACHE["ids"])
+    ids = set()
+    try:
+        with open(ARCHIVE_FILE, encoding="utf-8", errors="replace") as f:
+            ids = {l.strip() for l in f}
+    except OSError:
+        pass
+    _ARCHIVE_CACHE["key"] = key
+    _ARCHIVE_CACHE["ids"] = ids
+    return set(ids)
+
+
+def in_archive(aid):
+    return aid in archive_set()
 SOURCE_TAGS = {"abc.net.au": ("ABC iView", "iVIEW"), "10.com.au": ("10", "TEN"), "sbs.com.au": ("SBS On Demand", "SBS"),
                "7plus.com.au": ("7plus", "7PLUS"), "9now.com.au": ("9Now", "9NOW"), "tubitv.com": ("Tubi", "TUBI"),
                "youtube.com": ("YouTube", "YT"), "youtu.be": ("YouTube", "YT")}
@@ -304,13 +325,19 @@ def watch_next_text(w, daily, age):
     return "In about %d h" % max(1, int(round(left / 3600.0)))
 
 
-def archive_set():
-    """The archive file's ids in one read (the leaving-soon view checks a batch at a time)."""
-    try:
-        with open(ARCHIVE_FILE, encoding="utf-8") as f:
-            return {l.strip() for l in f}
-    except OSError:
-        return set()
+def _archive_suffixes(lines):
+    """Every suffix of an archive line that follows a space - the O(1) lookup table
+    for "does any line end with ' ' + id" without scanning every line per episode."""
+    ends = set()
+    for line in lines:
+        start = 0
+        while True:
+            i = line.find(" ", start)
+            if i < 0:
+                break
+            ends.add(line[i + 1:])
+            start = i + 1
+    return ends
 
 
 def leave_text(exp, now=None):
@@ -468,6 +495,7 @@ def gaps_missing(entries, disk, history=None, archive=None):
         if isinstance(e, dict):
             seen |= _url_keys(e.get("url"))
     lines = [l.strip().lower() for l in (archive_set() if archive is None else archive) if l.strip()]
+    archive_ends = _archive_suffixes(lines)
 
     def norm(v):
         s = str(v or "").strip()
@@ -485,7 +513,7 @@ def gaps_missing(entries, disk, history=None, archive=None):
         if _url_keys(url) & seen:
             had.append({"entry": entry, "by": "history"})
             continue
-        if any(l.endswith(" " + b) for l in lines for b in _url_id_bits(url)):
+        if any(b in archive_ends for b in _url_id_bits(url)):
             had.append({"entry": entry, "by": "archive"})
             continue
         name = _flat_name(entry.get("title"))
@@ -830,9 +858,9 @@ _HIST_CACHE: dict = {"key": None, "out": []}  # (file, mtime) -> parsed lines; t
 
 def load_history():
     try:
-        key = (HISTORY_FILE, os.path.getmtime(HISTORY_FILE))
+        key = (HISTORY_FILE, os.path.getmtime(HISTORY_FILE), os.path.getsize(HISTORY_FILE))
     except OSError:
-        key = (HISTORY_FILE, None)
+        key = (HISTORY_FILE, None, None)
     if _HIST_CACHE["key"] == key:
         return list(_HIST_CACHE["out"])
     out = []

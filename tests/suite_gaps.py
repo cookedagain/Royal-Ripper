@@ -5,6 +5,7 @@ import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 from tests._common import (  # noqa: F401
+    mock,
     os,
     ripper,
     tempfile,
@@ -142,6 +143,19 @@ class GapsMissingTests(unittest.TestCase):
         self.assertEqual(len(missing), 3)
         self.assertEqual(had, [])
 
+    def test_archive_matching_keeps_whole_space_separated_suffixes(self):
+        # the cached suffix lookup must still only match what ends with " " + id,
+        # including decoded query ids that contain spaces
+        entries = [{"title": "X", "url": "https://svc.test/show?x=aa%20bb",
+                    "season": "", "episode": ""},
+                   {"title": "Y", "url": "https://svc.test/show?y=cc%20dd",
+                    "season": "", "episode": ""}]
+        missing, had, _ = ripper.library.gaps_missing(
+            entries, [], history=[], archive=["svc.test other aa bb", "svc.test xcc dd"])
+        self.assertEqual([h["entry"]["title"] for h in had], ["X"])
+        self.assertEqual([h["by"] for h in had], ["archive"])
+        self.assertEqual([e["title"] for e in missing], ["Y"])
+
     def test_episode_only_files_match_rows_without_a_season(self):
         # 10-style rows carry no season; "Episode 12.mp4" files state only the episode.
         entries = [{"title": "Episode 12", "url": "https://svc.test/e12", "season": "", "episode": "12"}]
@@ -167,6 +181,49 @@ class GapsMissingTests(unittest.TestCase):
                 ripper.library.disk_episodes(d))
             self.assertEqual([e["title"] for e in missing], ["Ep B"])
             self.assertEqual(had, [])
+
+
+class ArchiveReadTests(unittest.TestCase):
+    """Reading archive.txt: the archive is cached until the file changes, so a queue
+    of rows doesn't re-read a year-sized archive for every item."""
+
+    def test_in_archive_reads_the_file_once_until_it_changes(self):
+        import builtins
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "archive.txt")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("sbs 111\n")
+            want = os.path.normcase(os.path.abspath(p))
+            real_open, calls = builtins.open, []
+
+            def counting_open(file, *a, **k):
+                try:
+                    same = os.path.normcase(os.path.abspath(str(file))) == want
+                except (TypeError, ValueError):
+                    same = False
+                if same:
+                    calls.append(1)
+                return real_open(file, *a, **k)
+
+            with mock.patch.object(ripper.library, "ARCHIVE_FILE", p), \
+                 mock.patch("builtins.open", counting_open):
+                for _ in range(5):
+                    self.assertTrue(ripper.library.in_archive("sbs 111"))
+                self.assertEqual(len(calls), 1, "each in_archive() re-read the whole archive")
+                with real_open(p, "a", encoding="utf-8") as f:
+                    f.write("sbs 222\n")  # a new download: a different size and mtime
+                self.assertTrue(ripper.library.in_archive("sbs 222"))
+                self.assertIn("sbs 222", ripper.library.archive_set())
+
+    def test_archive_set_returns_an_independent_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "archive.txt")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("sbs 111\n")
+            with mock.patch.object(ripper.library, "ARCHIVE_FILE", p):
+                got = ripper.library.archive_set()
+                got.add("poison")
+                self.assertEqual(ripper.library.archive_set(), {"sbs 111"})
 
 
 class GapsMismatchTests(unittest.TestCase):

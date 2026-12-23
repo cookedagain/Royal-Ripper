@@ -148,6 +148,63 @@ class InstallSelfCheckTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path("bin/engines/yt-dlp-modified.exe")))
         self.assertTrue(any("by hand" in n for n in notes))
 
+class RestoreShippedTests(unittest.TestCase):
+    """_restore_shipped replaces release-shipped files missing from the install, verified
+    against the release's SHA256SUMS the same way an update is - never unverified."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = self.tmp.name
+        self.udir = os.path.join(self.base, "app-update")
+        self.addCleanup(setattr, ripper.update, "APP_UPDATE_DIR", getattr(ripper.update, "APP_UPDATE_DIR"))
+        ripper.update.APP_UPDATE_DIR = self.udir
+
+    def _asset(self):
+        return [{"name": "RoyalRipper-v%s.zip" % rr.VERSION,
+                 "browser_download_url": "https://example.invalid/RoyalRipper-v%s.zip" % rr.VERSION}]
+
+    def _zip(self, dest):
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("RoyalRipper/RoyalRipper.bat", "@echo off\r\nrem restored\r\n")
+        with open(dest, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def test_refuses_to_restore_when_no_checksum_is_available(self):
+        notes = []
+
+        def fake_fetch(url, dest, log):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            self._zip(dest)
+
+        with mock.patch.object(ripper.update, "gh_json", return_value={"assets": self._asset()}), \
+             mock.patch.object(ripper.update, "fetch", side_effect=fake_fetch), \
+             mock.patch.object(ripper.update, "checksum_from_sumfile", return_value=None):
+            ripper.update._restore_shipped(["RoyalRipper.bat"], notes.append, self.base)
+        self.assertFalse(os.path.exists(os.path.join(self.base, "RoyalRipper.bat")),
+                         "an unverified file was restored")
+        self.assertTrue(any("checksum" in n for n in notes), notes)
+
+    def test_restores_a_missing_file_when_the_checksum_matches(self):
+        notes = []
+        sha = []
+
+        def fake_fetch(url, dest, log):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            sha.append(self._zip(dest))
+
+        with mock.patch.object(ripper.update, "gh_json", return_value={"assets": self._asset()}), \
+             mock.patch.object(ripper.update, "fetch", side_effect=fake_fetch), \
+             mock.patch.object(ripper.update, "checksum_from_sumfile",
+                               side_effect=lambda *a, **k: sha[0]):
+            ripper.update._restore_shipped(["RoyalRipper.bat"], notes.append, self.base)
+        got = os.path.join(self.base, "RoyalRipper.bat")
+        self.assertTrue(os.path.isfile(got))
+        with open(got, encoding="utf-8") as f:
+            self.assertIn("rem restored", f.read())
+        self.assertTrue(any("restored RoyalRipper.bat" in n for n in notes), notes)
+
+
 class PluginSafetyTests(unittest.TestCase):
     """Plugin installs pin a commit, ask first (default No), and extract with the updater's
     zip-safety checks."""

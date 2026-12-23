@@ -14,6 +14,7 @@ from tests._common import (  # noqa: F401
     _mkfull,
     glob,
     hashlib,
+    mock,
     os,
     re,
     ripper,
@@ -857,6 +858,33 @@ class NM3u8LogTests(unittest.TestCase):
         crash = ("Unhandled exception: System.IO.IOException: The process cannot access the "
                  "file because it is being used by another process.")
         self.assertEqual(ripper.jobs.split_nm3u8_log(crash), [crash])
+
+    def test_run_nm3u8_captured_emits_a_final_line_without_a_newline(self):
+        class FakeStdout:
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+
+            def read1(self, n):
+                return self.chunks.pop(0) if self.chunks else b""
+
+            def close(self):
+                pass
+
+        class FakeProc:
+            stdout = FakeStdout([b"20:30:41.661 INFO : last line, no newline"])
+            returncode = 0
+
+            def wait(self):
+                return 0
+
+        got = []
+        with mock.patch.object(ripper.jobs.subprocess, "Popen", return_value=FakeProc()):
+            code = ripper.jobs.run_nm3u8_captured(["N_m3u8DL-RE"], got.append, lambda v: None,
+                                                   lambda p: None)
+        self.assertEqual(code, 0)
+        self.assertEqual(got, ["20:30:41.661 INFO : last line, no newline"],
+                         "a final glued line without a trailing newline was dropped")
+
 
 class NmTracksTests(unittest.TestCase):
     """The queue row's live progress for N_m3u8DL-RE runs. The tool prints one bar
