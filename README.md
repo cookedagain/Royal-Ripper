@@ -25,12 +25,13 @@ That's it. If a row fails, the Status column says why in plain words; right-clic
 
 ## Version history
 
-Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.4](#new-in-144). The [History](#history) list at the bottom of this page sums each version up in one line.
+Every release tells its own story in a "New in ..." section below, newest first - start at [New in 1.4.5](#new-in-145). The [History](#history) list at the bottom of this page sums each version up in one line.
 
 **Contents:**
 [Tutorial](#tutorial-your-first-download-in-5-steps) ·
 [Quick start](#quick-start) ·
 [Version history](#version-history) ·
+[New in 1.4.5](#new-in-145) ·
 [New in 1.4.4](#new-in-144) ·
 [New in 1.4.3](#new-in-143) ·
 [New in 1.4.2](#new-in-142) ·
@@ -69,6 +70,34 @@ Every release tells its own story in a "New in ..." section below, newest first 
 [Test channels](#test-channels) ·
 [Problems](#problems) ·
 [History](#history)
+
+## New in 1.4.5
+
+The final-rename and SBS-retry update - two problems reported from real downloads, plus
+a speed and hardening pass.
+
+- **A finished download can't be lost to a brief file lock.** If antivirus (or another
+  program) is still holding the just-written file when the app publishes it, the final
+  rename now waits it out with escalating pauses (about a minute in all), clears a
+  read-only leftover, and falls back to copying into place when reading the held file
+  still works. If it really can't publish, the row says the finished file was held by
+  another program - Retry, instead of the old wrong "Can't save there" advice - and the
+  app skips the pointless re-mux attempt.
+- **Cut-short SBS downloads resume instead of wedging.** A CDN connection that dies
+  mid-segment can leave a short protected-stream fragment in the work folder, and a
+  plain retry then fails again on it. The one automatic retry now drops only the
+  cut-short fragment (fragments are whole AES blocks, so a short one is provably the
+  broken one) and keeps the resume state - the `.part` prefix and `.ytdl` index stay -
+  so the download picks up where it left off instead of starting the episode over.
+- **Faster, tidier under the hood.** Year-sized archive lookups are cached (the gaps
+  finder's match went from about 0.8 s to 0.01 s on 100 episodes x 20,000 archive
+  lines), history and engine-list reads notice same-moment rewrites instead of serving
+  stale state, a burst of 5,000 log lines trims before reaching the window, and the
+  N_m3u8DL-RE reader keeps a final log line that has no trailing newline. Restoring a
+  missing shipped file now requires a verifiable release checksum, and the daytime
+  speed limit handles a zero clock correctly.
+- **README wording:** protected downloads are described plainly as using the key
+  exchange your browser already provides, with no cracking language.
 
 ## New in 1.4.4
 
@@ -1135,6 +1164,7 @@ on the clipboard to paste to whoever is helping you.
 
 One line per version, newest first; the "New in ..." sections above tell each one's full story.
 
+- **1.4.5** - the final-rename and SBS-retry update: a held finished file waits, clears or copies into place instead of failing with the wrong advice; a cut-short SBS fragment no longer wedges the retry and the download resumes; cached archive/state reads and faster gaps matching; checksum-required restores; and README wording that protected streams use the browser's own key exchange.
 - **1.4.4** - two history fixes: Clear history now takes the entries saved in the last moments with it, and a rare save-time race can't show the newest entries twice any more.
 - **1.4.3** - the "explain itself" update: roll back to an earlier version (keeping settings from a newer version), a failed save says so once, the 720p cap explained, a 401 says to sign in again, stale site sessions heal once, the subtitles explainer, empty .srt files removed, the blocked-DNS fallback switch, cleaner problem reports, and background saves that don't stall the window.
 - **1.4.2** - the reliability sweep: crash-proof saves, one copy per folder, interrupted updates that finish themselves, UTF-8 everywhere, the hang watchdog, plain network errors, drive-change safety, time limits on every background program, a faster start, and per-site proxy swaps that can't leave a request unproxied.
